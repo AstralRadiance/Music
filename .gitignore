@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+*.tsbuildinfo
+
+# Server runtime storage & uploaded audio files
+server/data/
+uploads/
+
+# Local environment secrets
+.env
+.env.local
+.env.*.local
+
+# Logs & OS files
+*.log
+.DS_Store
