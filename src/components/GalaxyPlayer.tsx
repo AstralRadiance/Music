@@ -1,0 +1,383 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Pause,
+  Play,
+  Repeat,
+  Repeat1,
+  Shuffle,
+  SkipBack,
+  SkipForward,
+  ThumbsDown,
+  ThumbsUp,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { Track, VoteValue } from '../types';
+import { formatDuration, generateGalaxyCoverSvg } from '../utils/galaxyArt';
+
+export type RepeatMode = 'off' | 'all' | 'one';
+
+interface GalaxyPlayerProps {
+  currentTrack: Track | null;
+  isPlaying: boolean;
+  shuffle: boolean;
+  repeatMode: RepeatMode;
+  onPlayPause: () => void;
+  onNext: () => void;
+  onPrevious: () => void;
+  onToggleShuffle: () => void;
+  onCycleRepeat: () => void;
+  onTrackEnded: () => void;
+  onVote: (trackId: string, vote: VoteValue) => void;
+}
+
+export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
+  currentTrack,
+  isPlaying,
+  shuffle,
+  repeatMode,
+  onPlayPause,
+  onNext,
+  onPrevious,
+  onToggleShuffle,
+  onCycleRepeat,
+  onTrackEnded,
+  onVote,
+}) => {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const sourceBoundRef = useRef(false);
+
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [volume, setVolume] = useState(0.85);
+  const [muted, setMuted] = useState(false);
+
+  // Sync audio element source & playback
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !currentTrack) return;
+
+    if (audio.src !== currentTrack.audioUrl) {
+      if (currentTrack.audioUrl.startsWith('http')) {
+        audio.crossOrigin = 'anonymous';
+      } else {
+        audio.removeAttribute('crossorigin');
+      }
+      audio.src = currentTrack.audioUrl;
+      audio.load();
+      setCurrentTime(0);
+      setDuration(currentTrack.duration || 0);
+    }
+
+    if (isPlaying) {
+      // Connect Web Audio API analyser once on user-initiated play
+      if (!sourceBoundRef.current) {
+        try {
+          const Ctx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext: typeof AudioContext })
+              .webkitAudioContext;
+          const ctx = new Ctx();
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 64;
+          const src = ctx.createMediaElementSource(audio);
+          src.connect(analyser);
+          analyser.connect(ctx.destination);
+          audioCtxRef.current = ctx;
+          analyserRef.current = analyser;
+          sourceBoundRef.current = true;
+        } catch {
+          // Fallback gracefully if media element source isn't allowed
+          sourceBoundRef.current = true;
+        }
+      }
+      if (audioCtxRef.current?.state === 'suspended') {
+        audioCtxRef.current.resume().catch(() => {});
+      }
+      audio.play().catch(() => {});
+    } else {
+      audio.pause();
+    }
+  }, [currentTrack, isPlaying]);
+
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.volume = muted ? 0 : volume;
+    }
+  }, [volume, muted]);
+
+  // Real-time purple/blue cosmic visualizer bars
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let raf = 0;
+    const freqData = new Uint8Array(32);
+
+    const draw = () => {
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+
+      if (analyserRef.current && isPlaying) {
+        analyserRef.current.getByteFrequencyData(freqData);
+      }
+
+      const barCount = 20;
+      const gap = 3;
+      const barW = (w - gap * (barCount - 1)) / barCount;
+      const now = performance.now() * 0.005;
+
+      for (let i = 0; i < barCount; i++) {
+        let ratio = 0.14;
+        if (isPlaying) {
+          const raw = freqData[i + 1] || 0;
+          ratio =
+            raw > 0
+              ? Math.max(0.16, raw / 255)
+              : 0.25 + 0.35 * Math.abs(Math.sin(now + i * 0.55));
+        }
+        const barH = Math.max(3, ratio * h);
+        const x = i * (barW + gap);
+        const y = h - barH;
+
+        const grad = ctx.createLinearGradient(x, h, x, 0);
+        grad.addColorStop(0, '#7c3aed');
+        grad.addColorStop(0.55, '#6366f1');
+        grad.addColorStop(1, '#38bdf8');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.roundRect(x, y, barW, barH, 2);
+        ctx.fill();
+      }
+
+      raf = requestAnimationFrame(draw);
+    };
+
+    draw();
+    return () => cancelAnimationFrame(raf);
+  }, [isPlaying, currentTrack]);
+
+  if (!currentTrack) return null;
+
+  const cover =
+    currentTrack.coverUrl ||
+    generateGalaxyCoverSvg(
+      `${currentTrack.id}:${currentTrack.title}:${currentTrack.uploaderUsername}`
+    );
+  const effectiveDuration = duration || currentTrack.duration || 0;
+
+  return (
+    <div className="fixed bottom-0 left-0 right-0 z-40 border-t border-purple-400/25 bg-[#09061d]/92 px-3 py-2.5 shadow-2xl backdrop-blur-2xl sm:px-6 sm:py-3">
+      <audio
+        ref={audioRef}
+        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+        onLoadedMetadata={(e) => {
+          if (Number.isFinite(e.currentTarget.duration) && e.currentTarget.duration > 0) {
+            setDuration(e.currentTarget.duration);
+          }
+        }}
+        onEnded={() => {
+          if (repeatMode === 'one' && audioRef.current) {
+            audioRef.current.currentTime = 0;
+            audioRef.current.play().catch(() => {});
+          } else {
+            onTrackEnded();
+          }
+        }}
+      />
+
+      <div className="mx-auto flex max-w-7xl flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-4">
+        {/* Track Info */}
+        <div className="flex min-w-0 items-center justify-between gap-3 md:w-72 lg:w-80">
+          <div className="flex min-w-0 items-center gap-3">
+            <img
+              src={cover}
+              alt={currentTrack.title}
+              className={`h-11 w-11 shrink-0 rounded-xl border border-purple-300/30 object-cover sm:h-12 sm:w-12 ${
+                isPlaying ? 'ring-2 ring-sky-400/60' : ''
+              }`}
+            />
+            <div className="min-w-0">
+              <p className="font-heading truncate text-sm font-bold text-white">
+                {currentTrack.title}
+              </p>
+              <p className="truncate text-xs text-purple-300/80">
+                {currentTrack.artist} · @{currentTrack.uploaderUsername}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() =>
+                onVote(
+                  currentTrack.id,
+                  currentTrack.userVote === 'like' ? null : 'like'
+                )
+              }
+              className={`rounded-lg p-1.5 transition ${
+                currentTrack.userVote === 'like'
+                  ? 'text-sky-300'
+                  : 'text-purple-300/60 hover:text-white'
+              }`}
+              title="Like track"
+            >
+              <ThumbsUp className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onVote(
+                  currentTrack.id,
+                  currentTrack.userVote === 'dislike' ? null : 'dislike'
+                )
+              }
+              className={`rounded-lg p-1.5 transition ${
+                currentTrack.userVote === 'dislike'
+                  ? 'text-fuchsia-300'
+                  : 'text-purple-300/60 hover:text-white'
+              }`}
+              title="Dislike track"
+            >
+              <ThumbsDown className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Center Transport + Scrubber */}
+        <div className="flex flex-1 flex-col items-center gap-1.5">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={onToggleShuffle}
+              className={`rounded-lg p-1.5 transition ${
+                shuffle ? 'text-sky-300' : 'text-purple-300/60 hover:text-white'
+              }`}
+              title="Shuffle queue"
+            >
+              <Shuffle className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={onPrevious}
+              className="rounded-lg p-1.5 text-purple-200 hover:text-white"
+              title="Previous track"
+            >
+              <SkipBack className="h-4 w-4 fill-current" />
+            </button>
+
+            <button
+              type="button"
+              onClick={onPlayPause}
+              aria-label={isPlaying ? 'Pause' : 'Play'}
+              className="galaxy-btn-primary flex h-10 w-10 items-center justify-center rounded-full text-white"
+            >
+              {isPlaying ? (
+                <Pause className="h-4 w-4 fill-current" />
+              ) : (
+                <Play className="ml-0.5 h-4 w-4 fill-current" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={onNext}
+              className="rounded-lg p-1.5 text-purple-200 hover:text-white"
+              title="Next track"
+            >
+              <SkipForward className="h-4 w-4 fill-current" />
+            </button>
+
+            <button
+              type="button"
+              onClick={onCycleRepeat}
+              className={`rounded-lg p-1.5 transition ${
+                repeatMode !== 'off'
+                  ? 'text-sky-300'
+                  : 'text-purple-300/60 hover:text-white'
+              }`}
+              title={`Repeat: ${repeatMode}`}
+            >
+              {repeatMode === 'one' ? (
+                <Repeat1 className="h-4 w-4" />
+              ) : (
+                <Repeat className="h-4 w-4" />
+              )}
+            </button>
+          </div>
+
+          <div className="flex w-full max-w-xl items-center gap-2.5 text-[11px] text-purple-300/80">
+            <span className="w-8 text-right tabular-nums">
+              {formatDuration(currentTime)}
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={effectiveDuration || 100}
+              step={0.1}
+              value={Math.min(currentTime, effectiveDuration || 100)}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                setCurrentTime(next);
+                if (audioRef.current) {
+                  audioRef.current.currentTime = next;
+                }
+              }}
+              aria-label="Seek audio position"
+              className="cosmic-slider flex-1"
+            />
+            <span className="w-8 tabular-nums">
+              {formatDuration(effectiveDuration)}
+            </span>
+          </div>
+        </div>
+
+        {/* Right Visualizer + Volume */}
+        <div className="hidden items-center justify-end gap-3 md:flex md:w-64">
+          <canvas
+            ref={canvasRef}
+            width={108}
+            height={28}
+            className="opacity-90"
+            aria-hidden="true"
+          />
+
+          <button
+            type="button"
+            onClick={() => setMuted((m) => !m)}
+            className="text-purple-300/80 hover:text-white"
+            aria-label={muted ? 'Unmute' : 'Mute'}
+          >
+            {muted || volume === 0 ? (
+              <VolumeX className="h-4 w-4" />
+            ) : (
+              <Volume2 className="h-4 w-4" />
+            )}
+          </button>
+
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.02}
+            value={muted ? 0 : volume}
+            onChange={(e) => {
+              setMuted(false);
+              setVolume(Number(e.target.value));
+            }}
+            aria-label="Volume"
+            className="cosmic-slider w-20"
+          />
+        </div>
+      </div>
+    </div>
+  );
+};
