@@ -1,14 +1,45 @@
-import React, { useRef, useState } from 'react';
-import { FileAudio, Image as ImageIcon, Sparkles, Upload, X } from 'lucide-react';
+import React, { useCallback, useRef, useState } from 'react';
+import {
+  FileAudio,
+  FolderOpen,
+  Image as ImageIcon,
+  ListPlus,
+  Plus,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { UploadTrackInput, User } from '../types';
 import { extractAudioDuration, parseFilenameMetadata } from '../utils/cosmicAudio';
+import {
+  scanDroppedDataTransfer,
+  scanSelectedFileList,
+  ScannedMusicBatch,
+} from '../utils/folderMusicScanner';
 import { formatDuration, formatFileSize, generateGalaxyCoverSvg } from '../utils/galaxyArt';
+
+export interface QueuedAudioItem {
+  localId: string;
+  file: File;
+  title: string;
+  artist: string;
+  duration: number;
+}
+
+export interface BatchUploadOptions {
+  createPlaylistName?: string;
+}
 
 interface UploadModalProps {
   isOpen: boolean;
   currentUser: User | null;
   onClose: () => void;
-  onUpload: (input: UploadTrackInput) => Promise<void>;
+  onUploadBatch: (
+    inputs: UploadTrackInput[],
+    options?: BatchUploadOptions,
+    onProgress?: (completed: number, total: number, currentTitle: string) => void
+  ) => Promise<void>;
 }
 
 const GENRE_PRESETS = [
@@ -28,61 +59,64 @@ export const UploadModal: React.FC<UploadModalProps> = ({
   isOpen,
   currentUser,
   onClose,
-  onUpload,
+  onUploadBatch,
 }) => {
-  const [audioFile, setAudioFile] = useState<File | null>(null);
+  const [queuedItems, setQueuedItems] = useState<QueuedAudioItem[]>([]);
+  const [folderLabel, setFolderLabel] = useState<string | null>(null);
   const [coverFile, setCoverFile] = useState<File | null>(null);
   const [coverPreview, setCoverPreview] = useState<string | null>(null);
-  const [title, setTitle] = useState('');
-  const [artist, setArtist] = useState('');
+
+  const [defaultArtist, setDefaultArtist] = useState('');
   const [genre, setGenre] = useState('Cosmic Synthwave');
   const [description, setDescription] = useState('');
-  const [duration, setDuration] = useState(0);
+
+  const [autoCreatePlaylist, setAutoCreatePlaylist] = useState(false);
+  const [playlistName, setPlaylistName] = useState('');
+
   const [dragging, setDragging] = useState(false);
+  const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{
+    done: number;
+    total: number;
+    currentTitle: string;
+  } | null>(null);
 
   const audioInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
   const coverInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Attach webkitdirectory & directory attributes cleanly for folder selection across browsers
+  const setFolderRef = useCallback((el: HTMLInputElement | null) => {
+    folderInputRef.current = el;
+    if (el) {
+      el.setAttribute('webkitdirectory', '');
+      el.setAttribute('directory', '');
+      el.setAttribute('mozdirectory', '');
+    }
+  }, []);
 
   if (!isOpen) return null;
 
   const resetForm = () => {
-    setAudioFile(null);
+    setQueuedItems([]);
+    setFolderLabel(null);
     setCoverFile(null);
     if (coverPreview) URL.revokeObjectURL(coverPreview);
     setCoverPreview(null);
-    setTitle('');
-    setArtist('');
+    setDefaultArtist('');
     setGenre('Cosmic Synthwave');
     setDescription('');
-    setDuration(0);
+    setAutoCreatePlaylist(false);
+    setPlaylistName('');
     setError(null);
+    setUploadProgress(null);
   };
 
-  const handleSelectAudio = async (file: File | undefined) => {
+  const applyCoverFile = (file: File | undefined | null) => {
     if (!file) return;
-    if (
-      !file.type.startsWith('audio/') &&
-      !/\.(mp3|wav|ogg|flac|m4a|aac|webm|opus)$/i.test(file.name)
-    ) {
-      setError('Please choose a valid music/audio file (MP3, WAV, OGG, FLAC, M4A, AAC).');
-      return;
-    }
-    setError(null);
-    setAudioFile(file);
-
-    const parsed = parseFilenameMetadata(file.name);
-    if (!title) setTitle(parsed.title);
-    if (!artist) setArtist(parsed.artist || currentUser?.username || '');
-
-    const detectedDuration = await extractAudioDuration(file);
-    setDuration(detectedDuration);
-  };
-
-  const handleSelectCover = (file: File | undefined) => {
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
+    if (!file.type.startsWith('image/') && !/\.(jpg|jpeg|png|webp|gif|avif)$/i.test(file.name)) {
       setError('Cover art must be an image file (PNG, JPG, WebP, GIF).');
       return;
     }
@@ -91,53 +125,170 @@ export const UploadModal: React.FC<UploadModalProps> = ({
     setCoverPreview(URL.createObjectURL(file));
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!audioFile) {
-      setError('Please select a music file from your device.');
-      return;
-    }
-    if (!title.trim()) {
-      setError('Please enter a title describing what the music is.');
+  const ingestScannedBatch = async (batch: ScannedMusicBatch) => {
+    if (batch.audioFiles.length === 0) {
+      setError(
+        'No supported music files (MP3, WAV, FLAC, OGG, M4A, AAC, OPUS) were found in that selection.'
+      );
       return;
     }
 
+    setError(null);
+    setScanning(true);
+
+    try {
+      if (batch.detectedFolderName) {
+        setFolderLabel(batch.detectedFolderName);
+        if (!playlistName) {
+          setPlaylistName(batch.detectedFolderName);
+        }
+        if (batch.audioFiles.length > 1) {
+          setAutoCreatePlaylist(true);
+        }
+      }
+
+      if (batch.detectedCoverFile && !coverFile) {
+        applyCoverFile(batch.detectedCoverFile);
+      }
+
+      // Parse metadata immediately and extract durations in small parallel batches
+      const items: QueuedAudioItem[] = batch.audioFiles.map((file, idx) => {
+        const parsed = parseFilenameMetadata(file.name);
+        return {
+          localId: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 8)}`,
+          file,
+          title: parsed.title,
+          artist: parsed.artist,
+          duration: 0,
+        };
+      });
+
+      setQueuedItems((prev) => {
+        const merged = [...prev, ...items];
+        if (!defaultArtist) {
+          const firstDetectedArtist = merged.find((m) => m.artist)?.artist;
+          setDefaultArtist(firstDetectedArtist || currentUser?.username || '');
+        }
+        return merged;
+      });
+
+      // Extract durations asynchronously (cap concurrent HTMLAudioElement decoders to 4)
+      const concurrency = 4;
+      for (let i = 0; i < items.length; i += concurrency) {
+        const slice = items.slice(i, i + concurrency);
+        const durations = await Promise.all(slice.map((it) => extractAudioDuration(it.file)));
+        setQueuedItems((prev) =>
+          prev.map((existing) => {
+            const matchIdx = slice.findIndex((s) => s.localId === existing.localId);
+            if (matchIdx === -1) return existing;
+            return { ...existing, duration: durations[matchIdx] };
+          })
+        );
+      }
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const handleFileInputChange = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const scanned = scanSelectedFileList(files);
+    await ingestScannedBatch(scanned);
+  };
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragging(false);
+    setScanning(true);
+    try {
+      const scanned = await scanDroppedDataTransfer(e.dataTransfer);
+      await ingestScannedBatch(scanned);
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const updateItemField = (
+    localId: string,
+    field: 'title' | 'artist',
+    value: string
+  ) => {
+    setQueuedItems((prev) =>
+      prev.map((it) => (it.localId === localId ? { ...it, [field]: value } : it))
+    );
+  };
+
+  const removeQueuedItem = (localId: string) => {
+    setQueuedItems((prev) => prev.filter((it) => it.localId !== localId));
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (queuedItems.length === 0) {
+      setError('Please select music files or a music folder to upload.');
+      return;
+    }
+
+    const fallbackArtist = defaultArtist.trim() || currentUser?.username || 'Unknown Stargazer';
+    const inputs: UploadTrackInput[] = queuedItems.map((item) => ({
+      title: item.title.trim() || item.file.name.replace(/\.[^/.]+$/, ''),
+      artist: item.artist.trim() || fallbackArtist,
+      genre: genre.trim() || 'Cosmic',
+      description: description.trim(),
+      audioFile: item.file,
+      coverFile,
+      duration: item.duration,
+    }));
+
     setUploading(true);
     setError(null);
+    setUploadProgress({
+      done: 0,
+      total: inputs.length,
+      currentTitle: inputs[0].title,
+    });
+
     try {
-      await onUpload({
-        title: title.trim(),
-        artist: artist.trim() || currentUser?.username || 'Unknown Stargazer',
-        genre: genre.trim() || 'Cosmic',
-        description: description.trim(),
-        audioFile,
-        coverFile,
-        duration,
-      });
+      await onUploadBatch(
+        inputs,
+        {
+          createPlaylistName:
+            autoCreatePlaylist && playlistName.trim() ? playlistName.trim() : undefined,
+        },
+        (done, total, currentTitle) => {
+          setUploadProgress({ done, total, currentTitle });
+        }
+      );
       resetForm();
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Upload failed.');
     } finally {
       setUploading(false);
+      setUploadProgress(null);
     }
   };
 
+  const singleItem = queuedItems.length === 1 ? queuedItems[0] : null;
+  const totalSize = queuedItems.reduce((sum, it) => sum + it.file.size, 0);
   const previewArtwork =
     coverPreview ||
-    generateGalaxyCoverSvg(`${title || 'Astral'}:${currentUser?.username || 'star'}`);
+    generateGalaxyCoverSvg(
+      `${singleItem?.title || folderLabel || 'Astral'}:${currentUser?.username || 'star'}`
+    );
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[#04030d]/80 p-4 backdrop-blur-md">
-      <div className="galaxy-glass relative my-8 w-full max-w-xl rounded-3xl p-6 sm:p-7">
+      <div className="galaxy-glass relative my-8 w-full max-w-2xl rounded-3xl p-6 sm:p-7">
         <button
           type="button"
+          disabled={uploading}
           onClick={() => {
             resetForm();
             onClose();
           }}
           aria-label="Close upload modal"
-          className="absolute right-4 top-4 rounded-xl p-1.5 text-purple-300/70 hover:bg-purple-500/20 hover:text-white"
+          className="absolute right-4 top-4 rounded-xl p-1.5 text-purple-300/70 hover:bg-purple-500/20 hover:text-white disabled:opacity-40"
         >
           <X className="h-5 w-5" />
         </button>
@@ -148,97 +299,267 @@ export const UploadModal: React.FC<UploadModalProps> = ({
           </div>
           <div>
             <h2 className="font-heading text-xl font-bold text-white">
-              Upload Music to the Galaxy
+              Upload Music Files or Entire Folders
             </h2>
             <p className="text-xs text-purple-200/75">
               Uploading as{' '}
               <span className="font-semibold text-sky-200">
                 @{currentUser?.username}
               </span>{' '}
-              · MP3, WAV, FLAC, OGG, M4A, AAC supported
+              · Drop individual tracks or whole album folders
             </p>
           </div>
         </div>
 
+        {/* Hidden File & Folder Inputs */}
+        <input
+          ref={audioInputRef}
+          type="file"
+          multiple
+          accept="audio/*,.mp3,.wav,.ogg,.flac,.m4a,.aac,.opus,.webm"
+          onChange={(e) => {
+            handleFileInputChange(e.target.files);
+            e.target.value = '';
+          }}
+          className="hidden"
+        />
+        <input
+          ref={setFolderRef}
+          type="file"
+          multiple
+          onChange={(e) => {
+            handleFileInputChange(e.target.files);
+            e.target.value = '';
+          }}
+          className="hidden"
+        />
+        <input
+          ref={coverInputRef}
+          type="file"
+          accept="image/*"
+          onChange={(e) => applyCoverFile(e.target.files?.[0])}
+          className="hidden"
+        />
+
         <form onSubmit={handleSubmit} className="space-y-4">
-          {/* Audio Dropzone */}
+          {/* Dropzone + Dual Buttons (Files OR Folder) */}
           <div
             onDragOver={(e) => {
               e.preventDefault();
               setDragging(true);
             }}
             onDragLeave={() => setDragging(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setDragging(false);
-              handleSelectAudio(e.dataTransfer.files?.[0]);
-            }}
-            onClick={() => audioInputRef.current?.click()}
-            className={`cursor-pointer rounded-2xl border-2 border-dashed p-5 text-center transition ${
+            onDrop={handleDrop}
+            className={`rounded-2xl border-2 border-dashed p-5 text-center transition ${
               dragging
                 ? 'border-sky-400 bg-sky-500/15'
-                : audioFile
-                ? 'border-purple-400/50 bg-purple-500/15'
-                : 'border-purple-400/25 bg-[#0c0824]/70 hover:border-purple-300/50 hover:bg-purple-500/10'
+                : queuedItems.length > 0
+                ? 'border-purple-400/45 bg-purple-500/10'
+                : 'border-purple-400/25 bg-[#0c0824]/70 hover:border-purple-300/50'
             }`}
           >
-            <input
-              ref={audioInputRef}
-              type="file"
-              accept="audio/*,.mp3,.wav,.ogg,.flac,.m4a,.aac,.opus"
-              onChange={(e) => handleSelectAudio(e.target.files?.[0])}
-              className="hidden"
-            />
-            <FileAudio className="mx-auto mb-2 h-8 w-8 text-sky-300" />
-            {audioFile ? (
-              <div className="space-y-0.5">
-                <p className="truncate text-sm font-semibold text-white">{audioFile.name}</p>
-                <p className="text-xs text-purple-200/75">
-                  {formatFileSize(audioFile.size)}
-                  {duration > 0 ? ` · ${formatDuration(duration)}` : ''} · Click to replace
-                </p>
+            {queuedItems.length === 0 ? (
+              <div className="space-y-3">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-purple-500/15 text-sky-300">
+                  <FolderOpen className="h-6 w-6" />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-sm font-semibold text-purple-50">
+                    {scanning
+                      ? 'Scanning folder for music files...'
+                      : 'Drag & drop music files or a folder of tracks right here'}
+                  </p>
+                  <p className="text-xs text-purple-300/65">
+                    Automatically finds all MP3, WAV, FLAC, OGG, M4A & AAC files (including nested subfolders)
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => audioInputRef.current?.click()}
+                    className="galaxy-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-white sm:text-sm"
+                  >
+                    <FileAudio className="h-4 w-4" />
+                    <span>Select Music Files</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => folderInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300/40 bg-sky-500/15 px-4 py-2 text-xs font-semibold text-sky-100 transition hover:border-sky-300/70 hover:bg-sky-500/25 sm:text-sm"
+                  >
+                    <FolderOpen className="h-4 w-4 text-sky-300" />
+                    <span>Select Music Folder</span>
+                  </button>
+                </div>
               </div>
             ) : (
-              <div className="space-y-1">
-                <p className="text-sm font-semibold text-purple-100">
-                  Drop your music file here, or click to browse
-                </p>
-                <p className="text-xs text-purple-300/65">
-                  Supports MP3, WAV, OGG, FLAC, M4A & AAC audio files
-                </p>
+              <div className="flex flex-wrap items-center justify-between gap-3 text-left">
+                <div>
+                  <p className="text-sm font-bold text-white">
+                    {folderLabel ? `Folder "${folderLabel}" · ` : ''}
+                    {queuedItems.length}{' '}
+                    {queuedItems.length === 1 ? 'Music File' : 'Music Files'} Ready
+                  </p>
+                  <p className="text-xs text-purple-200/75">
+                    Total size: {formatFileSize(totalSize)}
+                    {scanning ? ' · Reading track durations...' : ''}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => audioInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 rounded-xl border border-purple-300/30 bg-purple-500/15 px-2.5 py-1.5 text-xs font-medium text-purple-100 hover:bg-purple-500/25"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Add Files
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => folderInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 rounded-xl border border-sky-300/30 bg-sky-500/15 px-2.5 py-1.5 text-xs font-medium text-sky-100 hover:bg-sky-500/25"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    Add Folder
+                  </button>
+                  <button
+                    type="button"
+                    onClick={resetForm}
+                    className="inline-flex items-center gap-1 rounded-xl border border-rose-400/30 bg-rose-500/10 px-2.5 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-500/20"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Clear
+                  </button>
+                </div>
               </div>
             )}
           </div>
 
-          {/* Title & Artist */}
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-purple-100">
-                Track Title (What the music is) *
-              </label>
-              <input
-                type="text"
-                required
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g. Celestial Horizon"
-                className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824]/90 px-3 py-2 text-sm text-white placeholder-purple-300/40 focus:border-sky-400 focus:outline-none"
-              />
-            </div>
+          {/* Single-Track Metadata vs. Multi-Track / Folder Editable Queue */}
+          {singleItem ? (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-purple-100">
+                  Track Title (What the music is) *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={singleItem.title}
+                  onChange={(e) =>
+                    updateItemField(singleItem.localId, 'title', e.target.value)
+                  }
+                  placeholder="e.g. Celestial Horizon"
+                  className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824]/90 px-3 py-2 text-sm text-white placeholder-purple-300/40 focus:border-sky-400 focus:outline-none"
+                />
+              </div>
 
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-purple-100">
-                Artist / Composer
-              </label>
-              <input
-                type="text"
-                value={artist}
-                onChange={(e) => setArtist(e.target.value)}
-                placeholder={currentUser?.username || 'Artist name'}
-                className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824]/90 px-3 py-2 text-sm text-white placeholder-purple-300/40 focus:border-sky-400 focus:outline-none"
-              />
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-purple-100">
+                  Artist / Composer
+                </label>
+                <input
+                  type="text"
+                  value={singleItem.artist || defaultArtist}
+                  onChange={(e) => {
+                    updateItemField(singleItem.localId, 'artist', e.target.value);
+                    setDefaultArtist(e.target.value);
+                  }}
+                  placeholder={currentUser?.username || 'Artist name'}
+                  className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824]/90 px-3 py-2 text-sm text-white placeholder-purple-300/40 focus:border-sky-400 focus:outline-none"
+                />
+              </div>
             </div>
-          </div>
+          ) : queuedItems.length > 1 ? (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-purple-100">
+                  Queued Tracks ({queuedItems.length}) — Edit individual titles or artists below:
+                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] text-purple-300/75">Default Artist:</span>
+                  <input
+                    type="text"
+                    value={defaultArtist}
+                    onChange={(e) => setDefaultArtist(e.target.value)}
+                    placeholder={currentUser?.username || 'Artist'}
+                    className="w-40 rounded-lg border border-purple-400/25 bg-[#0c0824] px-2.5 py-1 text-xs text-white placeholder-purple-300/40 focus:border-sky-400 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="max-h-52 space-y-1.5 overflow-y-auto rounded-2xl border border-purple-400/20 bg-[#0a0720]/80 p-2.5">
+                {queuedItems.map((item, idx) => (
+                  <div
+                    key={item.localId}
+                    className="flex flex-wrap items-center gap-2 rounded-xl border border-purple-400/15 bg-[#130e34]/75 px-2.5 py-2 sm:flex-nowrap"
+                  >
+                    <span className="w-5 shrink-0 text-center text-[11px] font-semibold text-purple-300/70">
+                      {idx + 1}
+                    </span>
+                    <input
+                      type="text"
+                      value={item.title}
+                      onChange={(e) =>
+                        updateItemField(item.localId, 'title', e.target.value)
+                      }
+                      placeholder="Track title"
+                      aria-label={`Track ${idx + 1} title`}
+                      className="min-w-[140px] flex-1 rounded-lg border border-purple-400/20 bg-[#0c0824] px-2.5 py-1 text-xs text-white focus:border-sky-400 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={item.artist}
+                      onChange={(e) =>
+                        updateItemField(item.localId, 'artist', e.target.value)
+                      }
+                      placeholder={defaultArtist || currentUser?.username || 'Artist'}
+                      aria-label={`Track ${idx + 1} artist`}
+                      className="w-32 rounded-lg border border-purple-400/20 bg-[#0c0824] px-2.5 py-1 text-xs text-purple-100 placeholder-purple-300/40 focus:border-sky-400 focus:outline-none sm:w-36"
+                    />
+                    <span className="shrink-0 text-[11px] tabular-nums text-purple-300/65">
+                      {item.duration > 0 ? formatDuration(item.duration) : formatFileSize(item.file.size)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => removeQueuedItem(item.localId)}
+                      className="rounded-lg p-1 text-purple-300/60 hover:bg-rose-500/20 hover:text-rose-200"
+                      title="Remove from batch"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              {/* Optional Auto-Create Playlist from Folder/Batch */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-sky-400/25 bg-sky-950/30 px-3.5 py-2.5">
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-sky-100">
+                  <input
+                    type="checkbox"
+                    checked={autoCreatePlaylist}
+                    onChange={(e) => setAutoCreatePlaylist(e.target.checked)}
+                    className="h-4 w-4 rounded border-purple-400/40 accent-sky-400"
+                  />
+                  <ListPlus className="h-4 w-4 text-sky-300" />
+                  <span>Also create a playlist with these {queuedItems.length} tracks</span>
+                </label>
+
+                {autoCreatePlaylist && (
+                  <input
+                    type="text"
+                    value={playlistName}
+                    onChange={(e) => setPlaylistName(e.target.value)}
+                    placeholder="Playlist name (e.g. Album / Folder name)"
+                    className="min-w-[190px] flex-1 rounded-xl border border-sky-400/35 bg-[#0c0824] px-3 py-1.5 text-xs text-white placeholder-purple-300/45 focus:border-sky-400 focus:outline-none sm:max-w-xs"
+                  />
+                )}
+              </div>
+            </div>
+          ) : null}
 
           {/* Genre Selection */}
           <div>
@@ -270,11 +591,11 @@ export const UploadModal: React.FC<UploadModalProps> = ({
             />
           </div>
 
-          {/* Description + Optional Cover Image */}
+          {/* Description + Shared/Single Cover Art */}
           <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
             <div>
               <label className="mb-1 block text-xs font-semibold text-purple-100">
-                About This Track
+                {queuedItems.length > 1 ? 'Shared Album / Folder Description' : 'About This Track'}
               </label>
               <textarea
                 rows={3}
@@ -286,13 +607,6 @@ export const UploadModal: React.FC<UploadModalProps> = ({
             </div>
 
             <div className="flex flex-col items-center justify-end">
-              <input
-                ref={coverInputRef}
-                type="file"
-                accept="image/*"
-                onChange={(e) => handleSelectCover(e.target.files?.[0])}
-                className="hidden"
-              />
               <button
                 type="button"
                 onClick={() => coverInputRef.current?.click()}
@@ -317,6 +631,32 @@ export const UploadModal: React.FC<UploadModalProps> = ({
             </div>
           </div>
 
+          {/* Live Batch Progress Bar */}
+          {uploadProgress && (
+            <div className="space-y-1.5 rounded-2xl border border-sky-400/30 bg-sky-950/40 p-3">
+              <div className="flex items-center justify-between text-xs text-sky-100">
+                <span className="truncate font-semibold">
+                  Uploading {uploadProgress.done + 1} of {uploadProgress.total}: &ldquo;
+                  {uploadProgress.currentTitle}&rdquo;
+                </span>
+                <span className="tabular-nums">
+                  {Math.round((uploadProgress.done / uploadProgress.total) * 100)}%
+                </span>
+              </div>
+              <div className="h-2 overflow-hidden rounded-full bg-purple-950">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-purple-500 to-sky-400 transition-all duration-300"
+                  style={{
+                    width: `${Math.max(
+                      6,
+                      Math.round((uploadProgress.done / uploadProgress.total) * 100)
+                    )}%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
           {error && (
             <div className="rounded-xl border border-rose-400/40 bg-rose-950/60 px-3.5 py-2.5 text-xs text-rose-200">
               {error}
@@ -325,11 +665,17 @@ export const UploadModal: React.FC<UploadModalProps> = ({
 
           <button
             type="submit"
-            disabled={uploading}
+            disabled={uploading || scanning || queuedItems.length === 0}
             className="galaxy-btn-primary flex w-full items-center justify-center gap-2 rounded-xl py-3 text-sm font-bold text-white disabled:opacity-50"
           >
             <Sparkles className="h-4 w-4" />
-            <span>{uploading ? 'Launching Track into Orbit...' : 'Publish Music Track'}</span>
+            <span>
+              {uploading
+                ? 'Launching Music into Orbit...'
+                : queuedItems.length > 1
+                ? `Publish All ${queuedItems.length} Music Tracks`
+                : 'Publish Music Track'}
+            </span>
           </button>
         </form>
       </div>

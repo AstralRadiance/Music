@@ -98,7 +98,8 @@ test('Astral Radiance Music API — accounts, uploads, votes, playlists, owner &
   assert.equal(disliked.dislikes, 1);
   assert.equal(disliked.userVote, 'dislike');
 
-  // 5. Playlist creation & adding tracks
+  // 5. Playlist creation & multi-select batch adding tracks
+  const seedIds = initData.tracks.map((tr) => tr.id);
   const plRes = await fetch(`${baseUrl}/api/playlists`, {
     method: 'POST',
     headers: {
@@ -109,12 +110,32 @@ test('Astral Radiance Music API — accounts, uploads, votes, playlists, owner &
       name: 'Bob Galaxy Favorites',
       description: 'Best tracks in the nebula',
       isPublic: true,
-      initialTrackId: aliceTrack.id,
+      initialTrackIds: [aliceTrack.id, seedIds[0]],
     }),
   });
   assert.equal(plRes.status, 201);
   const { playlist: bobPlaylist } = await plRes.json();
-  assert.deepEqual(bobPlaylist.trackIds, [aliceTrack.id]);
+  assert.deepEqual(bobPlaylist.trackIds, [aliceTrack.id, seedIds[0]]);
+
+  // Multi-select batch add (including deduplication of already-included track)
+  const batchAddRes = await fetch(`${baseUrl}/api/playlists/${bobPlaylist.id}/tracks`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${bob.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      trackIds: [seedIds[0], seedIds[1], seedIds[2]],
+    }),
+  });
+  assert.equal(batchAddRes.status, 200);
+  const { playlist: batchUpdatedPl } = await batchAddRes.json();
+  assert.deepEqual(batchUpdatedPl.trackIds, [
+    aliceTrack.id,
+    seedIds[0],
+    seedIds[1],
+    seedIds[2],
+  ]);
 
   // 6. Strict ownership: Bob CANNOT delete Alice's uploaded track
   const forbiddenDel = await fetch(`${baseUrl}/api/tracks/${aliceTrack.id}`, {
@@ -139,7 +160,7 @@ test('Astral Radiance Music API — accounts, uploads, votes, playlists, owner &
 
   const plCheck = await (await fetch(`${baseUrl}/api/playlists`)).json();
   const updatedBobPl = plCheck.playlists.find((p) => p.id === bobPlaylist.id);
-  assert.deepEqual(updatedBobPl.trackIds, []);
+  assert.deepEqual(updatedBobPl.trackIds, [seedIds[0], seedIds[1], seedIds[2]]);
 
   // 8. Developer passcode cryptographic verifier works accurately
   const testSalt = 'unit-test-salt';

@@ -28,6 +28,9 @@ interface TrackCardProps {
   currentUser: User | null;
   isDevMode: boolean;
   myPlaylists: Playlist[];
+  selectionMode: boolean;
+  isSelected: boolean;
+  onToggleSelect: (trackId: string) => void;
   onPlayToggle: (track: Track) => void;
   onVote: (trackId: string, nextVote: VoteValue) => Promise<void>;
   onDeleteOwn: (trackId: string) => Promise<void>;
@@ -45,6 +48,9 @@ export const TrackCard: React.FC<TrackCardProps> = ({
   currentUser,
   isDevMode,
   myPlaylists,
+  selectionMode,
+  isSelected,
+  onToggleSelect,
   onPlayToggle,
   onVote,
   onDeleteOwn,
@@ -115,13 +121,47 @@ export const TrackCard: React.FC<TrackCardProps> = ({
 
   return (
     <article
-      className={`galaxy-card relative flex flex-col justify-between rounded-2xl p-4 sm:p-5 ${
-        isCurrentTrack
+      onClick={(e) => {
+        if (!selectionMode) return;
+        const target = e.target as HTMLElement;
+        if (target.closest('button, input, a')) return;
+        onToggleSelect(track.id);
+      }}
+      className={`galaxy-card group/card relative flex flex-col justify-between rounded-2xl p-4 sm:p-5 ${
+        selectionMode ? 'cursor-pointer' : ''
+      } ${
+        isSelected
+          ? 'ring-2 ring-purple-400 bg-purple-950/45 shadow-lg shadow-purple-500/25'
+          : isCurrentTrack
           ? 'ring-2 ring-sky-400/70 shadow-lg shadow-indigo-500/25'
           : ''
       }`}
     >
-      <div className="flex items-start gap-4">
+      {/* Multi-Select Checkbox Badge */}
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleSelect(track.id);
+        }}
+        aria-label={
+          isSelected
+            ? `Deselect ${track.title}`
+            : `Select ${track.title} for playlist`
+        }
+        title={isSelected ? 'Selected for playlist' : 'Select track for playlist'}
+        className={`absolute right-3.5 top-3.5 z-20 flex h-6 w-6 items-center justify-center rounded-lg border transition ${
+          isSelected
+            ? 'border-sky-300 bg-gradient-to-br from-purple-500 to-sky-400 text-white opacity-100 shadow-md shadow-purple-950/80'
+            : selectionMode
+            ? 'border-purple-300/45 bg-[#0c0824]/85 text-transparent opacity-100 hover:border-sky-300'
+            : 'border-purple-300/35 bg-[#0c0824]/75 text-transparent opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 hover:border-sky-300'
+        }`}
+      >
+        <Check className="h-3.5 w-3.5 stroke-[3]" />
+      </button>
+
+      <div className="flex items-start gap-4 pr-6">
         {/* Cover Art + Play Trigger */}
         <button
           type="button"

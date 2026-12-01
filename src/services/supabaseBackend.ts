@@ -319,19 +319,34 @@ export class SupabaseBackend implements MusicBackend {
     const session = await this.getCurrentSession();
     if (!session) throw new Error('Please sign in to create playlists.');
 
+    const mergedInitialIds = Array.from(
+      new Set([
+        ...(input.initialTrackIds || []),
+        ...(input.initialTrackId ? [input.initialTrackId] : []),
+      ])
+    );
+
     const { data, error } = await this.client.rpc('create_user_playlist', {
       p_token: session.token,
       p_name: input.name,
       p_description: input.description,
       p_is_public: input.isPublic,
-      p_initial_track_id: input.initialTrackId || null,
+      p_initial_track_id: mergedInitialIds[0] || null,
     });
 
     if (error) throw new Error(error.message);
-    return this.mapPlaylist(data as DbPlaylistRow);
+    const created = this.mapPlaylist(data as DbPlaylistRow);
+    if (mergedInitialIds.length > 1) {
+      return this.reorderPlaylistTracks(created.id, mergedInitialIds);
+    }
+    return created;
   }
 
   async addTrackToPlaylist(playlistId: string, trackId: string): Promise<Playlist> {
+    return this.addTracksToPlaylist(playlistId, [trackId]);
+  }
+
+  async addTracksToPlaylist(playlistId: string, trackIds: string[]): Promise<Playlist> {
     const session = await this.getCurrentSession();
     if (!session) throw new Error('Please sign in to edit playlists.');
 
@@ -339,7 +354,14 @@ export class SupabaseBackend implements MusicBackend {
     const pl = all.find((p) => p.id === playlistId);
     if (!pl) throw new Error('Playlist not found.');
 
-    const nextIds = pl.trackIds.includes(trackId) ? pl.trackIds : [...pl.trackIds, trackId];
+    const existing = new Set(pl.trackIds);
+    const nextIds = [...pl.trackIds];
+    for (const id of trackIds) {
+      if (id && !existing.has(id)) {
+        existing.add(id);
+        nextIds.push(id);
+      }
+    }
     return this.reorderPlaylistTracks(playlistId, nextIds);
   }
 

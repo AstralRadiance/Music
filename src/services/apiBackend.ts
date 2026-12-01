@@ -140,11 +140,15 @@ export class ApiBackend implements MusicBackend {
   }
 
   async addTrackToPlaylist(playlistId: string, trackId: string): Promise<Playlist> {
+    return this.addTracksToPlaylist(playlistId, [trackId]);
+  }
+
+  async addTracksToPlaylist(playlistId: string, trackIds: string[]): Promise<Playlist> {
     const res = await this.request<{ playlist: Playlist }>(
       `/playlists/${encodeURIComponent(playlistId)}/tracks`,
       {
         method: 'POST',
-        body: JSON.stringify({ trackId }),
+        body: JSON.stringify({ trackIds }),
       }
     );
     return res.playlist;
