@@ -243,6 +243,7 @@ export interface MusicBackend {
   ): Promise<void>;
 
   listRegisteredUsers(devPasscode: string): Promise<User[]>;
+  deleteRegisteredUser(userId: string, devPasscode: string): Promise<void>;
   getStorageStats(devPasscode: string): Promise<BackendStorageStats>;
 }
 

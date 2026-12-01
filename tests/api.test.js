@@ -389,6 +389,84 @@ test('Astral Radiance Music API — accounts, uploads, cover art, edit permissio
   assert.ok(storageStats.coverBytes > 0, 'Should count stored playlist cover bytes');
   assert.ok(storageStats.estimatedSongsRemaining >= 0);
 
+  // 10b. Developer Delete Account endpoint (DELETE /api/dev/users/:id)
+  const charlieRegRes = await fetch(`${baseUrl}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'charlie_temp', password: 'password123' }),
+  });
+  assert.equal(charlieRegRes.status, 201);
+  const charlie = await charlieRegRes.json();
+
+  const charlieForm = new FormData();
+  charlieForm.append('title', 'Charlie Ephemeral Synth');
+  charlieForm.append('artist', 'Charlie');
+  charlieForm.append('genre', 'Ambient');
+  charlieForm.append(
+    'audio',
+    new Blob([new Uint8Array(256)], { type: 'audio/mpeg' }),
+    'charlie.mp3'
+  );
+  const charlieUpRes = await fetch(`${baseUrl}/api/tracks`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${charlie.token}` },
+    body: charlieForm,
+  });
+  assert.equal(charlieUpRes.status, 201);
+  const { track: charlieTrack } = await charlieUpRes.json();
+
+  // Rejects unauthenticated or wrong dev passcode
+  const unauthDelUser = await fetch(`${baseUrl}/api/dev/users/${charlie.user.id}`, {
+    method: 'DELETE',
+  });
+  assert.equal(unauthDelUser.status, 403);
+
+  const wrongPassDelUser = await fetch(`${baseUrl}/api/dev/users/${charlie.user.id}`, {
+    method: 'DELETE',
+    headers: { 'X-Dev-Passcode': 'wrong-passcode' },
+  });
+  assert.equal(wrongPassDelUser.status, 403);
+
+  // Deletes account, revokes session, and removes uploaded tracks with valid dev passcode
+  const okDelUser = await fetch(`${baseUrl}/api/dev/users/${charlie.user.id}`, {
+    method: 'DELETE',
+    headers: { 'X-Dev-Passcode': unitTestDevSecret },
+  });
+  assert.equal(okDelUser.status, 200);
+
+  const usersAfterDel = await (
+    await fetch(`${baseUrl}/api/dev/users`, {
+      headers: { 'X-Dev-Passcode': unitTestDevSecret },
+    })
+  ).json();
+  assert.equal(
+    usersAfterDel.users.some((u) => u.id === charlie.user.id),
+    false,
+    'Deleted account should no longer appear in registered users'
+  );
+
+  const charlieMeAfterDel = await (
+    await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${charlie.token}` },
+    })
+  ).json();
+  assert.equal(charlieMeAfterDel.user, null, 'Deleted account session should be revoked');
+
+  const tracksAfterUserDel = await (await fetch(`${baseUrl}/api/tracks`)).json();
+  assert.equal(
+    tracksAfterUserDel.tracks.some((t) => t.id === charlieTrack.id),
+    false,
+    'Deleted user tracks should be removed'
+  );
+
+  // Username is freed up for re-registration
+  const charlieReReg = await fetch(`${baseUrl}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'charlie_temp', password: 'password456' }),
+  });
+  assert.equal(charlieReReg.status, 201);
+
   // 11. MP3 compression playability & audible-signal regression tests across all presets/rates
   const { Mp3Encoder } = await import('@breezystack/lamejs');
   const {

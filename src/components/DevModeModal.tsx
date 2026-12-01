@@ -60,6 +60,7 @@ interface DevModeModalProps {
   onLockDevMode: () => void;
   onEditTrackAsDev: (track: Track) => void;
   onDeleteTrackAsDev: (trackId: string) => Promise<void>;
+  onDeleteUserAsDev: (user: User) => Promise<void>;
   onRestoreStarterTracks?: () => Promise<void>;
   onApplyCloudConfig: (config: CloudConfig | null) => Promise<void>;
 }
@@ -85,6 +86,7 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
   onLockDevMode,
   onEditTrackAsDev,
   onDeleteTrackAsDev,
+  onDeleteUserAsDev,
   onRestoreStarterTracks,
   onApplyCloudConfig,
 }) => {
@@ -96,6 +98,8 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
 
   const [tab, setTab] = useState<'moderation' | 'users' | 'cloud'>('moderation');
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
+  const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
   const [userSearch, setUserSearch] = useState('');
 
   const [supabaseUrl, setSupabaseUrl] = useState(existingCloud?.supabaseUrl || '');
@@ -640,6 +644,48 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
                                 className="rounded-lg border border-sky-400/35 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25"
                               >
                                 View Uploads
+                              </button>
+                            )}
+
+                            {confirmDeleteUserId === user.id ? (
+                              <div className="flex items-center gap-1.5 rounded-xl border border-rose-400/50 bg-rose-950/70 px-2 py-1">
+                                <span className="text-[11px] font-semibold text-rose-200">
+                                  Delete @{user.username}?
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={deletingUserId === user.id}
+                                  onClick={async () => {
+                                    setDeletingUserId(user.id);
+                                    try {
+                                      await onDeleteUserAsDev(user);
+                                      setConfirmDeleteUserId(null);
+                                    } finally {
+                                      setDeletingUserId(null);
+                                    }
+                                  }}
+                                  className="rounded-lg bg-rose-500 px-2 py-0.5 text-[11px] font-bold text-white hover:bg-rose-400 disabled:opacity-50"
+                                >
+                                  {deletingUserId === user.id ? 'Deleting...' : 'Confirm'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={deletingUserId === user.id}
+                                  onClick={() => setConfirmDeleteUserId(null)}
+                                  className="rounded-lg border border-purple-300/25 px-2 py-0.5 text-[11px] font-semibold text-purple-200 hover:bg-purple-500/20 disabled:opacity-50"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteUserId(user.id)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-rose-400/40 bg-rose-500/15 px-2.5 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/30"
+                                title={`Delete account @${user.username} and reclaim storage`}
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                <span>Delete Account</span>
                               </button>
                             )}
                           </div>
