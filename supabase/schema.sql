@@ -1039,3 +1039,69 @@ begin
 end;
 $$;
 
+create or replace function public.get_backend_storage_stats_as_dev(
+  p_dev_passcode text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, storage, extensions
+as $$
+declare
+  v_dev_salt constant text := '04803f7afd880d2c9b708b9bd831e00a';
+  v_dev_hash constant text := 'dac49a7ec9daec469e5a5a9c23a4d78e49edc42eb375356ef3a3e78b6346d9d0';
+  v_bucket_audio bigint := 0;
+  v_bucket_covers bigint := 0;
+  v_tracks_table_bytes bigint := 0;
+  v_track_count bigint := 0;
+  v_audio_bytes bigint := 0;
+  v_total_used bigint := 0;
+  v_storage_quota constant bigint := 1073741824; -- 1.00 GB Supabase Free Tier file storage
+  v_db_quota constant bigint := 524288000;       -- 500 MB Supabase Free Tier Postgres DB
+  v_db_bytes bigint := 0;
+  v_remaining bigint := 0;
+begin
+  if p_dev_passcode is null or btrim(p_dev_passcode) = '' or
+     encode(digest(v_dev_salt || ':' || btrim(p_dev_passcode), 'sha256'), 'hex') <> v_dev_hash then
+    raise exception 'Invalid Developer Mode passcode';
+  end if;
+
+  select
+    coalesce(sum(case when o.name like 'audio/%' then coalesce((o.metadata->>'size')::bigint, 0) else 0 end), 0),
+    coalesce(sum(case when o.name not like 'audio/%' then coalesce((o.metadata->>'size')::bigint, 0) else 0 end), 0)
+  into v_bucket_audio, v_bucket_covers
+  from storage.objects o
+  where o.bucket_id = 'music-files';
+
+  select count(*), coalesce(sum(t.file_size), 0)
+  into v_track_count, v_tracks_table_bytes
+  from public.tracks t;
+
+  v_audio_bytes := greatest(v_bucket_audio, v_tracks_table_bytes);
+  v_total_used := v_bucket_audio + v_bucket_covers;
+  if v_total_used = 0 and v_tracks_table_bytes > 0 then
+    v_total_used := v_tracks_table_bytes;
+  end if;
+
+  select pg_database_size(current_database()) into v_db_bytes;
+
+  v_remaining := greatest(0, v_storage_quota - v_total_used);
+
+  return jsonb_build_object(
+    'mode', 'supabase',
+    'totalUsedBytes', v_total_used,
+    'totalQuotaBytes', v_storage_quota,
+    'remainingBytes', v_remaining,
+    'usedPercent', round((v_total_used::numeric / v_storage_quota::numeric) * 100, 2),
+    'audioBytes', v_audio_bytes,
+    'coverBytes', v_bucket_covers,
+    'databaseBytes', v_db_bytes,
+    'databaseQuotaBytes', v_db_quota,
+    'trackCount', v_track_count,
+    'estimatedSongsRemaining', floor(v_remaining::numeric / 2306867.0),
+    'quotaLabel', 'Supabase Free Tier · 1.00 GB File Bucket + 500 MB DB'
+  );
+end;
+$$;
+
+

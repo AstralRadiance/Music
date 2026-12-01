@@ -17,6 +17,7 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  BackendStorageStats,
   CloudConfig,
   CommunityPost,
   CreateCommunityPostInput,
@@ -150,6 +151,8 @@ export const App: React.FC = () => {
   const isDevMode = Boolean(devPasscode);
   const [registeredUsers, setRegisteredUsers] = useState<User[]>([]);
   const [loadingUsers, setLoadingUsers] = useState(false);
+  const [storageStats, setStorageStats] = useState<BackendStorageStats | null>(null);
+  const [loadingStorageStats, setLoadingStorageStats] = useState(false);
 
   // Galaxy Streams & Player state
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
@@ -379,14 +382,19 @@ export const App: React.FC = () => {
     setCurrentTrackId(uploadedTracks[0].id);
     setIsPlaying(true);
 
+    const savedSuffix =
+      options?.savedBytesTotal && options.savedBytesTotal > 16 * 1024
+        ? ` (MP3 compression saved ${(options.savedBytesTotal / (1024 * 1024)).toFixed(2)} MB!)`
+        : '';
+
     if (uploadedTracks.length === 1) {
-      pushToast(`Uploaded "${uploadedTracks[0].title}"!`);
+      pushToast(`Uploaded "${uploadedTracks[0].title}"!${savedSuffix}`);
     } else if (options?.createPlaylistName) {
       pushToast(
-        `Uploaded ${uploadedTracks.length} tracks & created playlist "${options.createPlaylistName}"!`
+        `Uploaded ${uploadedTracks.length} tracks & created playlist "${options.createPlaylistName}"!${savedSuffix}`
       );
     } else {
-      pushToast(`Uploaded all ${uploadedTracks.length} music tracks!`);
+      pushToast(`Uploaded all ${uploadedTracks.length} music tracks!${savedSuffix}`);
     }
   };
 
@@ -512,6 +520,23 @@ export const App: React.FC = () => {
     [backend, devPasscode]
   );
 
+  const handleRefreshStorageStats = useCallback(
+    async (overridePasscode?: string) => {
+      const code = overridePasscode ?? devPasscode;
+      if (!backend || !code) return;
+      setLoadingStorageStats(true);
+      try {
+        const stats = await backend.getStorageStats(code);
+        setStorageStats(stats);
+      } catch {
+        // ignore if locked/invalid
+      } finally {
+        setLoadingStorageStats(false);
+      }
+    },
+    [backend, devPasscode]
+  );
+
   const handleUnlockDevMode = async (passcode: string): Promise<boolean> => {
     const ok = await verifyDeveloperPasscode(passcode);
     if (ok) {
@@ -519,6 +544,7 @@ export const App: React.FC = () => {
       setDevPasscode(trimmed);
       sessionStorage.setItem('astral_dev_passcode_session', trimmed);
       handleRefreshRegisteredUsers(trimmed).catch(() => {});
+      handleRefreshStorageStats(trimmed).catch(() => {});
       pushToast('Developer Moderation Mode unlocked!');
       return true;
     }
@@ -528,6 +554,7 @@ export const App: React.FC = () => {
   const handleLockDevMode = () => {
     setDevPasscode(null);
     setRegisteredUsers([]);
+    setStorageStats(null);
     sessionStorage.removeItem('astral_dev_passcode_session');
     pushToast('Developer Mode locked.');
   };
@@ -1706,7 +1733,10 @@ export const App: React.FC = () => {
         requests={requests}
         registeredUsers={registeredUsers}
         loadingUsers={loadingUsers}
+        storageStats={storageStats}
+        loadingStorageStats={loadingStorageStats}
         onRefreshUsers={handleRefreshRegisteredUsers}
+        onRefreshStorageStats={handleRefreshStorageStats}
         onFilterByUploader={(u) => {
           setActiveTab('discover');
           setUploaderFilter(u);

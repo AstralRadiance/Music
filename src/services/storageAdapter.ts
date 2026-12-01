@@ -5,24 +5,34 @@ import { SupabaseBackend } from './supabaseBackend';
 
 const CLOUD_CONFIG_STORAGE_KEY = 'astral_cloud_supabase_config_v1';
 
+// Public Supabase client endpoint & publishable anon key (secured via Postgres RLS + RPCs)
+const BUILTIN_SUPABASE_URL = 'https://fukkxltuzdkdgnzaupvb.supabase.co';
+const BUILTIN_SUPABASE_ANON_KEY =
+  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZ1a2t4bHR1emRrZGduemF1cHZiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYxNDI1MjAsImV4cCI6MjExMTcxODUyMH0.3oXf4tWOoMrnigQXW579xBaoa8ZR7KpwEN5xgR-dviI';
+
 export function getSavedCloudConfig(): CloudConfig | null {
+  try {
+    const raw = localStorage.getItem(CLOUD_CONFIG_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as CloudConfig;
+      if (parsed.supabaseUrl && parsed.supabaseAnonKey) {
+        return parsed;
+      }
+    }
+  } catch {
+    // ignore
+  }
+
   const envUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
   const envKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
   if (envUrl && envKey && envUrl.startsWith('http')) {
     return { supabaseUrl: envUrl.trim(), supabaseAnonKey: envKey.trim() };
   }
 
-  try {
-    const raw = localStorage.getItem(CLOUD_CONFIG_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as CloudConfig;
-    if (parsed.supabaseUrl && parsed.supabaseAnonKey) {
-      return parsed;
-    }
-    return null;
-  } catch {
-    return null;
-  }
+  return {
+    supabaseUrl: BUILTIN_SUPABASE_URL,
+    supabaseAnonKey: BUILTIN_SUPABASE_ANON_KEY,
+  };
 }
 
 export function saveCloudConfig(config: CloudConfig | null): void {
@@ -69,11 +79,10 @@ export async function initializeBackend(): Promise<{
   if (cloud) {
     try {
       const sb = new SupabaseBackend(cloud);
-      // Verify table reachability before locking in; if schema not yet applied, surface clearly or fallback
       await sb.listTracks();
       return { backend: sb, localHelper };
     } catch (err) {
-      console.warn('Supabase configured but unreachable or schema not initialized yet:', err);
+      console.warn('Supabase unreachable, falling back:', err);
     }
   }
 

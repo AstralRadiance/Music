@@ -3,9 +3,11 @@ import {
   Check,
   Cloud,
   Copy,
+  Database,
   Disc3,
   Eye,
   EyeOff,
+  HardDrive,
   ListMusic,
   ListPlus,
   Lock,
@@ -21,6 +23,7 @@ import {
 } from 'lucide-react';
 import supabaseSchemaSql from '../../supabase/schema.sql?raw';
 import {
+  BackendStorageStats,
   CloudConfig,
   CommunityPost,
   MusicRequest,
@@ -47,7 +50,10 @@ interface DevModeModalProps {
   requests: MusicRequest[];
   registeredUsers: User[];
   loadingUsers: boolean;
+  storageStats: BackendStorageStats | null;
+  loadingStorageStats: boolean;
   onRefreshUsers: () => Promise<void>;
+  onRefreshStorageStats: () => Promise<void>;
   onFilterByUploader: (username: string) => void;
   onClose: () => void;
   onUnlockDevMode: (passcode: string) => Promise<boolean>;
@@ -69,7 +75,10 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
   requests,
   registeredUsers,
   loadingUsers,
+  storageStats,
+  loadingStorageStats,
   onRefreshUsers,
+  onRefreshStorageStats,
   onFilterByUploader,
   onClose,
   onUnlockDevMode,
@@ -94,12 +103,13 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
   const [copiedSql, setCopiedSql] = useState(false);
   const [cloudStatus, setCloudStatus] = useState<string | null>(null);
 
-  // Refresh registered users list automatically whenever Dev Mode modal opens
+  // Refresh registered users & backend storage stats automatically whenever Dev Mode modal opens
   useEffect(() => {
     if (isOpen && isDevMode) {
       onRefreshUsers().catch(() => {});
+      onRefreshStorageStats().catch(() => {});
     }
-  }, [isOpen, isDevMode, onRefreshUsers]);
+  }, [isOpen, isDevMode, onRefreshUsers, onRefreshStorageStats]);
 
   // Per-user activity counts (uploads, playlists, community posts, music requests)
   const userStatsMap = useMemo(() => {
@@ -268,6 +278,100 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
                 <Lock className="h-3.5 w-3.5" />
                 <span>Lock Dev Mode</span>
               </button>
+            </div>
+
+            {/* Live Backend Storage Space Remaining Gauge */}
+            <div className="rounded-2xl border border-sky-400/25 bg-[#0a0720]/90 p-3.5 sm:p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <HardDrive className="h-4 w-4 text-sky-300" />
+                  <span className="text-xs font-bold text-white sm:text-sm">
+                    Backend Storage Space Left
+                  </span>
+                  {storageStats && (
+                    <span className="rounded-full border border-purple-400/25 bg-purple-500/15 px-2 py-0.5 text-[10px] font-medium text-purple-200">
+                      {storageStats.quotaLabel}
+                    </span>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => onRefreshStorageStats()}
+                  disabled={loadingStorageStats}
+                  className="inline-flex items-center gap-1 rounded-lg border border-sky-400/30 bg-sky-500/10 px-2 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/20 disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${loadingStorageStats ? 'animate-spin' : ''}`}
+                  />
+                  <span>Refresh Space</span>
+                </button>
+              </div>
+
+              {storageStats ? (
+                <>
+                  <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
+                    <span className="text-base font-bold text-emerald-300 sm:text-lg">
+                      {formatFileSize(storageStats.remainingBytes)} Free
+                    </span>
+                    <span className="text-purple-200/85">
+                      Used <strong>{formatFileSize(storageStats.totalUsedBytes)}</strong> of{' '}
+                      <strong>{formatFileSize(storageStats.totalQuotaBytes)}</strong> (
+                      {storageStats.usedPercent}%)
+                    </span>
+                  </div>
+
+                  <div className="h-2.5 overflow-hidden rounded-full bg-purple-950/90 ring-1 ring-purple-400/20">
+                    <div
+                      className={`h-full rounded-full transition-all duration-500 ${
+                        storageStats.usedPercent >= 90
+                          ? 'bg-gradient-to-r from-amber-500 to-rose-500'
+                          : storageStats.usedPercent >= 75
+                          ? 'bg-gradient-to-r from-sky-400 to-amber-400'
+                          : 'bg-gradient-to-r from-emerald-400 via-sky-400 to-purple-500'
+                      }`}
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.max(storageStats.totalUsedBytes > 0 ? 2 : 0, storageStats.usedPercent)
+                        )}%`,
+                      }}
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] text-purple-200/85">
+                    <span className="rounded-lg border border-purple-400/20 bg-purple-500/10 px-2.5 py-1">
+                      MP3 Audio: <strong>{formatFileSize(storageStats.audioBytes)}</strong> (
+                      {storageStats.trackCount} tracks)
+                    </span>
+                    <span className="rounded-lg border border-purple-400/20 bg-purple-500/10 px-2.5 py-1">
+                      Cover Art: <strong>{formatFileSize(storageStats.coverBytes)}</strong>
+                    </span>
+                    {storageStats.databaseBytes !== null && (
+                      <span className="inline-flex items-center gap-1 rounded-lg border border-purple-400/20 bg-purple-500/10 px-2.5 py-1">
+                        <Database className="h-3 w-3 text-indigo-300" />
+                        DB:{' '}
+                        <strong>
+                          {formatFileSize(storageStats.databaseBytes)}
+                          {storageStats.databaseQuotaBytes
+                            ? ` / ${formatFileSize(storageStats.databaseQuotaBytes)}`
+                            : ''}
+                        </strong>
+                      </span>
+                    )}
+                    <span className="rounded-lg border border-emerald-400/25 bg-emerald-500/10 px-2.5 py-1 text-emerald-200">
+                      Est. room: <strong>~{storageStats.estimatedSongsRemaining.toLocaleString()}</strong>{' '}
+                      more compressed 96 kbps songs
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <p className="text-xs text-purple-300/70">
+                  {loadingStorageStats
+                    ? 'Calculating backend storage usage & remaining capacity...'
+                    : 'Storage telemetry unavailable.'}
+                </p>
+              )}
             </div>
 
             {/* Console Tabs: All Music | Registered Users | Supabase Sync */}
