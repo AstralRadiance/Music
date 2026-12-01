@@ -824,6 +824,31 @@ export class SupabaseBackend implements MusicBackend {
     return Array.isArray(data) ? (data as User[]) : [];
   }
 
+  async deleteRegisteredUser(userId: string, devPasscode: string): Promise<void> {
+    const { data, error } = await this.client.rpc('delete_registered_user_as_dev', {
+      p_user_id: userId,
+      p_dev_passcode: devPasscode,
+    });
+    if (error) throw new Error(error.message);
+
+    const payload = (data || {}) as {
+      deletedUserId?: string;
+      storagePaths?: string[];
+    };
+
+    if (Array.isArray(payload.storagePaths) && payload.storagePaths.length > 0) {
+      await this.client.storage
+        .from(BUCKET_NAME)
+        .remove(payload.storagePaths)
+        .catch(() => {});
+    }
+
+    const active = this.getStoredSession();
+    if (active && active.user.id === userId) {
+      localStorage.removeItem(SUPABASE_SESSION_KEY);
+    }
+  }
+
   async getStorageStats(devPasscode: string): Promise<BackendStorageStats> {
     const { data, error } = await this.client.rpc('get_backend_storage_stats_as_dev', {
       p_dev_passcode: devPasscode,

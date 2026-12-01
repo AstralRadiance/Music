@@ -1305,6 +1305,109 @@ export function createMusicApiApp() {
     });
   });
 
+  app.delete('/api/dev/users/:id', (req, res) => {
+    const devCheck = checkDevHeader(req, res);
+    if (devCheck.handled) return;
+    if (!devCheck.valid) {
+      return res.status(403).json({ error: 'Developer Mode passcode required.' });
+    }
+
+    const targetId = req.params.id;
+    const userIdx = (db.users || []).findIndex((u) => u.id === targetId);
+    if (userIdx === -1) {
+      return res.status(404).json({ error: 'User account not found.' });
+    }
+
+    const removedUser = db.users[userIdx];
+    const usernameLower = (removedUser.usernameLower || removedUser.username || '').toLowerCase();
+    db.users.splice(userIdx, 1);
+
+    // Revoke all sessions belonging to the deleted user
+    for (const [tok, uid] of Object.entries(db.sessions || {})) {
+      if (uid === targetId) {
+        delete db.sessions[tok];
+      }
+    }
+
+    // Delete tracks uploaded by the user & remove physical uploaded files
+    const removedTrackIds = new Set();
+    const filesToUnlink = [];
+    db.tracks = (db.tracks || []).filter((t) => {
+      if (t.uploaderId === targetId) {
+        removedTrackIds.add(t.id);
+        if (t.storedAudioFile) filesToUnlink.push(t.storedAudioFile);
+        if (t.storedCoverFile) filesToUnlink.push(t.storedCoverFile);
+        return false;
+      }
+      if (t.votes && targetId in t.votes) {
+        delete t.votes[targetId];
+      }
+      if (Array.isArray(t.allowedEditors)) {
+        t.allowedEditors = t.allowedEditors.filter((e) => e !== usernameLower);
+      }
+      return true;
+    });
+
+    // Delete playlists owned by the user & scrub deleted tracks from remaining playlists
+    db.playlists = (db.playlists || []).filter((pl) => {
+      if (pl.ownerId === targetId) {
+        if (pl.storedCoverFile) filesToUnlink.push(pl.storedCoverFile);
+        return false;
+      }
+      const nextSemis = (pl.semiPlaylists || []).map((sp) => ({
+        ...sp,
+        trackIds: (sp.trackIds || []).filter((id) => !removedTrackIds.has(id)),
+      }));
+      const nextTrackIds = (pl.trackIds || []).filter((id) => !removedTrackIds.has(id));
+      const normalized = normalizePlaylistStructureServer(nextSemis, nextTrackIds);
+      pl.semiPlaylists = normalized.semiPlaylists;
+      pl.trackIds = normalized.trackIds;
+      if (Array.isArray(pl.allowedEditors)) {
+        pl.allowedEditors = pl.allowedEditors.filter((e) => e !== usernameLower);
+      }
+      return true;
+    });
+
+    // Delete community posts by the user & scrub their comments/likes from remaining posts
+    db.posts = (db.posts || []).filter((p) => {
+      if (p.authorId === targetId) return false;
+      if (Array.isArray(p.likedBy)) {
+        p.likedBy = p.likedBy.filter((uid) => uid !== targetId);
+      }
+      if (Array.isArray(p.comments)) {
+        p.comments = p.comments.filter((c) => c.authorId !== targetId);
+      }
+      if (p.attachedTrackId && removedTrackIds.has(p.attachedTrackId)) {
+        p.attachedTrackId = null;
+      }
+      return true;
+    });
+
+    // Delete music requests by the user & scrub upvotes/fulfilled references
+    db.requests = (db.requests || []).filter((r) => {
+      if (r.requesterId === targetId) return false;
+      if (Array.isArray(r.upvotedBy)) {
+        r.upvotedBy = r.upvotedBy.filter((uid) => uid !== targetId);
+      }
+      if (r.fulfilledTrackId && removedTrackIds.has(r.fulfilledTrackId)) {
+        r.fulfilledTrackId = null;
+      }
+      return true;
+    });
+
+    saveDb();
+
+    for (const fname of filesToUnlink) {
+      fs.unlink(path.join(UPLOADS_DIR, fname), () => {});
+    }
+
+    res.json({
+      ok: true,
+      deletedUserId: removedUser.id,
+      deletedUsername: removedUser.username,
+    });
+  });
+
   app.get('/api/dev/storage', (req, res) => {
     const devCheck = checkDevHeader(req, res);
     if (devCheck.handled) return;

@@ -478,6 +478,15 @@ export class ApiBackend implements MusicBackend {
     return res.users;
   }
 
+  async deleteRegisteredUser(userId: string, devPasscode: string): Promise<void> {
+    await this.request(`/dev/users/${encodeURIComponent(userId)}`, {
+      method: 'DELETE',
+      headers: {
+        'X-Dev-Passcode': devPasscode,
+      },
+    });
+  }
+
   async getStorageStats(devPasscode: string): Promise<BackendStorageStats> {
     const res = await this.request<{ stats: BackendStorageStats }>('/dev/storage', {
       headers: {

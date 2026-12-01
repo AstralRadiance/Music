@@ -1104,4 +1104,90 @@ begin
 end;
 $$;
 
+create or replace function public.delete_registered_user_as_dev(
+  p_user_id uuid,
+  p_dev_passcode text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_dev_salt constant text := '04803f7afd880d2c9b708b9bd831e00a';
+  v_dev_hash constant text := 'dac49a7ec9daec469e5a5a9c23a4d78e49edc42eb375356ef3a3e78b6346d9d0';
+  v_user public.app_users;
+  v_track_id uuid;
+  v_storage_paths jsonb := '[]'::jsonb;
+begin
+  if p_dev_passcode is null or btrim(p_dev_passcode) = '' or
+     encode(digest(v_dev_salt || ':' || btrim(p_dev_passcode), 'sha256'), 'hex') <> v_dev_hash then
+    raise exception 'Invalid Developer Mode passcode';
+  end if;
+
+  select * into v_user from public.app_users where id = p_user_id;
+  if not found then
+    raise exception 'User account not found';
+  end if;
+
+  select coalesce(jsonb_agg(p), '[]'::jsonb)
+  into v_storage_paths
+  from (
+    select audio_storage_path as p from public.tracks where uploader_id = p_user_id and audio_storage_path is not null
+    union
+    select cover_storage_path as p from public.tracks where uploader_id = p_user_id and cover_storage_path is not null
+    union
+    select cover_storage_path as p from public.playlists where owner_id = p_user_id and cover_storage_path is not null
+  ) paths
+  where p is not null and btrim(p) <> '';
+
+  for v_track_id in
+    select id from public.tracks where uploader_id = p_user_id
+  loop
+    update public.playlists
+    set track_ids = array_remove(track_ids, v_track_id),
+        updated_at = now()
+    where owner_id <> p_user_id
+      and v_track_id = any(track_ids);
+  end loop;
+
+  update public.community_posts
+  set liked_by = array_remove(liked_by, p_user_id),
+      comments = coalesce(
+        (
+          select jsonb_agg(c)
+          from jsonb_array_elements(comments) as c
+          where coalesce(c->>'authorId', '') <> p_user_id::text
+        ),
+        '[]'::jsonb
+      )
+  where author_id <> p_user_id;
+
+  update public.music_requests
+  set upvoted_by = array_remove(upvoted_by, p_user_id)
+  where requester_id <> p_user_id
+    and p_user_id = any(upvoted_by);
+
+  update public.tracks
+  set allowed_editors = array_remove(allowed_editors, v_user.username_lower)
+  where uploader_id <> p_user_id
+    and v_user.username_lower = any(allowed_editors);
+
+  update public.playlists
+  set allowed_editors = array_remove(allowed_editors, v_user.username_lower)
+  where owner_id <> p_user_id
+    and v_user.username_lower = any(allowed_editors);
+
+  delete from public.app_users where id = p_user_id;
+
+  return jsonb_build_object(
+    'deletedUserId', v_user.id::text,
+    'deletedUsername', v_user.username,
+    'storagePaths', v_storage_paths
+  );
+end;
+$$;
+
+grant execute on function public.delete_registered_user_as_dev(uuid, text) to anon, authenticated;
+
 

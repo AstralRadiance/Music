@@ -1547,6 +1547,164 @@ export class IndexedDbBackend implements MusicBackend {
       );
   }
 
+  async deleteRegisteredUser(userId: string, devPasscode: string): Promise<void> {
+    const valid = await verifyDeveloperPasscode(devPasscode);
+    if (!valid) {
+      throw new Error('Invalid Developer Mode passcode.');
+    }
+
+    const db = await this.openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(
+        ['users', 'tracks', 'playlists', 'posts', 'requests'],
+        'readwrite'
+      );
+      const userStore = tx.objectStore('users');
+      const trackStore = tx.objectStore('tracks');
+      const playlistStore = tx.objectStore('playlists');
+      const postStore = tx.objectStore('posts');
+      const requestStore = tx.objectStore('requests');
+
+      const userReq = userStore.get(userId);
+      userReq.onsuccess = () => {
+        const userRec = userReq.result as StoredUser | undefined;
+        if (!userRec) {
+          reject(new Error('User account not found.'));
+          return;
+        }
+        const usernameLower = userRec.usernameLower;
+        userStore.delete(userId);
+
+        const removedTrackIds = new Set<string>();
+        const tracksReq = trackStore.getAll();
+        tracksReq.onsuccess = () => {
+          const allTracks = (tracksReq.result || []) as StoredTrack[];
+          for (const tr of allTracks) {
+            if (tr.uploaderId === userId) {
+              removedTrackIds.add(tr.id);
+              trackStore.delete(tr.id);
+              const cached = this.objectUrlCache.get(tr.id);
+              if (cached) {
+                URL.revokeObjectURL(cached.audioUrl);
+                if (cached.coverUrl) URL.revokeObjectURL(cached.coverUrl);
+                this.objectUrlCache.delete(tr.id);
+              }
+            } else {
+              let changed = false;
+              const nextVotes = { ...(tr.votes || {}) };
+              if (userId in nextVotes) {
+                delete nextVotes[userId];
+                changed = true;
+              }
+              const nextEditors = (tr.allowedEditors || []).filter(
+                (e) => e !== usernameLower
+              );
+              if (nextEditors.length !== (tr.allowedEditors || []).length) {
+                changed = true;
+              }
+              if (changed) {
+                trackStore.put({
+                  ...tr,
+                  votes: nextVotes,
+                  allowedEditors: nextEditors,
+                });
+              }
+            }
+          }
+
+          const plReq = playlistStore.getAll();
+          plReq.onsuccess = () => {
+            const allPlaylists = (plReq.result || []) as StoredPlaylist[];
+            for (const pl of allPlaylists) {
+              if (pl.ownerId === userId) {
+                playlistStore.delete(pl.id);
+                const cachedCover = this.playlistCoverCache.get(pl.id);
+                if (cachedCover) {
+                  URL.revokeObjectURL(cachedCover);
+                  this.playlistCoverCache.delete(pl.id);
+                }
+              } else {
+                const nextSemis = (pl.semiPlaylists || []).map((sp) => ({
+                  ...sp,
+                  trackIds: sp.trackIds.filter((id) => !removedTrackIds.has(id)),
+                }));
+                const nextIds = (pl.trackIds || []).filter(
+                  (id) => !removedTrackIds.has(id)
+                );
+                const normalized = normalizePlaylistStructure(nextSemis, nextIds);
+                const nextEditors = (pl.allowedEditors || []).filter(
+                  (e) => e !== usernameLower
+                );
+                playlistStore.put({
+                  ...pl,
+                  semiPlaylists: normalized.semiPlaylists,
+                  trackIds: normalized.trackIds,
+                  allowedEditors: nextEditors,
+                });
+              }
+            }
+          };
+
+          const postReq = postStore.getAll();
+          postReq.onsuccess = () => {
+            const allPosts = (postReq.result || []) as StoredPost[];
+            for (const post of allPosts) {
+              if (post.authorId === userId) {
+                postStore.delete(post.id);
+              } else {
+                postStore.put({
+                  ...post,
+                  likedBy: (post.likedBy || []).filter((id) => id !== userId),
+                  comments: (post.comments || []).filter(
+                    (c) => c.authorId !== userId
+                  ),
+                  attachedTrackId:
+                    post.attachedTrackId && removedTrackIds.has(post.attachedTrackId)
+                      ? null
+                      : post.attachedTrackId,
+                });
+              }
+            }
+          };
+
+          const reqReq = requestStore.getAll();
+          reqReq.onsuccess = () => {
+            const allReqs = (reqReq.result || []) as StoredRequest[];
+            for (const r of allReqs) {
+              if (r.requesterId === userId) {
+                requestStore.delete(r.id);
+              } else {
+                requestStore.put({
+                  ...r,
+                  upvotedBy: (r.upvotedBy || []).filter((id: string) => id !== userId),
+                  fulfilledTrackId:
+                    r.fulfilledTrackId && removedTrackIds.has(r.fulfilledTrackId)
+                      ? null
+                      : r.fulfilledTrackId,
+                });
+              }
+            }
+          };
+        };
+      };
+      userReq.onerror = () => reject(userReq.error);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+
+    const activeRaw = localStorage.getItem(SESSION_KEY);
+    if (activeRaw) {
+      try {
+        const parsed = JSON.parse(activeRaw) as { userId?: string };
+        if (parsed.userId === userId) {
+          localStorage.removeItem(SESSION_KEY);
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   async getStorageStats(devPasscode: string): Promise<BackendStorageStats> {
     const valid = await verifyDeveloperPasscode(devPasscode);
     if (!valid) {

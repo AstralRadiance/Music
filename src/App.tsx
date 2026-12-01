@@ -502,6 +502,63 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleDeleteUserAsDeveloper = async (targetUser: User) => {
+    if (!backend || !devPasscode) return;
+    try {
+      await backend.deleteRegisteredUser(targetUser.id, devPasscode);
+
+      if (currentUser?.id === targetUser.id) {
+        setCurrentUser(null);
+        if (activeTab === 'my-uploads') {
+          setActiveTab('discover');
+        }
+      }
+      if (
+        uploaderFilter &&
+        uploaderFilter.toLowerCase() === targetUser.username.toLowerCase()
+      ) {
+        setUploaderFilter(null);
+      }
+
+      const [nextTracks, nextPlaylists, nextPosts, nextRequests] =
+        await Promise.all([
+          backend.listTracks(),
+          backend.listPlaylists(),
+          backend.listCommunityPosts(),
+          backend.listMusicRequests(),
+        ]);
+
+      setTracks(nextTracks);
+      setPlaylists(nextPlaylists);
+      setPosts(nextPosts);
+      setRequests(nextRequests);
+      setRegisteredUsers((prev) => prev.filter((u) => u.id !== targetUser.id));
+
+      const remainingIds = new Set(nextTracks.map((t) => t.id));
+      setSelectedTrackIds((prev) => {
+        const filtered = new Set<string>();
+        prev.forEach((id) => {
+          if (remainingIds.has(id)) filtered.add(id);
+        });
+        return filtered;
+      });
+      setQueueIds((prev) => prev.filter((id) => remainingIds.has(id)));
+      if (currentTrackId && !remainingIds.has(currentTrackId)) {
+        const fallback = nextTracks[0] || null;
+        setCurrentTrackId(fallback ? fallback.id : null);
+        if (!fallback) setIsPlaying(false);
+      }
+
+      handleRefreshStorageStats().catch(() => {});
+      pushToast(`Deleted account @${targetUser.username} and reclaimed storage.`);
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'Could not delete user account.',
+        'error'
+      );
+    }
+  };
+
   // Developer Mode unlock / lock / registered users list
   const handleRefreshRegisteredUsers = useCallback(
     async (overridePasscode?: string) => {
@@ -1746,6 +1803,7 @@ export const App: React.FC = () => {
         onLockDevMode={handleLockDevMode}
         onEditTrackAsDev={(track) => setEditingTarget({ track, asDevMode: true })}
         onDeleteTrackAsDev={handleDeleteAsDeveloper}
+        onDeleteUserAsDev={handleDeleteUserAsDeveloper}
         onRestoreStarterTracks={handleRestoreStarterTracks}
         onApplyCloudConfig={handleApplyCloudConfig}
       />
