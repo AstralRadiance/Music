@@ -226,4 +226,7 @@ export interface MusicBackend {
     requestId: string,
     options?: { devPasscode?: string }
   ): Promise<void>;
+
+  listRegisteredUsers(devPasscode: string): Promise<User[]>;
 }
+

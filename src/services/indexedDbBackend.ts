@@ -1519,4 +1519,30 @@ export class IndexedDbBackend implements MusicBackend {
       tx.onerror = () => reject(tx.error);
     });
   }
+
+  async listRegisteredUsers(devPasscode: string): Promise<User[]> {
+    const valid = await verifyDeveloperPasscode(devPasscode);
+    if (!valid) {
+      throw new Error('Invalid Developer Mode passcode.');
+    }
+
+    const db = await this.openDb();
+    const rawUsers = await new Promise<StoredUser[]>((resolve, reject) => {
+      const tx = db.transaction('users', 'readonly');
+      const req = tx.objectStore('users').getAll();
+      req.onsuccess = () => resolve((req.result || []) as StoredUser[]);
+      req.onerror = () => reject(req.error);
+    });
+
+    return rawUsers
+      .map((u) => ({
+        id: u.id,
+        username: u.username,
+        createdAt: u.createdAt,
+      }))
+      .sort(
+        (a, b) =>
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+  }
 }

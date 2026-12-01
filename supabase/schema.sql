@@ -1002,3 +1002,40 @@ begin
   delete from public.music_requests where id = p_request_id;
 end;
 $$;
+
+create or replace function public.list_registered_users_as_dev(
+  p_dev_passcode text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_dev_salt constant text := '04803f7afd880d2c9b708b9bd831e00a';
+  v_dev_hash constant text := 'dac49a7ec9daec469e5a5a9c23a4d78e49edc42eb375356ef3a3e78b6346d9d0';
+  v_result jsonb;
+begin
+  if p_dev_passcode is null or btrim(p_dev_passcode) = '' or
+     encode(digest(v_dev_salt || ':' || btrim(p_dev_passcode), 'sha256'), 'hex') <> v_dev_hash then
+    raise exception 'Invalid Developer Mode passcode';
+  end if;
+
+  select coalesce(
+    jsonb_agg(
+      jsonb_build_object(
+        'id', u.id::text,
+        'username', u.username,
+        'createdAt', u.created_at
+      )
+      order by u.created_at desc
+    ),
+    '[]'::jsonb
+  )
+  into v_result
+  from public.app_users u;
+
+  return v_result;
+end;
+$$;
+

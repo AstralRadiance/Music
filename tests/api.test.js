@@ -5,9 +5,18 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-// Use isolated temp data dir for test suite
+// Use isolated temp data dir and synthetic unit-test dev hash for test suite
 const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'astral-music-test-'));
+const unitTestDevSalt = 'unit-test-salt';
+const unitTestDevSecret = 'unit-test-dev-secret-999';
+const unitTestDevHash = crypto
+  .createHash('sha256')
+  .update(`${unitTestDevSalt}:${unitTestDevSecret}`)
+  .digest('hex');
+
 process.env.ASTRAL_DATA_DIR = tmpDataDir;
+process.env.ASTRAL_DEV_SALT = unitTestDevSalt;
+process.env.ASTRAL_DEV_HASH = unitTestDevHash;
 
 const { createMusicApiApp, verifyDevPasscodeServer } = await import('../server/index.js');
 
@@ -47,6 +56,35 @@ test('Astral Radiance Music API — accounts, uploads, cover art, edit permissio
   });
   assert.equal(regBob.status, 201);
   const bob = await regBob.json();
+
+  // Case-insensitive duplicate username rejection
+  const regDup = await fetch(`${baseUrl}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'BOB_NEBULA', password: 'other' }),
+  });
+  assert.equal(regDup.status, 409);
+
+  // Developer panel registered users endpoint requires valid Developer Passcode
+  const unauthUsersRes = await fetch(`${baseUrl}/api/dev/users`);
+  assert.equal(unauthUsersRes.status, 403);
+
+  const wrongDevUsersRes = await fetch(`${baseUrl}/api/dev/users`, {
+    headers: { 'X-Dev-Passcode': 'wrong-passcode' },
+  });
+  assert.equal(wrongDevUsersRes.status, 403);
+
+  const devUsersRes = await fetch(`${baseUrl}/api/dev/users`, {
+    headers: { 'X-Dev-Passcode': unitTestDevSecret },
+  });
+  assert.equal(devUsersRes.status, 200);
+  const { users: listedUsers } = await devUsersRes.json();
+  assert.equal(listedUsers.length, 2);
+  assert.deepEqual(
+    listedUsers.map((u) => u.username).sort(),
+    ['Alice Star ✨', 'bob_nebula'].sort()
+  );
+  assert.equal('passwordHash' in listedUsers[0], false, 'Never expose password hashes');
 
   // 3. Upload a music file as Alice (initially private edit permissions)
   const form = new FormData();

@@ -1,28 +1,54 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Cloud,
   Copy,
+  Disc3,
   Eye,
   EyeOff,
+  ListMusic,
+  ListPlus,
   Lock,
+  MessageSquare,
   Pencil,
   RefreshCw,
+  Search,
   Shield,
   ShieldCheck,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import supabaseSchemaSql from '../../supabase/schema.sql?raw';
-import { CloudConfig, StorageMode, Track } from '../types';
-import { formatFileSize } from '../utils/galaxyArt';
+import {
+  CloudConfig,
+  CommunityPost,
+  MusicRequest,
+  Playlist,
+  StorageMode,
+  Track,
+  User,
+} from '../types';
+import {
+  formatFileSize,
+  formatRelativeDate,
+  getUserConstellationColor,
+} from '../utils/galaxyArt';
 import { getSavedCloudConfig } from '../services/storageAdapter';
 
 interface DevModeModalProps {
   isOpen: boolean;
   isDevMode: boolean;
   storageMode: StorageMode;
+  currentUser: User | null;
   tracks: Track[];
+  playlists: Playlist[];
+  posts: CommunityPost[];
+  requests: MusicRequest[];
+  registeredUsers: User[];
+  loadingUsers: boolean;
+  onRefreshUsers: () => Promise<void>;
+  onFilterByUploader: (username: string) => void;
   onClose: () => void;
   onUnlockDevMode: (passcode: string) => Promise<boolean>;
   onLockDevMode: () => void;
@@ -36,7 +62,15 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
   isOpen,
   isDevMode,
   storageMode,
+  currentUser,
   tracks,
+  playlists,
+  posts,
+  requests,
+  registeredUsers,
+  loadingUsers,
+  onRefreshUsers,
+  onFilterByUploader,
   onClose,
   onUnlockDevMode,
   onLockDevMode,
@@ -51,13 +85,51 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [verifying, setVerifying] = useState(false);
 
-  const [tab, setTab] = useState<'moderation' | 'cloud'>('moderation');
+  const [tab, setTab] = useState<'moderation' | 'users' | 'cloud'>('moderation');
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [userSearch, setUserSearch] = useState('');
 
   const [supabaseUrl, setSupabaseUrl] = useState(existingCloud?.supabaseUrl || '');
   const [supabaseKey, setSupabaseKey] = useState(existingCloud?.supabaseAnonKey || '');
   const [copiedSql, setCopiedSql] = useState(false);
   const [cloudStatus, setCloudStatus] = useState<string | null>(null);
+
+  // Refresh registered users list automatically whenever Dev Mode modal opens
+  useEffect(() => {
+    if (isOpen && isDevMode) {
+      onRefreshUsers().catch(() => {});
+    }
+  }, [isOpen, isDevMode, onRefreshUsers]);
+
+  // Per-user activity counts (uploads, playlists, community posts, music requests)
+  const userStatsMap = useMemo(() => {
+    const map = new Map<
+      string,
+      { tracks: number; playlists: number; posts: number; requests: number }
+    >();
+    const ensure = (uid: string) => {
+      let entry = map.get(uid);
+      if (!entry) {
+        entry = { tracks: 0, playlists: 0, posts: 0, requests: 0 };
+        map.set(uid, entry);
+      }
+      return entry;
+    };
+    for (const t of tracks) ensure(t.uploaderId).tracks++;
+    for (const p of playlists) ensure(p.ownerId).playlists++;
+    for (const post of posts) ensure(post.authorId).posts++;
+    for (const r of requests) ensure(r.requesterId).requests++;
+    return map;
+  }, [tracks, playlists, posts, requests]);
+
+  const filteredUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase().replace(/^@/, '');
+    if (!q) return registeredUsers;
+    return registeredUsers.filter(
+      (u) =>
+        u.username.toLowerCase().includes(q) || u.id.toLowerCase().includes(q)
+    );
+  }, [registeredUsers, userSearch]);
 
   if (!isOpen) return null;
 
@@ -125,7 +197,7 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
                   Developer Mode Access
                 </h2>
                 <p className="text-xs text-purple-200/75">
-                  Enter your owner Developer Passcode to freely edit or delete any music file on the site.
+                  Enter your owner Developer Passcode to inspect registered users and freely edit or moderate any content on the site.
                 </p>
               </div>
             </div>
@@ -198,12 +270,12 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
               </button>
             </div>
 
-            {/* Console Tabs */}
-            <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-purple-400/20 bg-[#0c0824] p-1">
+            {/* Console Tabs: All Music | Registered Users | Supabase Sync */}
+            <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-purple-400/20 bg-[#0c0824] p-1">
               <button
                 type="button"
                 onClick={() => setTab('moderation')}
-                className={`rounded-xl py-2 text-xs font-semibold transition sm:text-sm ${
+                className={`rounded-xl px-2 py-2 text-xs font-semibold transition sm:text-sm ${
                   tab === 'moderation'
                     ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white'
                     : 'text-purple-200/75 hover:text-white'
@@ -211,16 +283,30 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
               >
                 All Music ({tracks.length})
               </button>
+
+              <button
+                type="button"
+                onClick={() => setTab('users')}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-xs font-semibold transition sm:text-sm ${
+                  tab === 'users'
+                    ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white'
+                    : 'text-purple-200/75 hover:text-white'
+                }`}
+              >
+                <Users className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                <span>Users ({registeredUsers.length})</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => setTab('cloud')}
-                className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition sm:text-sm ${
+                className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-xs font-semibold transition sm:text-sm ${
                   tab === 'cloud'
                     ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white'
                     : 'text-purple-200/75 hover:text-white'
                 }`}
               >
-                <Cloud className="h-4 w-4" />
+                <Cloud className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                 <span>Supabase Sync</span>
               </button>
             </div>
@@ -296,6 +382,166 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
                         </div>
                       </div>
                     ))
+                  )}
+                </div>
+              </div>
+            ) : tab === 'users' ? (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-purple-400/20 bg-[#0c0824]/75 px-3.5 py-2.5 text-xs text-purple-200/85">
+                  <span>
+                    {storageMode === 'local'
+                      ? 'Showing accounts registered in this browser’s local storage. Connect Supabase Sync to share one global user list across all devices.'
+                      : `Showing all globally registered user accounts (${registeredUsers.length} total).`}
+                  </span>
+
+                  <button
+                    type="button"
+                    onClick={() => onRefreshUsers()}
+                    disabled={loadingUsers}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-sky-400/35 bg-sky-500/15 px-2.5 py-1 font-semibold text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`h-3 w-3 ${loadingUsers ? 'animate-spin' : ''}`}
+                    />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+
+                {/* Search Registered Users */}
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-purple-300/60" />
+                  <input
+                    type="text"
+                    value={userSearch}
+                    onChange={(e) => setUserSearch(e.target.value)}
+                    placeholder="Search registered users by @username or ID..."
+                    aria-label="Search registered users"
+                    className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824] py-2 pl-8 pr-8 text-base text-white placeholder-purple-300/45 focus:border-sky-400 focus:outline-none sm:text-xs"
+                  />
+                  {userSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setUserSearch('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-purple-300/60 hover:text-white"
+                      aria-label="Clear user search"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {/* Registered Users List */}
+                <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                  {loadingUsers && registeredUsers.length === 0 ? (
+                    <p className="rounded-2xl border border-purple-400/15 bg-[#0c0824]/60 py-8 text-center text-xs text-purple-300/70">
+                      Loading registered accounts...
+                    </p>
+                  ) : filteredUsers.length === 0 ? (
+                    <p className="rounded-2xl border border-purple-400/15 bg-[#0c0824]/60 py-8 text-center text-xs text-purple-300/70">
+                      {registeredUsers.length === 0
+                        ? 'No user accounts have been registered yet.'
+                        : 'No registered users match your search.'}
+                    </p>
+                  ) : (
+                    filteredUsers.map((user) => {
+                      const colors = getUserConstellationColor(user.username);
+                      const stats = userStatsMap.get(user.id) || {
+                        tracks: 0,
+                        playlists: 0,
+                        posts: 0,
+                        requests: 0,
+                      };
+                      const isCurrent = currentUser?.id === user.id;
+
+                      return (
+                        <div
+                          key={user.id}
+                          className="flex flex-col justify-between gap-2.5 rounded-2xl border border-purple-400/20 bg-[#0e0928]/85 px-3.5 py-3 sm:flex-row sm:items-center"
+                        >
+                          <div className="flex min-w-0 items-center gap-3">
+                            <span
+                              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white shadow-inner"
+                              style={{
+                                background: `linear-gradient(135deg, ${colors.from}, ${colors.to})`,
+                              }}
+                            >
+                              {user.username.slice(0, 1).toUpperCase()}
+                            </span>
+
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="truncate text-sm font-bold text-white">
+                                  @{user.username}
+                                </span>
+                                {isCurrent && (
+                                  <span className="rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
+                                    Signed In
+                                  </span>
+                                )}
+                              </div>
+                              <p
+                                className="truncate text-[11px] text-purple-300/75"
+                                title={`ID: ${user.id} · Registered ${new Date(
+                                  user.createdAt
+                                ).toLocaleString()}`}
+                              >
+                                Joined {formatRelativeDate(user.createdAt)} ·{' '}
+                                <span className="font-mono text-[10px] text-purple-300/60">
+                                  {user.id}
+                                </span>
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className="inline-flex items-center gap-1 rounded-lg border border-purple-400/20 bg-purple-500/10 px-2 py-1 text-[11px] text-purple-100"
+                              title="Uploaded music files"
+                            >
+                              <Disc3 className="h-3 w-3 text-pink-300" />
+                              {stats.tracks}
+                            </span>
+
+                            <span
+                              className="inline-flex items-center gap-1 rounded-lg border border-purple-400/20 bg-purple-500/10 px-2 py-1 text-[11px] text-purple-100"
+                              title="Owned playlists"
+                            >
+                              <ListMusic className="h-3 w-3 text-purple-300" />
+                              {stats.playlists}
+                            </span>
+
+                            <span
+                              className="inline-flex items-center gap-1 rounded-lg border border-purple-400/20 bg-purple-500/10 px-2 py-1 text-[11px] text-purple-100"
+                              title="Community posts"
+                            >
+                              <MessageSquare className="h-3 w-3 text-indigo-300" />
+                              {stats.posts}
+                            </span>
+
+                            <span
+                              className="inline-flex items-center gap-1 rounded-lg border border-purple-400/20 bg-purple-500/10 px-2 py-1 text-[11px] text-purple-100"
+                              title="Music requests"
+                            >
+                              <ListPlus className="h-3 w-3 text-amber-300" />
+                              {stats.requests}
+                            </span>
+
+                            {stats.tracks > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onFilterByUploader(user.username);
+                                  onClose();
+                                }}
+                                className="rounded-lg border border-sky-400/35 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25"
+                              >
+                                View Uploads
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
                   )}
                 </div>
               </div>

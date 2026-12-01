@@ -798,4 +798,12 @@ export class SupabaseBackend implements MusicBackend {
     });
     if (error) throw new Error(error.message);
   }
+
+  async listRegisteredUsers(devPasscode: string): Promise<User[]> {
+    const { data, error } = await this.client.rpc('list_registered_users_as_dev', {
+      p_dev_passcode: devPasscode,
+    });
+    if (error) throw new Error(error.message);
+    return Array.isArray(data) ? (data as User[]) : [];
+  }
 }
