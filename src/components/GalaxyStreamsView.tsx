@@ -10,6 +10,7 @@ import {
   Shuffle,
   Sliders,
   Sparkles,
+  Star,
   Users,
 } from 'lucide-react';
 import { Playlist, Track } from '../types';
@@ -25,6 +26,7 @@ export type StreamMode = 'none' | 'global-synced' | 'personal-random';
 interface GalaxyStreamsViewProps {
   tracks: Track[];
   playlists: Playlist[];
+  favouriteTrackIds: Set<string>;
   clockOffsetMs: number;
   streamMode: StreamMode;
   isPlaying: boolean;
@@ -37,11 +39,13 @@ interface GalaxyStreamsViewProps {
   onToggleTrackEnabled: (trackId: string) => void;
   onTogglePlaylistEnabled: (playlist: Playlist, enable: boolean) => void;
   onSetAllTracksEnabled: (enable: boolean) => void;
+  onEnableOnlyFavourites: () => void;
 }
 
 export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
   tracks,
   playlists,
+  favouriteTrackIds,
   clockOffsetMs,
   streamMode,
   isPlaying,
@@ -54,6 +58,7 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
   onToggleTrackEnabled,
   onTogglePlaylistEnabled,
   onSetAllTracksEnabled,
+  onEnableOnlyFavourites,
 }) => {
   const [streamSubTab, setStreamSubTab] = useState<'global' | 'personal'>(() =>
     streamMode === 'personal-random' ? 'personal' : 'global'
@@ -63,7 +68,6 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
   );
   const [trackFilter, setTrackFilter] = useState('');
 
-  // Keep Global Live Radio display ticking smoothly in sync with the calibrated cosmic clock
   useEffect(() => {
     const tick = () => {
       setLiveSnapshot(
@@ -80,6 +84,11 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
   const enabledTracks = useMemo(
     () => tracks.filter((t) => !disabledTrackIds.has(t.id)),
     [tracks, disabledTrackIds]
+  );
+
+  const validFavouritesCount = useMemo(
+    () => tracks.filter((t) => favouriteTrackIds.has(t.id)).length,
+    [tracks, favouriteTrackIds]
   );
 
   const filteredTracks = useMemo(() => {
@@ -313,7 +322,7 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
                 Tracks Active)
               </h3>
               <p className="max-w-2xl text-xs leading-relaxed text-purple-200/80 sm:text-sm">
-                Enable or disable entire playlists or individual music files below. Only your enabled selections will be randomized and played in your personal stream!
+                Enable or disable entire playlists, your browser Favourites, or individual music files below. Only your enabled selections will be randomized!
               </p>
             </div>
 
@@ -367,6 +376,19 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
                 </span>
               </div>
 
+              {validFavouritesCount > 0 && (
+                <button
+                  type="button"
+                  onClick={onEnableOnlyFavourites}
+                  className="flex w-full items-center justify-center gap-2 rounded-2xl border border-amber-400/45 bg-amber-500/15 px-3.5 py-2.5 text-xs font-bold text-amber-100 transition hover:bg-amber-500/25"
+                >
+                  <Star className="h-4 w-4 fill-amber-300 text-amber-300" />
+                  <span>
+                    Quick Preset: Enable Only My Favourites ({validFavouritesCount})
+                  </span>
+                </button>
+              )}
+
               {playlists.length === 0 ? (
                 <p className="py-6 text-center text-xs text-purple-300/70">
                   No playlists created yet — create playlists in the Playlists tab to toggle whole sets at once!
@@ -395,7 +417,10 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
                       >
                         <div className="flex min-w-0 items-center gap-3">
                           <img
-                            src={generateGalaxyCoverSvg(`playlist:${pl.id}:${pl.name}`)}
+                            src={
+                              pl.coverUrl ||
+                              generateGalaxyCoverSvg(`playlist:${pl.id}:${pl.name}`)
+                            }
                             alt={pl.name}
                             className="h-11 w-11 shrink-0 rounded-xl object-cover"
                           />
@@ -483,6 +508,7 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
                 {filteredTracks.map((track) => {
                   const enabled = !disabledTrackIds.has(track.id);
                   const isNowPlaying = currentTrackId === track.id && isPersonalActive;
+                  const isFav = favouriteTrackIds.has(track.id);
 
                   return (
                     <div
@@ -508,9 +534,14 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
                         </span>
 
                         <div className="min-w-0 flex-1">
-                          <p className="line-clamp-2 break-words text-sm font-semibold leading-snug text-white">
-                            {track.title}
-                          </p>
+                          <div className="flex items-center gap-1.5">
+                            <p className="line-clamp-2 break-words text-sm font-semibold leading-snug text-white">
+                              {track.title}
+                            </p>
+                            {isFav && (
+                              <Star className="h-3 w-3 shrink-0 fill-amber-300 text-amber-300" />
+                            )}
+                          </div>
                           <p className="truncate text-xs text-purple-300/75">
                             {track.artist} · @{track.uploaderUsername} · {track.genre}
                           </p>

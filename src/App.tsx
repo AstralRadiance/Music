@@ -1,20 +1,32 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CheckSquare,
+  ChevronLeft,
+  ChevronRight,
   Filter,
+  LayoutGrid,
   ListPlus,
   Music,
   Play,
+  Search,
+  Shuffle,
   Sparkles,
+  Star,
   Upload,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   CloudConfig,
+  CommunityPost,
+  CreateCommunityPostInput,
+  CreateMusicRequestInput,
   CreatePlaylistInput,
   MusicBackend,
+  MusicRequest,
   Playlist,
   Track,
+  UpdatePlaylistInput,
   UpdateTrackInput,
   UploadTrackInput,
   User,
@@ -30,6 +42,15 @@ import {
   loadPersonalStreamPrefs,
   savePersonalStreamPrefs,
 } from './utils/galaxyStreamSync';
+import {
+  canUserEditPlaylist,
+  DefaultEditPermissionConfig,
+  FilesPerRowOption,
+  loadClientFavourites,
+  loadFilesPerRow,
+  saveClientFavourites,
+  saveFilesPerRow,
+} from './utils/clientFavourites';
 import { StarfieldCanvas } from './components/StarfieldCanvas';
 import { ActiveTab, Navbar } from './components/Navbar';
 import { HeroBanner } from './components/HeroBanner';
@@ -37,18 +58,39 @@ import { TrackCard } from './components/TrackCard';
 import { AuthModal } from './components/AuthModal';
 import { BatchUploadOptions, UploadModal } from './components/UploadModal';
 import { EditTrackModal } from './components/EditTrackModal';
+import { EditPermissionsModal } from './components/EditPermissionsModal';
 import { BulkPlaylistModal } from './components/BulkPlaylistModal';
 import { PlaylistView } from './components/PlaylistView';
+import { CommunityPage } from './components/CommunityPage';
+import { MusicRequestsPage } from './components/MusicRequestsPage';
 import { GalaxyStreamsView, StreamMode } from './components/GalaxyStreamsView';
 import { DevModeModal } from './components/DevModeModal';
 import { GalaxyPlayer, RepeatMode } from './components/GalaxyPlayer';
 
-type SortOption = 'newest' | 'most-liked' | 'alphabetical';
+type SortOption = 'randomized' | 'newest' | 'most-liked' | 'alphabetical';
 
 interface ToastMessage {
   id: number;
   text: string;
   tone: 'info' | 'error';
+}
+
+const GRID_COLUMNS_CLASS: Record<FilesPerRowOption, string> = {
+  1: 'grid-cols-1',
+  2: 'grid-cols-1 sm:grid-cols-2',
+  3: 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3',
+  4: 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4',
+  5: 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5',
+  6: 'grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6',
+};
+
+function seededOrderScore(id: string, seed: number): number {
+  let h = seed ^ 0x811c9dc5;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
 }
 
 export const App: React.FC = () => {
@@ -59,12 +101,30 @@ export const App: React.FC = () => {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [tracks, setTracks] = useState<Track[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [posts, setPosts] = useState<CommunityPost[]>([]);
+  const [requests, setRequests] = useState<MusicRequest[]>([]);
+
+  // Client-based Favourites (browser localStorage)
+  const [favouriteTrackIds, setFavouriteTrackIds] = useState<Set<string>>(() =>
+    loadClientFavourites()
+  );
+  const [onlyFavouritesFilter, setOnlyFavouritesFilter] = useState(false);
+
+  // Configurable Files-Per-Row (defaults to 4 per row) & Large-Catalog Pagination
+  const [filesPerRow, setFilesPerRow] = useState<FilesPerRowOption>(() =>
+    loadFilesPerRow()
+  );
+  const [pageSize, setPageSize] = useState<number>(16);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [homeRandomSeed, setHomeRandomSeed] = useState<number>(() =>
+    Math.floor(Math.random() * 1_000_000_000)
+  );
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('discover');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedGenre, setSelectedGenre] = useState<string>('All');
   const [uploaderFilter, setUploaderFilter] = useState<string | null>(null);
-  const [sortBy, setSortBy] = useState<SortOption>('newest');
+  const [sortBy, setSortBy] = useState<SortOption>('randomized');
 
   // Multi-select state for batch adding tracks to playlists
   const [selectionMode, setSelectionMode] = useState(false);
@@ -74,13 +134,16 @@ export const App: React.FC = () => {
   // Modals & Edit state
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [uploadPrefillRequest, setUploadPrefillRequest] =
+    useState<MusicRequest | null>(null);
+  const [editPermissionsModalOpen, setEditPermissionsModalOpen] = useState(false);
   const [devModalOpen, setDevModalOpen] = useState(false);
   const [editingTarget, setEditingTarget] = useState<{
     track: Track;
     asDevMode: boolean;
   } | null>(null);
 
-  // Developer Mode state (kept in memory/sessionStorage only while tab is open)
+  // Developer Mode state (kept in sessionStorage only while tab is open)
   const [devPasscode, setDevPasscode] = useState<string | null>(() =>
     sessionStorage.getItem('astral_dev_passcode_session')
   );
@@ -112,15 +175,20 @@ export const App: React.FC = () => {
   }, []);
 
   const refreshAllData = useCallback(async (activeBackend: MusicBackend) => {
-    const [session, loadedTracks, loadedPlaylists] = await Promise.all([
-      activeBackend.getCurrentSession(),
-      activeBackend.listTracks(),
-      activeBackend.listPlaylists(),
-    ]);
+    const [session, loadedTracks, loadedPlaylists, loadedPosts, loadedRequests] =
+      await Promise.all([
+        activeBackend.getCurrentSession(),
+        activeBackend.listTracks(),
+        activeBackend.listPlaylists(),
+        activeBackend.listCommunityPosts(),
+        activeBackend.listMusicRequests(),
+      ]);
     const user = session?.user ?? null;
     setCurrentUser(user);
     setTracks(loadedTracks);
     setPlaylists(loadedPlaylists);
+    setPosts(loadedPosts);
+    setRequests(loadedRequests);
 
     const prefs = loadPersonalStreamPrefs(user?.id ?? null);
     setDisabledTrackIds(new Set(prefs.disabledTrackIds));
@@ -180,6 +248,18 @@ export const App: React.FC = () => {
     };
   }, [pushToast, refreshAllData]);
 
+  // Reset pagination page when filters change
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [
+    searchQuery,
+    selectedGenre,
+    uploaderFilter,
+    onlyFavouritesFilter,
+    activeTab,
+    pageSize,
+  ]);
+
   // Keep Global Synced Galaxy Stream locked in step across track boundaries for all tuned-in users
   useEffect(() => {
     if (streamMode !== 'global-synced' || !isPlaying || tracks.length === 0) return;
@@ -196,6 +276,32 @@ export const App: React.FC = () => {
     const interval = window.setInterval(syncTick, 400);
     return () => window.clearInterval(interval);
   }, [streamMode, isPlaying, tracks, clockOffsetMs, currentTrackId]);
+
+  // Client-based Favourite toggle
+  const handleToggleFavourite = useCallback(
+    (trackId: string) => {
+      setFavouriteTrackIds((prev) => {
+        const next = new Set(prev);
+        const added = !next.has(trackId);
+        if (added) next.add(trackId);
+        else next.delete(trackId);
+        saveClientFavourites(next);
+        pushToast(
+          added
+            ? 'Saved to your browser Favourites!'
+            : 'Removed from your browser Favourites.'
+        );
+        return next;
+      });
+    },
+    [pushToast]
+  );
+
+  // Files per row handler
+  const handleChangeFilesPerRow = (cols: FilesPerRowOption) => {
+    setFilesPerRow(cols);
+    saveFilesPerRow(cols);
+  };
 
   // Auth handlers
   const handleRegister = async (username: string, password: string) => {
@@ -247,16 +353,27 @@ export const App: React.FC = () => {
       });
     }
 
-    const [nextTracks, nextPlaylists] = await Promise.all([
+    if (options?.fulfillRequestId && uploadedTracks.length > 0) {
+      await backend
+        .fulfillMusicRequest(options.fulfillRequestId, uploadedTracks[0].id)
+        .catch(() => {});
+    }
+
+    const [nextTracks, nextPlaylists, nextRequests] = await Promise.all([
       backend.listTracks(),
       backend.listPlaylists(),
+      backend.listMusicRequests(),
     ]);
     setTracks(nextTracks);
     setPlaylists(nextPlaylists);
+    setRequests(nextRequests);
 
     const newIds = uploadedTracks.map((t) => t.id);
     setStreamMode('none');
-    setQueueIds([...newIds, ...nextTracks.map((t) => t.id).filter((id) => !newIds.includes(id))]);
+    setQueueIds([
+      ...newIds,
+      ...nextTracks.map((t) => t.id).filter((id) => !newIds.includes(id)),
+    ]);
     setCurrentTrackId(uploadedTracks[0].id);
     setIsPlaying(true);
 
@@ -271,7 +388,7 @@ export const App: React.FC = () => {
     }
   };
 
-  // Edit Track handler (Owner edit OR Developer Mode free edit)
+  // Edit Track handler (Owner, Granted Collaborator, or Developer Mode)
   const handleSaveTrackEdit = async (
     trackId: string,
     input: UpdateTrackInput,
@@ -289,6 +406,26 @@ export const App: React.FC = () => {
         ? `Developer Mode: Updated "${updated.title}"`
         : `Updated "${updated.title}"!`
     );
+  };
+
+  // Apply default edit permissions across all existing uploads by current user
+  const handleApplyPermissionsToAllMyUploads = async (
+    cfg: DefaultEditPermissionConfig
+  ) => {
+    if (!backend || !currentUser) return;
+    const mine = tracks.filter((t) => t.uploaderId === currentUser.id);
+    for (const tr of mine) {
+      await backend.updateTrack(tr.id, {
+        title: tr.title,
+        artist: tr.artist,
+        genre: tr.genre,
+        description: tr.description,
+        allowedEditors: cfg.defaultAllowedEditors,
+        allowAnyoneToEdit: cfg.defaultAllowAnyoneToEdit,
+      });
+    }
+    setTracks(await backend.listTracks());
+    pushToast(`Updated edit permissions across ${mine.length} uploaded tracks!`);
   };
 
   // Vote handler
@@ -448,6 +585,15 @@ export const App: React.FC = () => {
     persistDisabledSet(next);
   };
 
+  const handleEnableOnlyFavourites = () => {
+    const nextDisabled = new Set<string>();
+    tracks.forEach((t) => {
+      if (!favouriteTrackIds.has(t.id)) nextDisabled.add(t.id);
+    });
+    persistDisabledSet(nextDisabled);
+    pushToast('Enabled only your browser Favourites in Personal Stream!');
+  };
+
   const launchPersonalStream = (isReshuffle = false) => {
     const active = tracks.filter((t) => !disabledTrackIds.has(t.id));
     if (active.length === 0) {
@@ -472,13 +618,19 @@ export const App: React.FC = () => {
     );
   };
 
-  // Playlist & Multi-Select handlers
-  const myPlaylists = useMemo(
+  // Playlists (both owned & granted collaborator playlists)
+  const editablePlaylists = useMemo(
     () =>
-      currentUser
-        ? playlists.filter((p) => p.ownerId === currentUser.id)
-        : [],
-    [playlists, currentUser]
+      playlists.filter(
+        (p) => canUserEditPlaylist(p, currentUser, isDevMode).canEdit
+      ),
+    [playlists, currentUser, isDevMode]
+  );
+
+  const myUploadedTracks = useMemo(
+    () =>
+      currentUser ? tracks.filter((t) => t.uploaderId === currentUser.id) : [],
+    [tracks, currentUser]
   );
 
   const handleToggleSelectTrack = (trackId: string) => {
@@ -503,21 +655,37 @@ export const App: React.FC = () => {
     return created;
   };
 
+  const handleUpdatePlaylist = async (
+    playlistId: string,
+    input: UpdatePlaylistInput,
+    asDev: boolean
+  ): Promise<Playlist> => {
+    if (!backend) throw new Error('Not ready');
+    const updated = await backend.updatePlaylist(
+      playlistId,
+      input,
+      asDev && devPasscode ? { devPasscode } : undefined
+    );
+    setPlaylists(await backend.listPlaylists());
+    return updated;
+  };
+
   const handleBulkAddTracksToPlaylists = async (
     playlistIds: string[],
-    trackIds: string[]
+    trackIds: string[],
+    semiPlaylistId?: string | null
   ) => {
     if (!backend) return;
     try {
       for (const plId of playlistIds) {
-        await backend.addTracksToPlaylist(plId, trackIds);
+        await backend.addTracksToPlaylist(plId, trackIds, semiPlaylistId);
       }
       setPlaylists(await backend.listPlaylists());
       setSelectedTrackIds(new Set());
       setSelectionMode(false);
       pushToast(
         `Added ${trackIds.length} ${
-          trackIds.length === 1 ? 'track' : 'tracks'
+          trackIds.length === 1 ? 'song' : 'songs'
         } to ${playlistIds.length} ${
           playlistIds.length === 1 ? 'playlist' : 'playlists'
         }!`
@@ -536,7 +704,8 @@ export const App: React.FC = () => {
   const handleToggleTrackInPlaylist = async (
     playlistId: string,
     trackId: string,
-    currentlyIn: boolean
+    currentlyIn: boolean,
+    semiPlaylistId?: string | null
   ) => {
     if (!backend) return;
     try {
@@ -544,8 +713,12 @@ export const App: React.FC = () => {
         await backend.removeTrackFromPlaylist(playlistId, trackId);
         pushToast('Removed track from playlist.');
       } else {
-        await backend.addTrackToPlaylist(playlistId, trackId);
-        pushToast('Added track to playlist!');
+        await backend.addTrackToPlaylist(playlistId, trackId, semiPlaylistId);
+        pushToast(
+          semiPlaylistId
+            ? 'Added track to semi-playlist!'
+            : 'Added track to playlist!'
+        );
       }
       setPlaylists(await backend.listPlaylists());
     } catch (err) {
@@ -582,11 +755,106 @@ export const App: React.FC = () => {
     setStreamMode('none');
     setShuffle(shuffleOrder);
     setQueueIds(ordered);
-    setCurrentTrackId(startTrackId && ordered.includes(startTrackId) ? startTrackId : ordered[0]);
+    setCurrentTrackId(
+      startTrackId && ordered.includes(startTrackId) ? startTrackId : ordered[0]
+    );
     setIsPlaying(true);
   };
 
-  // Filtered & sorted tracks
+  // Community Posts handlers
+  const handleCreatePost = async (input: CreateCommunityPostInput) => {
+    if (!backend) return;
+    const created = await backend.createCommunityPost(input);
+    setPosts((prev) => [created, ...prev]);
+    pushToast('Community post published!');
+  };
+
+  const handleToggleLikePost = async (postId: string) => {
+    if (!backend) return;
+    const updated = await backend.toggleLikeCommunityPost(postId);
+    setPosts((prev) => prev.map((p) => (p.id === postId ? updated : p)));
+  };
+
+  const handleAddComment = async (postId: string, body: string) => {
+    if (!backend) return;
+    const updated = await backend.addCommunityComment(postId, body);
+    setPosts((prev) => prev.map((p) => (p.id === postId ? updated : p)));
+  };
+
+  const handleDeletePost = async (postId: string, asDev: boolean) => {
+    if (!backend) return;
+    await backend.deleteCommunityPost(
+      postId,
+      asDev && devPasscode ? { devPasscode } : undefined
+    );
+    setPosts((prev) => prev.filter((p) => p.id !== postId));
+    pushToast('Post deleted.');
+  };
+
+  const handleDeleteComment = async (
+    postId: string,
+    commentId: string,
+    asDev: boolean
+  ) => {
+    if (!backend) return;
+    const updated = await backend.deleteCommunityComment(
+      postId,
+      commentId,
+      asDev && devPasscode ? { devPasscode } : undefined
+    );
+    setPosts((prev) => prev.map((p) => (p.id === postId ? updated : p)));
+  };
+
+  // Music Needed / Requests handlers
+  const handleCreateRequest = async (input: CreateMusicRequestInput) => {
+    if (!backend) return;
+    const created = await backend.createMusicRequest(input);
+    setRequests((prev) => [created, ...prev]);
+    pushToast(`Posted music request for "${created.title}"!`);
+  };
+
+  const handleToggleUpvoteRequest = async (requestId: string) => {
+    if (!backend) return;
+    const updated = await backend.toggleUpvoteMusicRequest(requestId);
+    setRequests((prev) => prev.map((r) => (r.id === requestId ? updated : r)));
+  };
+
+  const handleFulfillRequest = async (
+    requestId: string,
+    fulfilledTrackId: string | null,
+    asDev: boolean
+  ) => {
+    if (!backend) return;
+    const updated = await backend.fulfillMusicRequest(
+      requestId,
+      fulfilledTrackId,
+      asDev && devPasscode ? { devPasscode } : undefined
+    );
+    setRequests((prev) => prev.map((r) => (r.id === requestId ? updated : r)));
+    pushToast('Marked music request as Added!');
+  };
+
+  const handleReopenRequest = async (requestId: string, asDev: boolean) => {
+    if (!backend) return;
+    const updated = await backend.reopenMusicRequest(
+      requestId,
+      asDev && devPasscode ? { devPasscode } : undefined
+    );
+    setRequests((prev) => prev.map((r) => (r.id === requestId ? updated : r)));
+    pushToast('Reopened music request.');
+  };
+
+  const handleDeleteRequest = async (requestId: string, asDev: boolean) => {
+    if (!backend) return;
+    await backend.deleteMusicRequest(
+      requestId,
+      asDev && devPasscode ? { devPasscode } : undefined
+    );
+    setRequests((prev) => prev.filter((r) => r.id !== requestId));
+    pushToast('Music request removed.');
+  };
+
+  // Filtered & sorted tracks (searching across ALL tracks in catalog)
   const genres = useMemo(() => {
     const set = new Set<string>();
     tracks.forEach((t) => {
@@ -595,10 +863,18 @@ export const App: React.FC = () => {
     return ['All', ...Array.from(set)];
   }, [tracks]);
 
+  const favouriteCountInCatalog = useMemo(
+    () => tracks.filter((t) => favouriteTrackIds.has(t.id)).length,
+    [tracks, favouriteTrackIds]
+  );
+
   const visibleTracks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = tracks.filter((t) => {
       if (activeTab === 'my-uploads' && (!currentUser || t.uploaderId !== currentUser.id)) {
+        return false;
+      }
+      if (onlyFavouritesFilter && !favouriteTrackIds.has(t.id)) {
         return false;
       }
       if (uploaderFilter && t.uploaderUsername.toLowerCase() !== uploaderFilter.toLowerCase()) {
@@ -618,15 +894,42 @@ export const App: React.FC = () => {
     });
 
     return list.sort((a, b) => {
+      if (sortBy === 'randomized') {
+        return (
+          seededOrderScore(a.id, homeRandomSeed) -
+          seededOrderScore(b.id, homeRandomSeed)
+        );
+      }
       if (sortBy === 'most-liked') {
-        return b.likes - a.likes || new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+        return (
+          b.likes - a.likes ||
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
       }
       if (sortBy === 'alphabetical') {
         return a.title.localeCompare(b.title);
       }
       return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
     });
-  }, [tracks, activeTab, currentUser, uploaderFilter, selectedGenre, searchQuery, sortBy]);
+  }, [
+    tracks,
+    activeTab,
+    currentUser,
+    onlyFavouritesFilter,
+    favouriteTrackIds,
+    uploaderFilter,
+    selectedGenre,
+    searchQuery,
+    sortBy,
+    homeRandomSeed,
+  ]);
+
+  const totalPages = Math.max(1, Math.ceil(visibleTracks.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedTracks = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return visibleTracks.slice(start, start + pageSize);
+  }, [visibleTracks, safePage, pageSize]);
 
   // Player controls
   const currentTrack = useMemo(
@@ -667,7 +970,6 @@ export const App: React.FC = () => {
         setCurrentTrackId(validQueue[nextIdx]);
         setIsPlaying(true);
       } else {
-        // Finished personal shuffle cycle -> generate fresh non-repeating randomized order
         const reshuffled = buildRandomizedTrackIds(enabledPool, currentTrackId);
         setQueueIds(reshuffled);
         setCurrentTrackId(reshuffled[0]);
@@ -710,6 +1012,11 @@ export const App: React.FC = () => {
     [tracks]
   );
 
+  const openRequestsCount = useMemo(
+    () => requests.filter((r) => r.status === 'open').length,
+    [requests]
+  );
+
   return (
     <div className="relative min-h-screen pb-48 text-purple-50">
       <StarfieldCanvas />
@@ -731,16 +1038,19 @@ export const App: React.FC = () => {
               pushToast('Create an account or sign in first to upload music!');
               setAuthModalOpen(true);
             } else {
+              setUploadPrefillRequest(null);
               setUploadModalOpen(true);
             }
           }}
+          onOpenEditPermissions={() => setEditPermissionsModalOpen(true)}
+          openRequestsCount={openRequestsCount}
           isDevMode={isDevMode}
           onOpenDevModal={() => setDevModalOpen(true)}
           storageMode={backend?.mode || 'local'}
           streamMode={isPlaying ? streamMode : 'none'}
         />
 
-        <main className="mx-auto max-w-7xl space-y-6 px-3 py-5 sm:space-y-7 sm:px-6 sm:py-8">
+        <main className="mx-auto max-w-[1440px] space-y-6 px-3 py-5 sm:space-y-7 sm:px-6 sm:py-8">
           {activeTab === 'discover' && (
             <HeroBanner
               currentUser={currentUser}
@@ -751,6 +1061,7 @@ export const App: React.FC = () => {
                 if (!currentUser) {
                   setAuthModalOpen(true);
                 } else {
+                  setUploadPrefillRequest(null);
                   setUploadModalOpen(true);
                 }
               }}
@@ -777,6 +1088,7 @@ export const App: React.FC = () => {
             <GalaxyStreamsView
               tracks={tracks}
               playlists={playlists}
+              favouriteTrackIds={favouriteTrackIds}
               clockOffsetMs={clockOffsetMs}
               streamMode={streamMode}
               isPlaying={isPlaying}
@@ -792,6 +1104,7 @@ export const App: React.FC = () => {
               onToggleTrackEnabled={handleToggleTrackEnabled}
               onTogglePlaylistEnabled={handleTogglePlaylistEnabled}
               onSetAllTracksEnabled={handleSetAllTracksEnabled}
+              onEnableOnlyFavourites={handleEnableOnlyFavourites}
             />
           ) : activeTab === 'playlists' ? (
             <PlaylistView
@@ -801,16 +1114,14 @@ export const App: React.FC = () => {
               isDevMode={isDevMode}
               currentTrackId={currentTrackId}
               isPlaying={isPlaying}
+              favouriteTrackIds={favouriteTrackIds}
+              onToggleFavourite={handleToggleFavourite}
               onCreatePlaylist={handleCreatePlaylist}
+              onUpdatePlaylist={handleUpdatePlaylist}
               onPlayPlaylist={handlePlayPlaylist}
               onRemoveTrack={async (plId, trId) => {
                 if (!backend) return;
                 await backend.removeTrackFromPlaylist(plId, trId);
-                setPlaylists(await backend.listPlaylists());
-              }}
-              onReorderTracks={async (plId, trIds) => {
-                if (!backend) return;
-                await backend.reorderPlaylistTracks(plId, trIds);
                 setPlaylists(await backend.listPlaylists());
               }}
               onDeletePlaylist={async (plId, asDev) => {
@@ -822,24 +1133,152 @@ export const App: React.FC = () => {
                 setPlaylists(await backend.listPlaylists());
                 pushToast('Playlist deleted.');
               }}
-              onAddTracksToPlaylist={async (plId, trIds) => {
+              onAddTracksToPlaylist={async (plId, trIds, semiId) => {
                 if (!backend) return;
-                await backend.addTracksToPlaylist(plId, trIds);
+                await backend.addTracksToPlaylist(plId, trIds, semiId);
                 setPlaylists(await backend.listPlaylists());
                 pushToast(
-                  `Added ${trIds.length} ${trIds.length === 1 ? 'track' : 'tracks'} to playlist!`
+                  `Added ${trIds.length} ${trIds.length === 1 ? 'song' : 'songs'} to playlist!`
                 );
               }}
               onRequireAuth={() => setAuthModalOpen(true)}
             />
+          ) : activeTab === 'community' ? (
+            <CommunityPage
+              posts={posts}
+              tracks={tracks}
+              currentUser={currentUser}
+              isDevMode={isDevMode}
+              currentTrackId={currentTrackId}
+              isPlaying={isPlaying}
+              onCreatePost={handleCreatePost}
+              onToggleLikePost={handleToggleLikePost}
+              onAddComment={handleAddComment}
+              onDeletePost={handleDeletePost}
+              onDeleteComment={handleDeleteComment}
+              onPlayToggleTrack={handlePlayToggleTrack}
+              onRequireAuth={() => setAuthModalOpen(true)}
+            />
+          ) : activeTab === 'requests' ? (
+            <MusicRequestsPage
+              requests={requests}
+              tracks={tracks}
+              currentUser={currentUser}
+              isDevMode={isDevMode}
+              currentTrackId={currentTrackId}
+              isPlaying={isPlaying}
+              onCreateRequest={handleCreateRequest}
+              onToggleUpvote={handleToggleUpvoteRequest}
+              onFulfillRequest={handleFulfillRequest}
+              onReopenRequest={handleReopenRequest}
+              onDeleteRequest={handleDeleteRequest}
+              onUploadForRequest={(req) => {
+                setUploadPrefillRequest(req);
+                setUploadModalOpen(true);
+              }}
+              onPlayToggleTrack={handlePlayToggleTrack}
+              onRequireAuth={() => setAuthModalOpen(true)}
+            />
           ) : (
-            <section className="space-y-5">
-              {/* Feed Controls Bar */}
+            <section className="space-y-4">
+              {/* Prominent Home Feed Search Bar */}
+              <div className="galaxy-glass flex flex-col gap-3 rounded-2xl p-3.5 sm:flex-row sm:items-center sm:p-4">
+                <div className="relative flex-1">
+                  <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-sky-300" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={`Search across all ${tracks.length} music files by song title, artist, genre tag, or @uploader...`}
+                    aria-label="Search all music files"
+                    className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824]/90 py-2.5 pl-10 pr-9 text-sm text-white placeholder-purple-300/50 focus:border-sky-400 focus:outline-none"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-purple-300/70 hover:text-white"
+                      aria-label="Clear search query"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {/* Reshuffle Randomized Home Feed */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSortBy('randomized');
+                      setHomeRandomSeed(Math.floor(Math.random() * 1_000_000_000));
+                    }}
+                    className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-sky-400/40 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-100 transition hover:bg-sky-500/25"
+                    title="Randomize the music shown on the feed"
+                  >
+                    <Shuffle className="h-3.5 w-3.5 text-sky-300" />
+                    <span>Reshuffle Feed</span>
+                  </button>
+
+                  {/* Client Favourites Filter Toggle */}
+                  <button
+                    type="button"
+                    onClick={() => setOnlyFavouritesFilter((p) => !p)}
+                    className={`inline-flex min-h-9 items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                      onlyFavouritesFilter
+                        ? 'border-amber-400/65 bg-amber-500/25 text-amber-100 shadow-sm shadow-amber-500/20'
+                        : 'border-purple-400/25 bg-[#120d31]/85 text-purple-100 hover:border-amber-300/45'
+                    }`}
+                    title="Filter by your client-saved browser Favourites"
+                  >
+                    <Star
+                      className={`h-3.5 w-3.5 ${
+                        onlyFavouritesFilter
+                          ? 'fill-amber-300 text-amber-300'
+                          : 'text-amber-300'
+                      }`}
+                    />
+                    <span>Favourites ({favouriteCountInCatalog})</span>
+                  </button>
+
+                  {favouriteCountInCatalog > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const favTracks = tracks.filter((t) =>
+                          favouriteTrackIds.has(t.id)
+                        );
+                        if (favTracks.length === 0) return;
+                        setStreamMode('none');
+                        setQueueIds(favTracks.map((t) => t.id));
+                        setCurrentTrackId(favTracks[0].id);
+                        setIsPlaying(true);
+                        pushToast(
+                          `Playing ${favTracks.length} browser Favourite${
+                            favTracks.length === 1 ? '' : 's'
+                          }!`
+                        );
+                      }}
+                      className="inline-flex min-h-9 items-center gap-1 rounded-xl border border-amber-300/35 bg-amber-500/15 px-2.5 py-2 text-xs font-semibold text-amber-100 hover:bg-amber-500/25"
+                      title="Play all your Favourites"
+                    >
+                      <Play className="h-3.5 w-3.5 fill-current text-amber-300" />
+                      <span>Play Favs</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Feed Controls Bar: Title + Files-Per-Row Setting + Multi-Select + Sort */}
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="font-heading text-xl font-bold text-white sm:text-2xl">
                     {activeTab === 'my-uploads'
                       ? `My Uploaded Music (@${currentUser?.username})`
+                      : onlyFavouritesFilter
+                      ? 'Your Browser Favourites'
+                      : sortBy === 'randomized'
+                      ? 'Randomized Cosmic Music Feed'
                       : 'Cosmic Music Feed'}
                   </h2>
 
@@ -858,6 +1297,32 @@ export const App: React.FC = () => {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {/* Configurable Files Per Row Setting (Default: 4 per row) */}
+                  <div
+                    className="flex items-center gap-1 rounded-xl border border-purple-400/25 bg-[#120d31]/85 px-2 py-1"
+                    title="Choose how many music files to display per row"
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5 text-sky-300" />
+                    <span className="hidden text-[11px] font-medium text-purple-200/85 sm:inline">
+                      Per Row:
+                    </span>
+                    {([1, 2, 3, 4, 5, 6] as FilesPerRowOption[]).map((cols) => (
+                      <button
+                        key={cols}
+                        type="button"
+                        onClick={() => handleChangeFilesPerRow(cols)}
+                        aria-label={`${cols} files per row`}
+                        className={`h-6 min-w-6 rounded-lg px-1.5 text-[11px] font-bold transition ${
+                          filesPerRow === cols
+                            ? 'bg-gradient-to-r from-purple-600 to-sky-600 text-white shadow'
+                            : 'text-purple-300/75 hover:bg-purple-500/20 hover:text-white'
+                        }`}
+                      >
+                        {cols}
+                      </button>
+                    ))}
+                  </div>
+
                   {/* Multi-Select Mode Controls */}
                   {visibleTracks.length > 0 && (
                     <div className="flex items-center gap-1.5">
@@ -886,17 +1351,18 @@ export const App: React.FC = () => {
                           type="button"
                           onClick={() =>
                             setSelectedTrackIds(
-                              new Set(visibleTracks.map((t) => t.id))
+                              new Set(paginatedTracks.map((t) => t.id))
                             )
                           }
                           className="min-h-9 rounded-xl border border-purple-400/25 bg-[#120d31]/85 px-2.5 py-1.5 text-xs font-medium text-sky-200 hover:border-sky-400/50"
                         >
-                          Select All ({visibleTracks.length})
+                          Select Page ({paginatedTracks.length})
                         </button>
                       )}
                     </div>
                   )}
 
+                  {/* Sort Order Selector */}
                   <div className="flex items-center gap-1.5">
                     <Filter className="h-4 w-4 text-purple-300/70" />
                     <select
@@ -905,6 +1371,7 @@ export const App: React.FC = () => {
                       aria-label="Sort tracks"
                       className="min-h-9 rounded-xl border border-purple-400/25 bg-[#120d31]/85 px-3 py-1.5 text-xs font-medium text-purple-100 focus:border-sky-400 focus:outline-none"
                     >
+                      <option value="randomized">Randomized (Home Default)</option>
                       <option value="newest">Newest First</option>
                       <option value="most-liked">Most Liked</option>
                       <option value="alphabetical">Title (A–Z)</option>
@@ -933,43 +1400,88 @@ export const App: React.FC = () => {
                 </div>
               )}
 
-              {/* Spacious 2-Column Track Cards Grid for Full Song Titles */}
-              {visibleTracks.length === 0 ? (
+              {/* Large-Catalog Precaution Banner (activates automatically when catalog exceeds page window) */}
+              {visibleTracks.length > pageSize && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-400/30 bg-indigo-950/40 px-3.5 py-2.5 text-xs text-purple-100">
+                  <span className="inline-flex items-center gap-2">
+                    <Zap className="h-4 w-4 shrink-0 text-sky-300" />
+                    <span>
+                      <strong>Large-Catalog Smoothness Active:</strong> Showing{' '}
+                      <strong>
+                        {(safePage - 1) * pageSize + 1}–
+                        {Math.min(safePage * pageSize, visibleTracks.length)}
+                      </strong>{' '}
+                      of <strong>{visibleTracks.length}</strong> tracks (search & filters scan all {tracks.length} files instantly).
+                    </span>
+                  </span>
+
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-purple-300/80">Page size:</span>
+                    <select
+                      value={pageSize}
+                      onChange={(e) => setPageSize(Number(e.target.value))}
+                      aria-label="Tracks per page"
+                      className="rounded-lg border border-purple-400/25 bg-[#0c0824] px-2 py-1 text-xs text-white focus:outline-none"
+                    >
+                      <option value={16}>16 / page</option>
+                      <option value={24}>24 / page</option>
+                      <option value={48}>48 / page</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              {/* Configurable N-Per-Row Track Grid (Default: 4 per row with 100%-card-width titles) */}
+              {paginatedTracks.length === 0 ? (
                 <div className="galaxy-card rounded-3xl p-10 text-center sm:p-12">
                   <Music className="mx-auto mb-3 h-11 w-11 text-purple-300/60" />
                   <h3 className="font-heading text-lg font-bold text-white">
                     {activeTab === 'my-uploads'
                       ? "You haven't uploaded any music files yet"
+                      : onlyFavouritesFilter
+                      ? 'No Favourites saved yet'
                       : 'No cosmic tracks match your current filter'}
                   </h3>
                   <p className="mx-auto mt-1 max-w-md text-xs text-purple-200/70">
-                    {activeTab === 'my-uploads'
-                      ? 'Upload individual audio files or an entire music folder — you can edit or delete your own uploads anytime.'
+                    {onlyFavouritesFilter
+                      ? 'Click the ★ star icon on any song card or in the player to bookmark browser Favourites!'
+                      : activeTab === 'my-uploads'
+                      ? 'Upload individual audio files or an entire music folder — configure who can edit them anytime.'
                       : 'Try clearing your search filter or upload new music tracks to the galaxy!'}
                   </p>
                   <button
                     type="button"
                     onClick={() => {
-                      if (!currentUser) setAuthModalOpen(true);
-                      else setUploadModalOpen(true);
+                      if (onlyFavouritesFilter) {
+                        setOnlyFavouritesFilter(false);
+                      } else if (!currentUser) {
+                        setAuthModalOpen(true);
+                      } else {
+                        setUploadPrefillRequest(null);
+                        setUploadModalOpen(true);
+                      }
                     }}
                     className="galaxy-btn-primary mt-5 inline-flex items-center gap-2 rounded-2xl px-5 py-2.5 text-xs font-bold text-white sm:text-sm"
                   >
                     <Upload className="h-4 w-4" />
-                    <span>Upload Music or Folder</span>
+                    <span>
+                      {onlyFavouritesFilter ? 'Show All Tracks' : 'Upload Music or Folder'}
+                    </span>
                   </button>
                 </div>
               ) : (
-                <div className="grid gap-4 lg:grid-cols-2">
-                  {visibleTracks.map((track) => (
+                <div className={`grid gap-3.5 ${GRID_COLUMNS_CLASS[filesPerRow]}`}>
+                  {paginatedTracks.map((track) => (
                     <TrackCard
                       key={track.id}
                       track={track}
                       isCurrentTrack={currentTrackId === track.id}
                       isPlaying={isPlaying}
+                      isFavourite={favouriteTrackIds.has(track.id)}
+                      onToggleFavourite={handleToggleFavourite}
                       currentUser={currentUser}
                       isDevMode={isDevMode}
-                      myPlaylists={myPlaylists}
+                      editablePlaylists={editablePlaylists}
                       selectionMode={selectionMode || selectedTrackIds.size > 0}
                       isSelected={selectedTrackIds.has(track.id)}
                       onToggleSelect={handleToggleSelectTrack}
@@ -992,6 +1504,35 @@ export const App: React.FC = () => {
                       }}
                     />
                   ))}
+                </div>
+              )}
+
+              {/* Pagination Footer Controls */}
+              {totalPages > 1 && (
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-3">
+                  <button
+                    type="button"
+                    disabled={safePage <= 1}
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    className="inline-flex items-center gap-1 rounded-xl border border-purple-400/25 bg-[#120d31]/85 px-3.5 py-2 text-xs font-semibold text-purple-100 hover:border-sky-400/50 disabled:opacity-40"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                    <span>Previous</span>
+                  </button>
+
+                  <span className="rounded-xl border border-purple-400/20 bg-[#0c0824]/80 px-4 py-2 text-xs font-semibold text-sky-200">
+                    Page {safePage} of {totalPages}
+                  </span>
+
+                  <button
+                    type="button"
+                    disabled={safePage >= totalPages}
+                    onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                    className="inline-flex items-center gap-1 rounded-xl border border-purple-400/25 bg-[#120d31]/85 px-3.5 py-2 text-xs font-semibold text-purple-100 hover:border-sky-400/50 disabled:opacity-40"
+                  >
+                    <span>Next</span>
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
                 </div>
               )}
             </section>
@@ -1069,6 +1610,8 @@ export const App: React.FC = () => {
       <GalaxyPlayer
         currentTrack={currentTrack}
         isPlaying={isPlaying}
+        isFavourite={Boolean(currentTrack && favouriteTrackIds.has(currentTrack.id))}
+        onToggleFavourite={handleToggleFavourite}
         shuffle={shuffle}
         repeatMode={repeatMode}
         streamMode={streamMode}
@@ -1096,22 +1639,36 @@ export const App: React.FC = () => {
       <UploadModal
         isOpen={uploadModalOpen}
         currentUser={currentUser}
-        onClose={() => setUploadModalOpen(false)}
+        prefillRequest={uploadPrefillRequest}
+        onClose={() => {
+          setUploadModalOpen(false);
+          setUploadPrefillRequest(null);
+        }}
         onPauseBackgroundPlayer={() => setIsPlaying(false)}
         onUploadBatch={handleUploadBatch}
       />
 
       <EditTrackModal
         track={editingTarget?.track ?? null}
+        currentUser={currentUser}
+        isDevMode={isDevMode}
         asDevMode={editingTarget?.asDevMode ?? false}
         onClose={() => setEditingTarget(null)}
         onSave={handleSaveTrackEdit}
       />
 
+      <EditPermissionsModal
+        isOpen={editPermissionsModalOpen}
+        currentUser={currentUser}
+        myUploadedTracks={myUploadedTracks}
+        onClose={() => setEditPermissionsModalOpen(false)}
+        onApplyToAllMyUploads={handleApplyPermissionsToAllMyUploads}
+      />
+
       <BulkPlaylistModal
         isOpen={bulkPlaylistModalOpen}
         selectedTracks={selectedTracksList}
-        myPlaylists={myPlaylists}
+        editablePlaylists={editablePlaylists}
         onClose={() => setBulkPlaylistModalOpen(false)}
         onAddTracksToPlaylists={handleBulkAddTracksToPlaylists}
         onCreatePlaylistWithTracks={handleBulkCreatePlaylistWithTracks}

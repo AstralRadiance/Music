@@ -1,36 +1,62 @@
-import React, { useState } from 'react';
-import { Check, Globe, ListPlus, Lock, Plus, Sparkles, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Check, Globe, ListPlus, Lock, Plus, Sparkles, Tag, X } from 'lucide-react';
 import { CreatePlaylistInput, Playlist, Track } from '../types';
 import { generateGalaxyCoverSvg } from '../utils/galaxyArt';
 
 interface BulkPlaylistModalProps {
   isOpen: boolean;
   selectedTracks: Track[];
-  myPlaylists: Playlist[];
+  editablePlaylists: Playlist[];
   onClose: () => void;
-  onAddTracksToPlaylists: (playlistIds: string[], trackIds: string[]) => Promise<void>;
+  onAddTracksToPlaylists: (
+    playlistIds: string[],
+    trackIds: string[],
+    semiPlaylistId?: string | null
+  ) => Promise<void>;
   onCreatePlaylistWithTracks: (input: CreatePlaylistInput) => Promise<void>;
 }
 
 export const BulkPlaylistModal: React.FC<BulkPlaylistModalProps> = ({
   isOpen,
   selectedTracks,
-  myPlaylists,
+  editablePlaylists,
   onClose,
   onAddTracksToPlaylists,
   onCreatePlaylistWithTracks,
 }) => {
   const [checkedPlaylistIds, setCheckedPlaylistIds] = useState<Set<string>>(new Set());
+  const [genreFilter, setGenreFilter] = useState<string>('All');
+  const [targetSemiId, setTargetSemiId] = useState<string>('');
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
   const [isPublic, setIsPublic] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
+  const genresInSelection = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const t of selectedTracks) {
+      const g = t.genre || 'Cosmic';
+      map.set(g, (map.get(g) || 0) + 1);
+    }
+    return Array.from(map.entries());
+  }, [selectedTracks]);
+
+  const effectiveTracks = useMemo(() => {
+    if (genreFilter === 'All') return selectedTracks;
+    return selectedTracks.filter((t) => (t.genre || 'Cosmic') === genreFilter);
+  }, [selectedTracks, genreFilter]);
+
   if (!isOpen || selectedTracks.length === 0) return null;
 
-  const trackIds = selectedTracks.map((t) => t.id);
+  const trackIds = effectiveTracks.map((t) => t.id);
+
+  const singleCheckedPlaylist =
+    checkedPlaylistIds.size === 1
+      ? editablePlaylists.find((p) => checkedPlaylistIds.has(p.id)) || null
+      : null;
 
   const togglePlaylist = (id: string) => {
+    setTargetSemiId('');
     setCheckedPlaylistIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -40,11 +66,17 @@ export const BulkPlaylistModal: React.FC<BulkPlaylistModalProps> = ({
   };
 
   const handleAddExisting = async () => {
-    if (checkedPlaylistIds.size === 0) return;
+    if (checkedPlaylistIds.size === 0 || trackIds.length === 0) return;
     setSubmitting(true);
     try {
-      await onAddTracksToPlaylists(Array.from(checkedPlaylistIds), trackIds);
+      await onAddTracksToPlaylists(
+        Array.from(checkedPlaylistIds),
+        trackIds,
+        singleCheckedPlaylist && targetSemiId ? targetSemiId : null
+      );
       setCheckedPlaylistIds(new Set());
+      setGenreFilter('All');
+      setTargetSemiId('');
       onClose();
     } finally {
       setSubmitting(false);
@@ -53,7 +85,7 @@ export const BulkPlaylistModal: React.FC<BulkPlaylistModalProps> = ({
 
   const handleCreateNew = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newName.trim()) return;
+    if (!newName.trim() || trackIds.length === 0) return;
     setSubmitting(true);
     try {
       await onCreatePlaylistWithTracks({
@@ -64,6 +96,7 @@ export const BulkPlaylistModal: React.FC<BulkPlaylistModalProps> = ({
       });
       setNewName('');
       setNewDesc('');
+      setGenreFilter('All');
       onClose();
     } finally {
       setSubmitting(false);
@@ -82,24 +115,59 @@ export const BulkPlaylistModal: React.FC<BulkPlaylistModalProps> = ({
           <X className="h-5 w-5" />
         </button>
 
-        <div className="mb-5 flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-br from-purple-500/35 to-sky-500/35 ring-1 ring-purple-300/35">
+        <div className="mb-4 flex items-center gap-3 pr-8">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-purple-500/35 to-sky-500/35 ring-1 ring-purple-300/35">
             <ListPlus className="h-5 w-5 text-sky-200" />
           </div>
           <div>
             <h2 className="font-heading text-xl font-bold text-white">
-              Add {selectedTracks.length}{' '}
-              {selectedTracks.length === 1 ? 'Selected Track' : 'Selected Tracks'} to Playlist
+              Add {effectiveTracks.length}{' '}
+              {effectiveTracks.length === 1 ? 'Song' : 'Songs'} to Playlist
             </h2>
             <p className="text-xs text-purple-200/75">
-              Choose one or more playlists below, or create a brand-new constellation playlist.
+              Filter by genre tag if desired, pick playlists or a semi-playlist, or create a new one.
             </p>
           </div>
         </div>
 
+        {/* Genre Tag Filter Pills for Selected Songs */}
+        {genresInSelection.length > 1 && (
+          <div className="mb-3 flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-purple-300/85">
+              <Tag className="h-3 w-3 text-sky-300" />
+              Genre Filter:
+            </span>
+            <button
+              type="button"
+              onClick={() => setGenreFilter('All')}
+              className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
+                genreFilter === 'All'
+                  ? 'border-sky-400/60 bg-sky-500/25 text-white'
+                  : 'border-purple-400/20 bg-[#120d31] text-purple-200/75 hover:text-white'
+              }`}
+            >
+              All ({selectedTracks.length})
+            </button>
+            {genresInSelection.map(([gName, count]) => (
+              <button
+                key={gName}
+                type="button"
+                onClick={() => setGenreFilter(gName)}
+                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
+                  genreFilter === gName
+                    ? 'border-sky-400/60 bg-sky-500/25 text-white'
+                    : 'border-purple-400/20 bg-[#120d31] text-purple-200/75 hover:text-white'
+                }`}
+              >
+                {gName} ({count})
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* Selected Tracks Preview Chips */}
         <div className="mb-4 flex max-h-20 flex-wrap gap-1.5 overflow-y-auto rounded-2xl border border-purple-400/15 bg-[#0a0720]/70 p-2.5">
-          {selectedTracks.map((t) => (
+          {effectiveTracks.map((t) => (
             <span
               key={t.id}
               className="max-w-[200px] truncate rounded-full border border-sky-400/30 bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-medium text-sky-100"
@@ -109,12 +177,12 @@ export const BulkPlaylistModal: React.FC<BulkPlaylistModalProps> = ({
           ))}
         </div>
 
-        {/* Existing Playlists Multi-Select */}
-        {myPlaylists.length > 0 && (
+        {/* Editable Playlists Multi-Select */}
+        {editablePlaylists.length > 0 && (
           <div className="mb-5 space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-purple-100">
-                Your Existing Playlists
+                Your & Shared Editable Playlists
               </span>
               <span className="text-[11px] text-purple-300/70">
                 {checkedPlaylistIds.size} selected
@@ -122,7 +190,7 @@ export const BulkPlaylistModal: React.FC<BulkPlaylistModalProps> = ({
             </div>
 
             <div className="max-h-44 space-y-1.5 overflow-y-auto pr-1">
-              {myPlaylists.map((pl) => {
+              {editablePlaylists.map((pl) => {
                 const isChecked = checkedPlaylistIds.has(pl.id);
                 const alreadyPresentCount = trackIds.filter((id) =>
                   pl.trackIds.includes(id)
@@ -141,16 +209,19 @@ export const BulkPlaylistModal: React.FC<BulkPlaylistModalProps> = ({
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
                       <img
-                        src={generateGalaxyCoverSvg(`playlist:${pl.id}:${pl.name}`)}
+                        src={
+                          pl.coverUrl ||
+                          generateGalaxyCoverSvg(`playlist:${pl.id}:${pl.name}`)
+                        }
                         alt={pl.name}
                         className="h-9 w-9 shrink-0 rounded-xl object-cover"
                       />
                       <div className="min-w-0">
                         <p className="truncate text-xs font-bold text-white">{pl.name}</p>
                         <p className="text-[11px] text-purple-300/70">
-                          {pl.trackIds.length} tracks
+                          @{pl.ownerUsername} · {pl.trackIds.length} tracks
                           {alreadyPresentCount > 0
-                            ? ` (${alreadyPresentCount} already included)`
+                            ? ` (${alreadyPresentCount} already in)`
                             : ''}
                         </p>
                       </div>
@@ -170,16 +241,38 @@ export const BulkPlaylistModal: React.FC<BulkPlaylistModalProps> = ({
               })}
             </div>
 
+            {singleCheckedPlaylist &&
+              singleCheckedPlaylist.semiPlaylists &&
+              singleCheckedPlaylist.semiPlaylists.length > 0 && (
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-sky-200">
+                    Optional: Target Semi-Playlist inside &ldquo;
+                    {singleCheckedPlaylist.name}&rdquo;
+                  </label>
+                  <select
+                    value={targetSemiId}
+                    onChange={(e) => setTargetSemiId(e.target.value)}
+                    className="w-full rounded-xl border border-sky-400/35 bg-[#0c0824] px-3 py-1.5 text-xs text-white focus:outline-none"
+                  >
+                    <option value="">Main / Ungrouped Songs</option>
+                    {singleCheckedPlaylist.semiPlaylists.map((sp) => (
+                      <option key={sp.id} value={sp.id}>
+                        ↳ {sp.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
             <button
               type="button"
-              disabled={submitting || checkedPlaylistIds.size === 0}
+              disabled={submitting || checkedPlaylistIds.size === 0 || trackIds.length === 0}
               onClick={handleAddExisting}
               className="galaxy-btn-primary flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-bold text-white disabled:opacity-40 sm:text-sm"
             >
               <Plus className="h-4 w-4" />
               <span>
-                Add {selectedTracks.length}{' '}
-                {selectedTracks.length === 1 ? 'Track' : 'Tracks'} to{' '}
+                Add {trackIds.length} {trackIds.length === 1 ? 'Song' : 'Songs'} to{' '}
                 {checkedPlaylistIds.size || ''} Selected{' '}
                 {checkedPlaylistIds.size === 1 ? 'Playlist' : 'Playlists'}
               </span>
@@ -191,13 +284,13 @@ export const BulkPlaylistModal: React.FC<BulkPlaylistModalProps> = ({
         <form
           onSubmit={handleCreateNew}
           className={`space-y-3 ${
-            myPlaylists.length > 0 ? 'border-t border-purple-400/15 pt-4' : ''
+            editablePlaylists.length > 0 ? 'border-t border-purple-400/15 pt-4' : ''
           }`}
         >
           <p className="text-xs font-semibold text-purple-100">
-            {myPlaylists.length > 0
-              ? 'Or Create a New Playlist with These Tracks'
-              : 'Create a New Playlist with These Selected Tracks'}
+            {editablePlaylists.length > 0
+              ? 'Or Create a New Playlist with These Songs'
+              : 'Create a New Playlist with These Selected Songs'}
           </p>
 
           <input
@@ -246,11 +339,11 @@ export const BulkPlaylistModal: React.FC<BulkPlaylistModalProps> = ({
 
             <button
               type="submit"
-              disabled={submitting || !newName.trim()}
+              disabled={submitting || !newName.trim() || trackIds.length === 0}
               className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300/45 bg-sky-500/20 px-4 py-2 text-xs font-bold text-sky-100 hover:bg-sky-500/30 disabled:opacity-40"
             >
               <Sparkles className="h-3.5 w-3.5 text-sky-300" />
-              <span>Create & Add {selectedTracks.length}</span>
+              <span>Create & Add {trackIds.length}</span>
             </button>
           </div>
         </form>

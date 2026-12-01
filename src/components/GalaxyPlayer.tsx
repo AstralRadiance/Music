@@ -10,6 +10,7 @@ import {
   SkipBack,
   SkipForward,
   Sparkles,
+  Star,
   ThumbsDown,
   ThumbsUp,
   Volume2,
@@ -24,6 +25,8 @@ export type RepeatMode = 'off' | 'all' | 'one';
 interface GalaxyPlayerProps {
   currentTrack: Track | null;
   isPlaying: boolean;
+  isFavourite: boolean;
+  onToggleFavourite: (trackId: string) => void;
   shuffle: boolean;
   repeatMode: RepeatMode;
   streamMode: StreamMode;
@@ -41,6 +44,8 @@ interface GalaxyPlayerProps {
 export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
   currentTrack,
   isPlaying,
+  isFavourite,
+  onToggleFavourite,
   shuffle,
   repeatMode,
   streamMode,
@@ -233,7 +238,7 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
         }}
       />
 
-      <div className="mx-auto flex max-w-7xl flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-5">
+      <div className="mx-auto flex max-w-[1440px] flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-5">
         {/* Track Info — Extra Wide Room for Song Titles */}
         <div className="flex min-w-0 items-center justify-between gap-2.5 md:w-80 lg:w-96">
           <div className="flex min-w-0 flex-1 items-center gap-3">
@@ -272,8 +277,24 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
             </div>
           </div>
 
-          {/* Mobile Play/Pause + Quick Like/Dislike */}
-          <div className="flex shrink-0 items-center gap-1">
+          {/* Client Favourite + Quick Like/Dislike */}
+          <div className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => onToggleFavourite(currentTrack.id)}
+              className={`rounded-lg p-1.5 transition ${
+                isFavourite
+                  ? 'text-amber-300'
+                  : 'text-purple-300/60 hover:text-amber-200'
+              }`}
+              title={isFavourite ? 'Remove from Favourites' : 'Add to Favourites'}
+            >
+              <Star
+                className={`h-4 w-4 ${
+                  isFavourite ? 'fill-amber-300 text-amber-300' : ''
+                }`}
+              />
+            </button>
             <button
               type="button"
               onClick={() =>

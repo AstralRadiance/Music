@@ -29,6 +29,8 @@ create table if not exists public.tracks (
   description text not null default '',
   uploader_id uuid not null references public.app_users(id) on delete cascade,
   uploader_username text not null,
+  allowed_editors text[] not null default '{}',
+  allow_anyone_to_edit boolean not null default false,
   audio_url text not null,
   audio_storage_path text,
   cover_url text,
@@ -39,6 +41,9 @@ create table if not exists public.tracks (
   duration double precision not null default 0,
   created_at timestamptz not null default now()
 );
+
+alter table public.tracks add column if not exists allowed_editors text[] not null default '{}';
+alter table public.tracks add column if not exists allow_anyone_to_edit boolean not null default false;
 
 create table if not exists public.track_votes (
   track_id uuid not null references public.tracks(id) on delete cascade,
@@ -55,17 +60,58 @@ create table if not exists public.playlists (
   owner_id uuid not null references public.app_users(id) on delete cascade,
   owner_username text not null,
   is_public boolean not null default true,
+  cover_url text,
+  cover_storage_path text,
+  allowed_editors text[] not null default '{}',
+  allow_anyone_to_edit boolean not null default false,
+  semi_playlists jsonb not null default '[]'::jsonb,
   track_ids uuid[] not null default '{}',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
 
--- 2. Row Level Security (public read for tracks/votes/playlists; mutations via RPC)
+alter table public.playlists add column if not exists cover_url text;
+alter table public.playlists add column if not exists cover_storage_path text;
+alter table public.playlists add column if not exists allowed_editors text[] not null default '{}';
+alter table public.playlists add column if not exists allow_anyone_to_edit boolean not null default false;
+alter table public.playlists add column if not exists semi_playlists jsonb not null default '[]'::jsonb;
+
+create table if not exists public.community_posts (
+  id uuid primary key default gen_random_uuid(),
+  title text not null default 'Cosmic Thought',
+  body text not null,
+  category text not null default 'General',
+  attached_track_id uuid references public.tracks(id) on delete set null,
+  author_id uuid not null references public.app_users(id) on delete cascade,
+  author_username text not null,
+  liked_by uuid[] not null default '{}',
+  comments jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.music_requests (
+  id uuid primary key default gen_random_uuid(),
+  title text not null,
+  artist text not null default 'Unknown Artist',
+  genre text not null default 'Cosmic',
+  notes text not null default '',
+  requester_id uuid not null references public.app_users(id) on delete cascade,
+  requester_username text not null,
+  upvoted_by uuid[] not null default '{}',
+  status text not null default 'open' check (status in ('open', 'added')),
+  fulfilled_track_id uuid references public.tracks(id) on delete set null,
+  fulfilled_by_username text,
+  created_at timestamptz not null default now()
+);
+
+-- 2. Row Level Security
 alter table public.app_users enable row level security;
 alter table public.app_sessions enable row level security;
 alter table public.tracks enable row level security;
 alter table public.track_votes enable row level security;
 alter table public.playlists enable row level security;
+alter table public.community_posts enable row level security;
+alter table public.music_requests enable row level security;
 
 drop policy if exists "Public can read tracks" on public.tracks;
 create policy "Public can read tracks" on public.tracks for select using (true);
@@ -76,7 +122,13 @@ create policy "Public can read votes" on public.track_votes for select using (tr
 drop policy if exists "Public can read playlists" on public.playlists;
 create policy "Public can read playlists" on public.playlists for select using (true);
 
--- 3. Storage bucket for uploaded music files & cover images
+drop policy if exists "Public can read community posts" on public.community_posts;
+create policy "Public can read community posts" on public.community_posts for select using (true);
+
+drop policy if exists "Public can read music requests" on public.music_requests;
+create policy "Public can read music requests" on public.music_requests for select using (true);
+
+-- 3. Storage bucket
 insert into storage.buckets (id, name, public)
 values ('music-files', 'music-files', true)
 on conflict (id) do update set public = true;
@@ -96,7 +148,7 @@ create policy "Anyone can delete from music-files"
   on storage.objects for delete
   using (bucket_id = 'music-files');
 
--- 4. Secure RPC Functions (freedom to choose any username & password + owner/dev delete)
+-- 4. RPC Functions
 
 create or replace function public.register_app_user(p_username text, p_password text)
 returns jsonb
@@ -111,13 +163,8 @@ declare
   v_user public.app_users;
   v_token text := encode(gen_random_bytes(32), 'hex');
 begin
-  if v_clean = '' then
-    raise exception 'Username cannot be empty';
-  end if;
-  if p_password is null or length(p_password) = 0 then
-    raise exception 'Password cannot be empty';
-  end if;
-
+  if v_clean = '' then raise exception 'Username cannot be empty'; end if;
+  if p_password is null or length(p_password) = 0 then raise exception 'Password cannot be empty'; end if;
   if exists (select 1 from public.app_users where username_lower = lower(v_clean)) then
     raise exception 'Username "%" is already taken', v_clean;
   end if;
@@ -128,16 +175,11 @@ begin
   values (v_clean, lower(v_clean), v_salt, v_hash)
   returning * into v_user;
 
-  insert into public.app_sessions (token, user_id)
-  values (v_token, v_user.id);
+  insert into public.app_sessions (token, user_id) values (v_token, v_user.id);
 
   return jsonb_build_object(
     'token', v_token,
-    'user', jsonb_build_object(
-      'id', v_user.id,
-      'username', v_user.username,
-      'createdAt', v_user.created_at
-    )
+    'user', jsonb_build_object('id', v_user.id, 'username', v_user.username, 'createdAt', v_user.created_at)
   );
 end;
 $$;
@@ -154,29 +196,17 @@ declare
   v_hash text;
   v_token text := encode(gen_random_bytes(32), 'hex');
 begin
-  select * into v_user
-  from public.app_users
-  where username_lower = lower(v_clean);
-
-  if not found then
-    raise exception 'Invalid username or password';
-  end if;
+  select * into v_user from public.app_users where username_lower = lower(v_clean);
+  if not found then raise exception 'Invalid username or password'; end if;
 
   v_hash := encode(digest('astral-user-v1:' || v_user.password_salt || ':' || coalesce(p_password, ''), 'sha256'), 'hex');
-  if v_hash <> v_user.password_hash then
-    raise exception 'Invalid username or password';
-  end if;
+  if v_hash <> v_user.password_hash then raise exception 'Invalid username or password'; end if;
 
-  insert into public.app_sessions (token, user_id)
-  values (v_token, v_user.id);
+  insert into public.app_sessions (token, user_id) values (v_token, v_user.id);
 
   return jsonb_build_object(
     'token', v_token,
-    'user', jsonb_build_object(
-      'id', v_user.id,
-      'username', v_user.username,
-      'createdAt', v_user.created_at
-    )
+    'user', jsonb_build_object('id', v_user.id, 'username', v_user.username, 'createdAt', v_user.created_at)
   );
 end;
 $$;
@@ -195,15 +225,9 @@ begin
   join public.app_users u on u.id = s.user_id
   where s.token = p_token;
 
-  if not found then
-    return null;
-  end if;
+  if not found then return null; end if;
 
-  return jsonb_build_object(
-    'id', v_user.id,
-    'username', v_user.username,
-    'createdAt', v_user.created_at
-  );
+  return jsonb_build_object('id', v_user.id, 'username', v_user.username, 'createdAt', v_user.created_at);
 end;
 $$;
 
@@ -229,7 +253,9 @@ create or replace function public.create_track_record(
   p_file_name text,
   p_mime_type text,
   p_file_size bigint,
-  p_duration double precision
+  p_duration double precision,
+  p_allowed_editors text[] default '{}',
+  p_allow_anyone_to_edit boolean default false
 )
 returns public.tracks
 language plpgsql
@@ -245,13 +271,12 @@ begin
   join public.app_users u on u.id = s.user_id
   where s.token = p_token;
 
-  if not found then
-    raise exception 'Authentication required to upload music';
-  end if;
+  if not found then raise exception 'Authentication required to upload music'; end if;
 
   insert into public.tracks (
     title, artist, genre, description,
     uploader_id, uploader_username,
+    allowed_editors, allow_anyone_to_edit,
     audio_url, audio_storage_path,
     cover_url, cover_storage_path,
     file_name, mime_type, file_size, duration
@@ -260,6 +285,7 @@ begin
     btrim(p_title), btrim(coalesce(p_artist, '')), btrim(coalesce(p_genre, 'Cosmic')),
     btrim(coalesce(p_description, '')),
     v_user.id, v_user.username,
+    coalesce(p_allowed_editors, '{}'), coalesce(p_allow_anyone_to_edit, false),
     p_audio_url, p_audio_storage_path,
     p_cover_url, p_cover_storage_path,
     p_file_name, p_mime_type, p_file_size, p_duration
@@ -283,13 +309,8 @@ as $$
 declare
   v_user_id uuid;
 begin
-  select user_id into v_user_id
-  from public.app_sessions
-  where token = p_token;
-
-  if v_user_id is null then
-    raise exception 'Please sign in to like or dislike tracks';
-  end if;
+  select user_id into v_user_id from public.app_sessions where token = p_token;
+  if v_user_id is null then raise exception 'Please sign in to like or dislike tracks'; end if;
 
   if p_vote is null or p_vote = '' then
     delete from public.track_votes where track_id = p_track_id and user_id = v_user_id;
@@ -303,13 +324,17 @@ begin
 end;
 $$;
 
--- Enforces: Uploader can edit ONLY their own upload; Developer Mode passcode can freely edit ANY upload.
 create or replace function public.update_track_authorized(
   p_track_id uuid,
   p_title text,
   p_artist text,
   p_genre text,
   p_description text default null,
+  p_cover_url text default null,
+  p_cover_storage_path text default null,
+  p_remove_cover boolean default false,
+  p_allowed_editors text[] default null,
+  p_allow_anyone_to_edit boolean default null,
   p_token text default null,
   p_dev_passcode text default null
 )
@@ -320,19 +345,16 @@ set search_path = public, extensions
 as $$
 declare
   v_track public.tracks;
-  v_user_id uuid;
+  v_user public.app_users;
   v_is_dev boolean := false;
+  v_is_owner boolean := false;
+  v_is_granted boolean := false;
   v_dev_salt constant text := '04803f7afd880d2c9b708b9bd831e00a';
   v_dev_hash constant text := 'dac49a7ec9daec469e5a5a9c23a4d78e49edc42eb375356ef3a3e78b6346d9d0';
 begin
   select * into v_track from public.tracks where id = p_track_id;
-  if not found then
-    raise exception 'Track not found';
-  end if;
-
-  if btrim(coalesce(p_title, '')) = '' then
-    raise exception 'Track title cannot be empty';
-  end if;
+  if not found then raise exception 'Track not found'; end if;
+  if btrim(coalesce(p_title, '')) = '' then raise exception 'Track title cannot be empty'; end if;
 
   if p_dev_passcode is not null and btrim(p_dev_passcode) <> '' then
     if encode(digest(v_dev_salt || ':' || btrim(p_dev_passcode), 'sha256'), 'hex') = v_dev_hash then
@@ -342,18 +364,51 @@ begin
     end if;
   end if;
 
-  if not v_is_dev then
-    select user_id into v_user_id from public.app_sessions where token = p_token;
-    if v_user_id is null or v_user_id <> v_track.uploader_id then
-      raise exception 'You can only edit music files that you uploaded';
-    end if;
+  if p_token is not null then
+    select u.* into v_user
+    from public.app_sessions s
+    join public.app_users u on u.id = s.user_id
+    where s.token = p_token;
+  end if;
+
+  if v_user.id is not null then
+    v_is_owner := (v_user.id = v_track.uploader_id);
+    v_is_granted := (
+      v_track.allow_anyone_to_edit
+      or exists (
+        select 1 from unnest(v_track.allowed_editors) ed
+        where lower(ed) = lower(v_user.username)
+      )
+    );
+  end if;
+
+  if not v_is_dev and not v_is_owner and not v_is_granted then
+    raise exception 'You do not have permission to edit this music file';
   end if;
 
   update public.tracks
   set title = btrim(p_title),
       artist = coalesce(nullif(btrim(p_artist), ''), v_track.uploader_username),
       genre = coalesce(nullif(btrim(p_genre), ''), 'Cosmic'),
-      description = coalesce(p_description, v_track.description)
+      description = coalesce(p_description, v_track.description),
+      cover_url = case
+        when p_cover_url is not null then p_cover_url
+        when coalesce(p_remove_cover, false) then null
+        else v_track.cover_url
+      end,
+      cover_storage_path = case
+        when p_cover_storage_path is not null then p_cover_storage_path
+        when coalesce(p_remove_cover, false) then null
+        else v_track.cover_storage_path
+      end,
+      allowed_editors = case
+        when (v_is_owner or v_is_dev) and p_allowed_editors is not null then p_allowed_editors
+        else v_track.allowed_editors
+      end,
+      allow_anyone_to_edit = case
+        when (v_is_owner or v_is_dev) and p_allow_anyone_to_edit is not null then p_allow_anyone_to_edit
+        else v_track.allow_anyone_to_edit
+      end
   where id = p_track_id
   returning * into v_track;
 
@@ -361,7 +416,6 @@ begin
 end;
 $$;
 
--- Enforces: Uploader can delete ONLY their own upload; Developer Mode passcode can delete ANY upload.
 create or replace function public.delete_track_authorized(
   p_track_id uuid,
   p_token text default null,
@@ -380,9 +434,7 @@ declare
   v_dev_hash constant text := 'dac49a7ec9daec469e5a5a9c23a4d78e49edc42eb375356ef3a3e78b6346d9d0';
 begin
   select * into v_track from public.tracks where id = p_track_id;
-  if not found then
-    raise exception 'Track not found';
-  end if;
+  if not found then raise exception 'Track not found'; end if;
 
   if p_dev_passcode is not null and btrim(p_dev_passcode) <> '' then
     if encode(digest(v_dev_salt || ':' || btrim(p_dev_passcode), 'sha256'), 'hex') = v_dev_hash then
@@ -399,10 +451,8 @@ begin
     end if;
   end if;
 
-  -- Remove track from any playlists
   update public.playlists
-  set track_ids = array_remove(track_ids, p_track_id),
-      updated_at = now()
+  set track_ids = array_remove(track_ids, p_track_id), updated_at = now()
   where p_track_id = any(track_ids);
 
   delete from public.tracks where id = p_track_id;
@@ -419,7 +469,13 @@ create or replace function public.create_user_playlist(
   p_name text,
   p_description text,
   p_is_public boolean,
-  p_initial_track_id uuid default null
+  p_initial_track_id uuid default null,
+  p_cover_url text default null,
+  p_cover_storage_path text default null,
+  p_allowed_editors text[] default '{}',
+  p_allow_anyone_to_edit boolean default false,
+  p_semi_playlists jsonb default '[]'::jsonb,
+  p_track_ids uuid[] default null
 )
 returns public.playlists
 language plpgsql
@@ -435,17 +491,123 @@ begin
   from public.app_sessions s
   join public.app_users u on u.id = s.user_id
   where s.token = p_token;
+  if not found then raise exception 'Please sign in to create a playlist'; end if;
 
-  if not found then
-    raise exception 'Please sign in to create a playlist';
-  end if;
-
-  if p_initial_track_id is not null then
+  if p_track_ids is not null then
+    v_tracks := p_track_ids;
+  elsif p_initial_track_id is not null then
     v_tracks := array[p_initial_track_id];
   end if;
 
-  insert into public.playlists (name, description, owner_id, owner_username, is_public, track_ids)
-  values (btrim(p_name), btrim(coalesce(p_description, '')), v_user.id, v_user.username, coalesce(p_is_public, true), v_tracks)
+  insert into public.playlists (
+    name, description, owner_id, owner_username, is_public,
+    cover_url, cover_storage_path, allowed_editors, allow_anyone_to_edit,
+    semi_playlists, track_ids
+  )
+  values (
+    btrim(p_name), btrim(coalesce(p_description, '')), v_user.id, v_user.username,
+    coalesce(p_is_public, true),
+    p_cover_url, p_cover_storage_path,
+    coalesce(p_allowed_editors, '{}'), coalesce(p_allow_anyone_to_edit, false),
+    coalesce(p_semi_playlists, '[]'::jsonb), v_tracks
+  )
+  returning * into v_playlist;
+
+  return v_playlist;
+end;
+$$;
+
+create or replace function public.update_playlist_authorized(
+  p_playlist_id uuid,
+  p_name text default null,
+  p_description text default null,
+  p_is_public boolean default null,
+  p_cover_url text default null,
+  p_cover_storage_path text default null,
+  p_remove_cover boolean default false,
+  p_allowed_editors text[] default null,
+  p_allow_anyone_to_edit boolean default null,
+  p_semi_playlists jsonb default null,
+  p_track_ids uuid[] default null,
+  p_token text default null,
+  p_dev_passcode text default null
+)
+returns public.playlists
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_playlist public.playlists;
+  v_user public.app_users;
+  v_is_dev boolean := false;
+  v_is_owner boolean := false;
+  v_is_granted boolean := false;
+  v_dev_salt constant text := '04803f7afd880d2c9b708b9bd831e00a';
+  v_dev_hash constant text := 'dac49a7ec9daec469e5a5a9c23a4d78e49edc42eb375356ef3a3e78b6346d9d0';
+begin
+  select * into v_playlist from public.playlists where id = p_playlist_id;
+  if not found then raise exception 'Playlist not found'; end if;
+
+  if p_dev_passcode is not null and btrim(p_dev_passcode) <> '' then
+    if encode(digest(v_dev_salt || ':' || btrim(p_dev_passcode), 'sha256'), 'hex') = v_dev_hash then
+      v_is_dev := true;
+    else
+      raise exception 'Invalid Developer Mode passcode';
+    end if;
+  end if;
+
+  if p_token is not null then
+    select u.* into v_user
+    from public.app_sessions s
+    join public.app_users u on u.id = s.user_id
+    where s.token = p_token;
+  end if;
+
+  if v_user.id is not null then
+    v_is_owner := (v_user.id = v_playlist.owner_id);
+    v_is_granted := (
+      v_playlist.allow_anyone_to_edit
+      or exists (
+        select 1 from unnest(v_playlist.allowed_editors) ed
+        where lower(ed) = lower(v_user.username)
+      )
+    );
+  end if;
+
+  if not v_is_dev and not v_is_owner and not v_is_granted then
+    raise exception 'You do not have permission to edit this playlist';
+  end if;
+
+  update public.playlists
+  set name = coalesce(nullif(btrim(p_name), ''), v_playlist.name),
+      description = coalesce(p_description, v_playlist.description),
+      is_public = case
+        when (v_is_owner or v_is_dev) and p_is_public is not null then p_is_public
+        else v_playlist.is_public
+      end,
+      cover_url = case
+        when p_cover_url is not null then p_cover_url
+        when coalesce(p_remove_cover, false) then null
+        else v_playlist.cover_url
+      end,
+      cover_storage_path = case
+        when p_cover_storage_path is not null then p_cover_storage_path
+        when coalesce(p_remove_cover, false) then null
+        else v_playlist.cover_storage_path
+      end,
+      allowed_editors = case
+        when (v_is_owner or v_is_dev) and p_allowed_editors is not null then p_allowed_editors
+        else v_playlist.allowed_editors
+      end,
+      allow_anyone_to_edit = case
+        when (v_is_owner or v_is_dev) and p_allow_anyone_to_edit is not null then p_allow_anyone_to_edit
+        else v_playlist.allow_anyone_to_edit
+      end,
+      semi_playlists = coalesce(p_semi_playlists, v_playlist.semi_playlists),
+      track_ids = coalesce(p_track_ids, v_playlist.track_ids),
+      updated_at = now()
+  where id = p_playlist_id
   returning * into v_playlist;
 
   return v_playlist;
@@ -462,28 +624,12 @@ language plpgsql
 security definer
 set search_path = public
 as $$
-declare
-  v_user_id uuid;
-  v_playlist public.playlists;
 begin
-  select user_id into v_user_id from public.app_sessions where token = p_token;
-  select * into v_playlist from public.playlists where id = p_playlist_id;
-
-  if not found then
-    raise exception 'Playlist not found';
-  end if;
-
-  if v_user_id is null or v_user_id <> v_playlist.owner_id then
-    raise exception 'Only the playlist creator can edit this playlist';
-  end if;
-
-  update public.playlists
-  set track_ids = coalesce(p_track_ids, '{}'),
-      updated_at = now()
-  where id = p_playlist_id
-  returning * into v_playlist;
-
-  return v_playlist;
+  return public.update_playlist_authorized(
+    p_playlist_id := p_playlist_id,
+    p_track_ids := p_track_ids,
+    p_token := p_token
+  );
 end;
 $$;
 
@@ -505,9 +651,7 @@ declare
   v_dev_hash constant text := 'dac49a7ec9daec469e5a5a9c23a4d78e49edc42eb375356ef3a3e78b6346d9d0';
 begin
   select * into v_playlist from public.playlists where id = p_playlist_id;
-  if not found then
-    raise exception 'Playlist not found';
-  end if;
+  if not found then raise exception 'Playlist not found'; end if;
 
   if p_dev_passcode is not null and btrim(p_dev_passcode) <> '' then
     if encode(digest(v_dev_salt || ':' || btrim(p_dev_passcode), 'sha256'), 'hex') = v_dev_hash then
@@ -525,5 +669,336 @@ begin
   end if;
 
   delete from public.playlists where id = p_playlist_id;
+end;
+$$;
+
+-- Community Post RPCs
+create or replace function public.create_community_post(
+  p_token text,
+  p_title text,
+  p_body text,
+  p_category text,
+  p_attached_track_id uuid default null
+)
+returns public.community_posts
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_user public.app_users;
+  v_post public.community_posts;
+begin
+  select u.* into v_user from public.app_sessions s join public.app_users u on u.id = s.user_id where s.token = p_token;
+  if not found then raise exception 'Please sign in to post'; end if;
+
+  insert into public.community_posts (title, body, category, attached_track_id, author_id, author_username)
+  values (btrim(coalesce(p_title, 'Cosmic Thought')), btrim(p_body), btrim(coalesce(p_category, 'General')), p_attached_track_id, v_user.id, v_user.username)
+  returning * into v_post;
+
+  return v_post;
+end;
+$$;
+
+create or replace function public.toggle_like_community_post(p_token text, p_post_id uuid)
+returns public.community_posts
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_user_id uuid;
+  v_post public.community_posts;
+begin
+  select user_id into v_user_id from public.app_sessions where token = p_token;
+  if v_user_id is null then raise exception 'Please sign in to like posts'; end if;
+
+  select * into v_post from public.community_posts where id = p_post_id;
+  if not found then raise exception 'Post not found'; end if;
+
+  if v_user_id = any(v_post.liked_by) then
+    update public.community_posts set liked_by = array_remove(liked_by, v_user_id) where id = p_post_id returning * into v_post;
+  else
+    update public.community_posts set liked_by = array_append(liked_by, v_user_id) where id = p_post_id returning * into v_post;
+  end if;
+
+  return v_post;
+end;
+$$;
+
+create or replace function public.add_community_comment(p_token text, p_post_id uuid, p_body text)
+returns public.community_posts
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_user public.app_users;
+  v_post public.community_posts;
+  v_cmt jsonb;
+begin
+  select u.* into v_user from public.app_sessions s join public.app_users u on u.id = s.user_id where s.token = p_token;
+  if not found then raise exception 'Please sign in to comment'; end if;
+
+  v_cmt := jsonb_build_object(
+    'id', 'cmt-' || encode(gen_random_bytes(8), 'hex'),
+    'authorId', v_user.id,
+    'authorUsername', v_user.username,
+    'body', btrim(p_body),
+    'createdAt', now()
+  );
+
+  update public.community_posts
+  set comments = coalesce(comments, '[]'::jsonb) || jsonb_build_array(v_cmt)
+  where id = p_post_id
+  returning * into v_post;
+
+  return v_post;
+end;
+$$;
+
+create or replace function public.delete_community_post_authorized(
+  p_post_id uuid,
+  p_token text default null,
+  p_dev_passcode text default null
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_post public.community_posts;
+  v_user_id uuid;
+  v_is_dev boolean := false;
+  v_dev_salt constant text := '04803f7afd880d2c9b708b9bd831e00a';
+  v_dev_hash constant text := 'dac49a7ec9daec469e5a5a9c23a4d78e49edc42eb375356ef3a3e78b6346d9d0';
+begin
+  select * into v_post from public.community_posts where id = p_post_id;
+  if not found then raise exception 'Post not found'; end if;
+
+  if p_dev_passcode is not null and btrim(p_dev_passcode) <> '' then
+    if encode(digest(v_dev_salt || ':' || btrim(p_dev_passcode), 'sha256'), 'hex') = v_dev_hash then v_is_dev := true;
+    else raise exception 'Invalid Developer Mode passcode'; end if;
+  end if;
+
+  if not v_is_dev then
+    select user_id into v_user_id from public.app_sessions where token = p_token;
+    if v_user_id is null or v_user_id <> v_post.author_id then
+      raise exception 'You can only delete your own posts';
+    end if;
+  end if;
+
+  delete from public.community_posts where id = p_post_id;
+end;
+$$;
+
+create or replace function public.delete_community_comment_authorized(
+  p_post_id uuid,
+  p_comment_id text,
+  p_token text default null,
+  p_dev_passcode text default null
+)
+returns public.community_posts
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_post public.community_posts;
+  v_user_id uuid;
+  v_is_dev boolean := false;
+  v_dev_salt constant text := '04803f7afd880d2c9b708b9bd831e00a';
+  v_dev_hash constant text := 'dac49a7ec9daec469e5a5a9c23a4d78e49edc42eb375356ef3a3e78b6346d9d0';
+begin
+  select * into v_post from public.community_posts where id = p_post_id;
+  if not found then raise exception 'Post not found'; end if;
+
+  if p_dev_passcode is not null and btrim(p_dev_passcode) <> '' then
+    if encode(digest(v_dev_salt || ':' || btrim(p_dev_passcode), 'sha256'), 'hex') = v_dev_hash then v_is_dev := true;
+    else raise exception 'Invalid Developer Mode passcode'; end if;
+  end if;
+
+  select user_id into v_user_id from public.app_sessions where token = p_token;
+
+  update public.community_posts
+  set comments = coalesce((
+    select jsonb_agg(elem)
+    from jsonb_array_elements(comments) elem
+    where not (elem->>'id' = p_comment_id and (v_is_dev or elem->>'authorId' = v_user_id::text))
+  ), '[]'::jsonb)
+  where id = p_post_id
+  returning * into v_post;
+
+  return v_post;
+end;
+$$;
+
+-- Music Requests RPCs
+create or replace function public.create_music_request(
+  p_token text,
+  p_title text,
+  p_artist text,
+  p_genre text,
+  p_notes text
+)
+returns public.music_requests
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_user public.app_users;
+  v_req public.music_requests;
+begin
+  select u.* into v_user from public.app_sessions s join public.app_users u on u.id = s.user_id where s.token = p_token;
+  if not found then raise exception 'Please sign in to request music'; end if;
+
+  insert into public.music_requests (title, artist, genre, notes, requester_id, requester_username, upvoted_by)
+  values (btrim(p_title), btrim(coalesce(p_artist, 'Unknown Artist')), btrim(coalesce(p_genre, 'Cosmic')), btrim(coalesce(p_notes, '')), v_user.id, v_user.username, array[v_user.id])
+  returning * into v_req;
+
+  return v_req;
+end;
+$$;
+
+create or replace function public.toggle_upvote_music_request(p_token text, p_request_id uuid)
+returns public.music_requests
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_user_id uuid;
+  v_req public.music_requests;
+begin
+  select user_id into v_user_id from public.app_sessions where token = p_token;
+  if v_user_id is null then raise exception 'Please sign in to upvote'; end if;
+
+  select * into v_req from public.music_requests where id = p_request_id;
+  if not found then raise exception 'Request not found'; end if;
+
+  if v_user_id = any(v_req.upvoted_by) then
+    update public.music_requests set upvoted_by = array_remove(upvoted_by, v_user_id) where id = p_request_id returning * into v_req;
+  else
+    update public.music_requests set upvoted_by = array_append(upvoted_by, v_user_id) where id = p_request_id returning * into v_req;
+  end if;
+
+  return v_req;
+end;
+$$;
+
+create or replace function public.fulfill_music_request_authorized(
+  p_request_id uuid,
+  p_fulfilled_track_id uuid default null,
+  p_token text default null,
+  p_dev_passcode text default null
+)
+returns public.music_requests
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_user public.app_users;
+  v_req public.music_requests;
+  v_is_dev boolean := false;
+  v_dev_salt constant text := '04803f7afd880d2c9b708b9bd831e00a';
+  v_dev_hash constant text := 'dac49a7ec9daec469e5a5a9c23a4d78e49edc42eb375356ef3a3e78b6346d9d0';
+begin
+  if p_dev_passcode is not null and btrim(p_dev_passcode) <> '' then
+    if encode(digest(v_dev_salt || ':' || btrim(p_dev_passcode), 'sha256'), 'hex') = v_dev_hash then v_is_dev := true;
+    else raise exception 'Invalid Developer Mode passcode'; end if;
+  end if;
+
+  if p_token is not null then
+    select u.* into v_user from public.app_sessions s join public.app_users u on u.id = s.user_id where s.token = p_token;
+  end if;
+
+  if not v_is_dev and v_user.id is null then
+    raise exception 'Please sign in to mark music as added';
+  end if;
+
+  update public.music_requests
+  set status = 'added',
+      fulfilled_track_id = p_fulfilled_track_id,
+      fulfilled_by_username = coalesce(v_user.username, 'Developer')
+  where id = p_request_id
+  returning * into v_req;
+
+  return v_req;
+end;
+$$;
+
+create or replace function public.reopen_music_request_authorized(
+  p_request_id uuid,
+  p_token text default null,
+  p_dev_passcode text default null
+)
+returns public.music_requests
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_req public.music_requests;
+  v_user_id uuid;
+  v_is_dev boolean := false;
+  v_dev_salt constant text := '04803f7afd880d2c9b708b9bd831e00a';
+  v_dev_hash constant text := 'dac49a7ec9daec469e5a5a9c23a4d78e49edc42eb375356ef3a3e78b6346d9d0';
+begin
+  select * into v_req from public.music_requests where id = p_request_id;
+  if not found then raise exception 'Request not found'; end if;
+
+  if p_dev_passcode is not null and btrim(p_dev_passcode) <> '' then
+    if encode(digest(v_dev_salt || ':' || btrim(p_dev_passcode), 'sha256'), 'hex') = v_dev_hash then v_is_dev := true;
+    else raise exception 'Invalid Developer Mode passcode'; end if;
+  end if;
+
+  select user_id into v_user_id from public.app_sessions where token = p_token;
+  if not v_is_dev and (v_user_id is null or v_user_id <> v_req.requester_id) then
+    raise exception 'Only the requester or Developer Mode can reopen';
+  end if;
+
+  update public.music_requests
+  set status = 'open', fulfilled_track_id = null, fulfilled_by_username = null
+  where id = p_request_id
+  returning * into v_req;
+
+  return v_req;
+end;
+$$;
+
+create or replace function public.delete_music_request_authorized(
+  p_request_id uuid,
+  p_token text default null,
+  p_dev_passcode text default null
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_req public.music_requests;
+  v_user_id uuid;
+  v_is_dev boolean := false;
+  v_dev_salt constant text := '04803f7afd880d2c9b708b9bd831e00a';
+  v_dev_hash constant text := 'dac49a7ec9daec469e5a5a9c23a4d78e49edc42eb375356ef3a3e78b6346d9d0';
+begin
+  select * into v_req from public.music_requests where id = p_request_id;
+  if not found then raise exception 'Request not found'; end if;
+
+  if p_dev_passcode is not null and btrim(p_dev_passcode) <> '' then
+    if encode(digest(v_dev_salt || ':' || btrim(p_dev_passcode), 'sha256'), 'hex') = v_dev_hash then v_is_dev := true;
+    else raise exception 'Invalid Developer Mode passcode'; end if;
+  end if;
+
+  select user_id into v_user_id from public.app_sessions where token = p_token;
+  if not v_is_dev and (v_user_id is null or v_user_id <> v_req.requester_id) then
+    raise exception 'You can only delete your own music requests';
+  end if;
+
+  delete from public.music_requests where id = p_request_id;
 end;
 $$;

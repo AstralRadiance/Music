@@ -11,10 +11,11 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  UserCheck,
   Volume2,
   X,
 } from 'lucide-react';
-import { UploadTrackInput, User } from '../types';
+import { MusicRequest, UploadTrackInput, User } from '../types';
 import { extractAudioDuration, parseFilenameMetadata } from '../utils/cosmicAudio';
 import {
   scanDroppedDataTransfer,
@@ -22,6 +23,10 @@ import {
   ScannedMusicBatch,
 } from '../utils/folderMusicScanner';
 import { formatDuration, formatFileSize, generateGalaxyCoverSvg } from '../utils/galaxyArt';
+import {
+  loadDefaultEditPermissions,
+  normalizeEditorUsernames,
+} from '../utils/clientFavourites';
 
 export interface QueuedAudioItem {
   localId: string;
@@ -33,11 +38,13 @@ export interface QueuedAudioItem {
 
 export interface BatchUploadOptions {
   createPlaylistName?: string;
+  fulfillRequestId?: string;
 }
 
 interface UploadModalProps {
   isOpen: boolean;
   currentUser: User | null;
+  prefillRequest?: MusicRequest | null;
   onClose: () => void;
   onPauseBackgroundPlayer?: () => void;
   onUploadBatch: (
@@ -63,6 +70,7 @@ const GENRE_PRESETS = [
 export const UploadModal: React.FC<UploadModalProps> = ({
   isOpen,
   currentUser,
+  prefillRequest,
   onClose,
   onPauseBackgroundPlayer,
   onUploadBatch,
@@ -75,6 +83,11 @@ export const UploadModal: React.FC<UploadModalProps> = ({
   const [defaultArtist, setDefaultArtist] = useState('');
   const [genre, setGenre] = useState('Cosmic Synthwave');
   const [description, setDescription] = useState('');
+
+  // Per-upload Edit Permissions config (pre-populated from user defaults)
+  const [allowedEditors, setAllowedEditors] = useState<string[]>([]);
+  const [allowAnyoneToEdit, setAllowAnyoneToEdit] = useState(false);
+  const [editorInput, setEditorInput] = useState('');
 
   const [autoCreatePlaylist, setAutoCreatePlaylist] = useState(false);
   const [playlistName, setPlaylistName] = useState('');
@@ -129,6 +142,27 @@ export const UploadModal: React.FC<UploadModalProps> = ({
     };
   }, [stopAndClearPreviewUrls]);
 
+  // Load user's saved default edit permissions & optional Music Needed prefill when opened
+  useEffect(() => {
+    if (!isOpen) return;
+    const defaults = loadDefaultEditPermissions(currentUser?.id ?? null);
+    setAllowedEditors(defaults.defaultAllowedEditors);
+    setAllowAnyoneToEdit(defaults.defaultAllowAnyoneToEdit);
+    setEditorInput('');
+
+    if (prefillRequest) {
+      setDefaultArtist(
+        prefillRequest.artist && prefillRequest.artist !== 'Unknown Artist'
+          ? prefillRequest.artist
+          : currentUser?.username || ''
+      );
+      setGenre(prefillRequest.genre || 'Cosmic Synthwave');
+      if (prefillRequest.notes) {
+        setDescription(prefillRequest.notes);
+      }
+    }
+  }, [isOpen, currentUser?.id, currentUser?.username, prefillRequest]);
+
   if (!isOpen) return null;
 
   const getOrCreatePreviewUrl = (item: QueuedAudioItem): string => {
@@ -180,6 +214,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
     setDescription('');
     setAutoCreatePlaylist(false);
     setPlaylistName('');
+    setEditorInput('');
     setError(null);
     setUploadProgress(null);
   };
@@ -223,11 +258,18 @@ export const UploadModal: React.FC<UploadModalProps> = ({
 
       const items: QueuedAudioItem[] = batch.audioFiles.map((file, idx) => {
         const parsed = parseFilenameMetadata(file.name);
+        const usePrefillTitle =
+          idx === 0 && batch.audioFiles.length === 1 && prefillRequest?.title;
         return {
           localId: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 8)}`,
           file,
-          title: parsed.title,
-          artist: parsed.artist,
+          title: usePrefillTitle ? prefillRequest!.title : parsed.title,
+          artist:
+            usePrefillTitle &&
+            prefillRequest?.artist &&
+            prefillRequest.artist !== 'Unknown Artist'
+              ? prefillRequest.artist
+              : parsed.artist,
           duration: 0,
         };
       });
@@ -238,7 +280,6 @@ export const UploadModal: React.FC<UploadModalProps> = ({
           const firstDetectedArtist = merged.find((m) => m.artist)?.artist;
           setDefaultArtist(firstDetectedArtist || currentUser?.username || '');
         }
-        // Automatically ready the first queued item for instant 1-click preview
         if (prev.length === 0 && items.length > 0 && previewAudioRef.current) {
           const first = items[0];
           const url = getOrCreatePreviewUrl(first);
@@ -310,6 +351,12 @@ export const UploadModal: React.FC<UploadModalProps> = ({
     setQueuedItems((prev) => prev.filter((it) => it.localId !== localId));
   };
 
+  const addCollaboratorUsername = () => {
+    if (!editorInput.trim()) return;
+    setAllowedEditors((prev) => normalizeEditorUsernames([...prev, editorInput]));
+    setEditorInput('');
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (queuedItems.length === 0) {
@@ -322,6 +369,10 @@ export const UploadModal: React.FC<UploadModalProps> = ({
       setPreviewPlaying(false);
     }
 
+    const finalEditors = editorInput.trim()
+      ? normalizeEditorUsernames([...allowedEditors, editorInput])
+      : allowedEditors;
+
     const fallbackArtist = defaultArtist.trim() || currentUser?.username || 'Unknown Stargazer';
     const inputs: UploadTrackInput[] = queuedItems.map((item) => ({
       title: item.title.trim() || item.file.name.replace(/\.[^/.]+$/, ''),
@@ -331,6 +382,8 @@ export const UploadModal: React.FC<UploadModalProps> = ({
       audioFile: item.file,
       coverFile,
       duration: item.duration,
+      allowedEditors: finalEditors,
+      allowAnyoneToEdit,
     }));
 
     setUploading(true);
@@ -347,6 +400,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
         {
           createPlaylistName:
             autoCreatePlaylist && playlistName.trim() ? playlistName.trim() : undefined,
+          fulfillRequestId: prefillRequest?.id,
         },
         (done, total, currentTitle) => {
           setUploadProgress({ done, total, currentTitle });
@@ -401,7 +455,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
           <X className="h-5 w-5" />
         </button>
 
-        <div className="mb-5 flex items-center gap-3 pr-8">
+        <div className="mb-4 flex items-center gap-3 pr-8">
           <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-purple-500/35 to-sky-500/35 ring-1 ring-purple-300/35">
             <Upload className="h-5 w-5 text-sky-200" />
           </div>
@@ -414,10 +468,18 @@ export const UploadModal: React.FC<UploadModalProps> = ({
               <span className="font-semibold text-sky-200">
                 @{currentUser?.username}
               </span>{' '}
-              · Preview your audio below before publishing
+              · Preview audio & configure edit permissions below
             </p>
           </div>
         </div>
+
+        {prefillRequest && (
+          <div className="mb-4 rounded-2xl border border-emerald-400/40 bg-emerald-950/35 px-3.5 py-2.5 text-xs text-emerald-100">
+            Fulfilling community request:{' '}
+            <strong>&ldquo;{prefillRequest.title}&rdquo;</strong> (requested by @
+            {prefillRequest.requesterUsername}). Publishing will automatically mark it as Added!
+          </div>
+        )}
 
         {/* Hidden File & Folder Inputs */}
         <input
@@ -806,7 +868,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
             />
           </div>
 
-          {/* Description + Shared/Single Cover Art */}
+          {/* Description + Song Profile Picture */}
           <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
             <div>
               <label className="mb-1 block text-xs font-semibold text-purple-100">
@@ -826,7 +888,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
                 type="button"
                 onClick={() => coverInputRef.current?.click()}
                 className="group relative h-24 w-24 overflow-hidden rounded-2xl border border-purple-300/30 bg-[#0c0824]"
-                title="Optional: Upload custom cover artwork"
+                title="Optional: Upload custom song profile picture"
               >
                 <img
                   src={previewArtwork}
@@ -836,14 +898,82 @@ export const UploadModal: React.FC<UploadModalProps> = ({
                 <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#08051a]/60 opacity-0 transition group-hover:opacity-100">
                   <ImageIcon className="h-4 w-4 text-sky-200" />
                   <span className="mt-0.5 text-[10px] font-medium text-white">
-                    Cover Art
+                    Song Picture
                   </span>
                 </div>
               </button>
               <span className="mt-1 text-[10px] text-purple-300/60">
-                {coverFile ? 'Custom cover' : 'Auto galaxy art'}
+                {coverFile ? 'Custom picture' : 'Auto galaxy art'}
               </span>
             </div>
+          </div>
+
+          {/* Per-Upload Edit Permissions Configuration */}
+          <div className="rounded-2xl border border-purple-400/20 bg-[#0b0722]/85 p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-purple-100">
+                <UserCheck className="h-3.5 w-3.5 text-sky-300" />
+                Edit Permissions for This Upload
+              </span>
+
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-sky-200">
+                <input
+                  type="checkbox"
+                  checked={allowAnyoneToEdit}
+                  onChange={(e) => setAllowAnyoneToEdit(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-purple-400/40 accent-sky-400"
+                />
+                <span>Allow any signed-in user to edit metadata & picture</span>
+              </label>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={editorInput}
+                onChange={(e) => setEditorInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    addCollaboratorUsername();
+                  }
+                }}
+                placeholder="Grant specific @username edit permission..."
+                className="min-w-0 flex-1 rounded-xl border border-purple-400/25 bg-[#0c0824] px-3 py-1.5 text-xs text-white placeholder-purple-300/45 focus:border-sky-400 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={addCollaboratorUsername}
+                disabled={!editorInput.trim()}
+                className="rounded-xl border border-sky-400/40 bg-sky-500/20 px-3 py-1.5 text-xs font-semibold text-sky-100 hover:bg-sky-500/30 disabled:opacity-40"
+              >
+                Add @User
+              </button>
+            </div>
+
+            {allowedEditors.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {allowedEditors.map((u) => (
+                  <span
+                    key={u}
+                    className="inline-flex items-center gap-1 rounded-full border border-sky-400/35 bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-medium text-sky-100"
+                  >
+                    @{u}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAllowedEditors((prev) =>
+                          prev.filter((item) => item.toLowerCase() !== u.toLowerCase())
+                        )
+                      }
+                      className="text-sky-200/75 hover:text-white"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Live Batch Progress Bar */}
