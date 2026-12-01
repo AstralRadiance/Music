@@ -200,7 +200,11 @@ export function extractAudioDuration(file: File): Promise<number> {
 }
 
 export function parseFilenameMetadata(filename: string): { title: string; artist: string } {
-  const withoutExt = filename.replace(/\.[^/.]+$/, '').replace(/[_]+/g, ' ').trim();
+  const withoutExt = filename
+    .replace(/\.[^/.]+$/, '')
+    .replace(/[_]+/g, ' ')
+    .replace(/^\d{1,3}[\s.)_-]+/, '')
+    .trim();
   const dashSplit = withoutExt.split(/\s+-\s+/);
   if (dashSplit.length >= 2) {
     return {

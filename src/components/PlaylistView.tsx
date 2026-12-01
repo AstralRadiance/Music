@@ -1,13 +1,17 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Check,
+  CheckSquare,
   Globe,
   ListMusic,
+  ListPlus,
   Lock,
   Pause,
   Play,
   Plus,
+  Search,
   ShieldAlert,
   Shuffle,
   Trash2,
@@ -28,7 +32,7 @@ interface PlaylistViewProps {
   onRemoveTrack: (playlistId: string, trackId: string) => Promise<void>;
   onReorderTracks: (playlistId: string, trackIds: string[]) => Promise<void>;
   onDeletePlaylist: (playlistId: string, asDev?: boolean) => Promise<void>;
-  onAddTrackToPlaylist: (playlistId: string, trackId: string) => Promise<void>;
+  onAddTracksToPlaylist: (playlistId: string, trackIds: string[]) => Promise<void>;
   onRequireAuth: () => void;
 }
 
@@ -44,7 +48,7 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
   onRemoveTrack,
   onReorderTracks,
   onDeletePlaylist,
-  onAddTrackToPlaylist,
+  onAddTracksToPlaylist,
   onRequireAuth,
 }) => {
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(
@@ -54,12 +58,31 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [isPublic, setIsPublic] = useState(true);
+  const [createSelectedIds, setCreateSelectedIds] = useState<Set<string>>(new Set());
+  const [createSearch, setCreateSearch] = useState('');
   const [creating, setCreating] = useState(false);
-  const [trackToAdd, setTrackToAdd] = useState('');
 
-  const trackMap = new Map(tracks.map((t) => [t.id, t]));
+  // Multi-Select Track Picker state inside an existing playlist
+  const [multiAddOpen, setMultiAddOpen] = useState(false);
+  const [multiAddSearch, setMultiAddSearch] = useState('');
+  const [multiSelectedIds, setMultiSelectedIds] = useState<Set<string>>(new Set());
+  const [addingBatch, setAddingBatch] = useState(false);
+
+  const trackMap = useMemo(() => new Map(tracks.map((t) => [t.id, t])), [tracks]);
   const activePlaylist =
     playlists.find((p) => p.id === selectedPlaylistId) || playlists[0] || null;
+
+  const toggleSetItem = (
+    setter: React.Dispatch<React.SetStateAction<Set<string>>>,
+    id: string
+  ) => {
+    setter((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -74,9 +97,12 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
         name: name.trim(),
         description: description.trim(),
         isPublic,
+        initialTrackIds: Array.from(createSelectedIds),
       });
       setName('');
       setDescription('');
+      setCreateSelectedIds(new Set());
+      setCreateSearch('');
       setShowCreateForm(false);
       setSelectedPlaylistId(created.id);
     } finally {
@@ -93,6 +119,17 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
     await onReorderTracks(pl.id, next);
   };
 
+  const filteredCreateTracks = useMemo(() => {
+    const q = createSearch.trim().toLowerCase();
+    if (!q) return tracks;
+    return tracks.filter(
+      (t) =>
+        t.title.toLowerCase().includes(q) ||
+        t.artist.toLowerCase().includes(q) ||
+        t.uploaderUsername.toLowerCase().includes(q)
+    );
+  }, [tracks, createSearch]);
+
   return (
     <div className="space-y-6">
       {/* Header Bar */}
@@ -102,7 +139,7 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
             Cosmic Playlists
           </h2>
           <p className="text-xs text-purple-200/75 sm:text-sm">
-            Curate constellations of your favorite community uploads and stream them seamlessly.
+            Curate constellations of community uploads with multi-select track picking.
           </p>
         </div>
 
@@ -122,13 +159,13 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
         </button>
       </div>
 
-      {/* Create Playlist Form */}
+      {/* Create Playlist Form with Multi-Select Track Picker */}
       {showCreateForm && (
         <form
           onSubmit={handleCreate}
-          className="galaxy-glass rounded-3xl p-5 sm:p-6"
+          className="galaxy-glass space-y-4 rounded-3xl p-5 sm:p-6"
         >
-          <div className="mb-4 flex items-center justify-between">
+          <div className="flex items-center justify-between">
             <h3 className="font-heading text-base font-bold text-white">
               Create a New Constellation Playlist
             </h3>
@@ -140,6 +177,7 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
               <X className="h-4 w-4" />
             </button>
           </div>
+
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-semibold text-purple-100">
@@ -168,7 +206,81 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
             </div>
           </div>
 
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          {/* Multi-Select Initial Tracks */}
+          {tracks.length > 0 && (
+            <div className="rounded-2xl border border-purple-400/20 bg-[#0b0722]/80 p-3.5">
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-purple-100">
+                  Multi-Select Tracks to Include ({createSelectedIds.size} selected)
+                </span>
+                <div className="flex items-center gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCreateSelectedIds(new Set(filteredCreateTracks.map((t) => t.id)))
+                    }
+                    className="font-medium text-sky-300 hover:underline"
+                  >
+                    Select All ({filteredCreateTracks.length})
+                  </button>
+                  {createSelectedIds.size > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setCreateSelectedIds(new Set())}
+                      className="text-purple-300/75 hover:text-white"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="relative mb-2.5">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-purple-300/60" />
+                <input
+                  type="text"
+                  value={createSearch}
+                  onChange={(e) => setCreateSearch(e.target.value)}
+                  placeholder="Filter tracks to select..."
+                  className="w-full rounded-xl border border-purple-400/20 bg-[#120d31] py-1.5 pl-8 pr-3 text-xs text-white placeholder-purple-300/45 focus:border-sky-400 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid max-h-44 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-2">
+                {filteredCreateTracks.map((track) => {
+                  const checked = createSelectedIds.has(track.id);
+                  return (
+                    <button
+                      key={track.id}
+                      type="button"
+                      onClick={() => toggleSetItem(setCreateSelectedIds, track.id)}
+                      className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-left text-xs transition ${
+                        checked
+                          ? 'border-sky-400/60 bg-sky-500/20 text-white'
+                          : 'border-purple-400/15 bg-[#120c2e]/70 text-purple-200 hover:border-purple-300/35'
+                      }`}
+                    >
+                      <span className="truncate">
+                        <strong className="font-semibold">{track.title}</strong>{' '}
+                        <span className="text-purple-300/70">· @{track.uploaderUsername}</span>
+                      </span>
+                      <span
+                        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                          checked
+                            ? 'border-sky-300 bg-sky-400 text-[#09061d]'
+                            : 'border-purple-300/40'
+                        }`}
+                      >
+                        {checked && <Check className="h-3 w-3 stroke-[3]" />}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -201,7 +313,11 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
               disabled={creating}
               className="galaxy-btn-primary rounded-xl px-5 py-2 text-xs font-bold text-white sm:text-sm"
             >
-              {creating ? 'Creating...' : 'Create Playlist'}
+              {creating
+                ? 'Creating...'
+                : createSelectedIds.size > 0
+                ? `Create Playlist (${createSelectedIds.size} Tracks)`
+                : 'Create Playlist'}
             </button>
           </div>
         </form>
@@ -214,7 +330,7 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
             No playlists yet
           </p>
           <p className="mt-1 text-xs text-purple-200/70">
-            Click &ldquo;New Playlist&rdquo; above or use the + Playlist button on any music card!
+            Click &ldquo;New Playlist&rdquo; above or use Multi-Select on the Galaxy Feed!
           </p>
         </div>
       ) : (
@@ -228,7 +344,11 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
                 <button
                   key={pl.id}
                   type="button"
-                  onClick={() => setSelectedPlaylistId(pl.id)}
+                  onClick={() => {
+                    setSelectedPlaylistId(pl.id);
+                    setMultiSelectedIds(new Set());
+                    setMultiAddSearch('');
+                  }}
                   className={`flex w-full items-center gap-3.5 rounded-2xl border p-3 text-left transition ${
                     isSelected
                       ? 'border-sky-400/60 bg-gradient-to-r from-purple-900/60 to-indigo-900/60 shadow-lg'
@@ -276,6 +396,15 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
                 const availableToAdd = tracks.filter(
                   (t) => !activePlaylist.trackIds.includes(t.id)
                 );
+                const qAdd = multiAddSearch.trim().toLowerCase();
+                const filteredAvailable = qAdd
+                  ? availableToAdd.filter(
+                      (t) =>
+                        t.title.toLowerCase().includes(qAdd) ||
+                        t.artist.toLowerCase().includes(qAdd) ||
+                        t.uploaderUsername.toLowerCase().includes(qAdd)
+                    )
+                  : availableToAdd;
 
                 return (
                   <>
@@ -334,6 +463,21 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
                           <span>Shuffle</span>
                         </button>
 
+                        {isPlaylistOwner && availableToAdd.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setMultiAddOpen((p) => !p)}
+                            className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition sm:text-sm ${
+                              multiAddOpen
+                                ? 'border-sky-400/60 bg-sky-500/25 text-sky-100'
+                                : 'border-sky-300/35 bg-sky-500/15 text-sky-100 hover:bg-sky-500/25'
+                            }`}
+                          >
+                            <CheckSquare className="h-4 w-4 text-sky-300" />
+                            <span>Add Tracks</span>
+                          </button>
+                        )}
+
                         {isPlaylistOwner && (
                           <button
                             type="button"
@@ -360,33 +504,119 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Quick Add Track Bar for Owner */}
-                    {isPlaylistOwner && availableToAdd.length > 0 && (
-                      <div className="mt-4 flex flex-wrap items-center gap-2 rounded-2xl border border-purple-400/15 bg-[#0c0824]/60 p-3">
-                        <select
-                          value={trackToAdd}
-                          onChange={(e) => setTrackToAdd(e.target.value)}
-                          className="min-w-[200px] flex-1 rounded-xl border border-purple-400/25 bg-[#120c2e] px-3 py-1.5 text-xs text-white focus:border-sky-400 focus:outline-none"
-                        >
-                          <option value="">Select a galaxy track to add...</option>
-                          {availableToAdd.map((t) => (
-                            <option key={t.id} value={t.id}>
-                              {t.title} — @{t.uploaderUsername}
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          disabled={!trackToAdd}
-                          onClick={async () => {
-                            if (!trackToAdd) return;
-                            await onAddTrackToPlaylist(activePlaylist.id, trackToAdd);
-                            setTrackToAdd('');
-                          }}
-                          className="galaxy-btn-primary rounded-xl px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-40"
-                        >
-                          + Add Track
-                        </button>
+                    {/* Multi-Select Track Picker Panel for Playlist Owner */}
+                    {isPlaylistOwner && multiAddOpen && availableToAdd.length > 0 && (
+                      <div className="mt-4 space-y-3 rounded-2xl border border-sky-400/30 bg-[#0b0722]/85 p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-100">
+                            <ListPlus className="h-4 w-4 text-sky-300" />
+                            Select Multiple Music Tracks to Add ({multiSelectedIds.size} selected)
+                          </span>
+                          <div className="flex items-center gap-2 text-xs">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setMultiSelectedIds(
+                                  new Set(filteredAvailable.map((t) => t.id))
+                                )
+                              }
+                              className="font-semibold text-sky-300 hover:underline"
+                            >
+                              Select All ({filteredAvailable.length})
+                            </button>
+                            {multiSelectedIds.size > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setMultiSelectedIds(new Set())}
+                                className="text-purple-300/75 hover:text-white"
+                              >
+                                Clear
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="relative">
+                          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-purple-300/60" />
+                          <input
+                            type="text"
+                            value={multiAddSearch}
+                            onChange={(e) => setMultiAddSearch(e.target.value)}
+                            placeholder="Search available tracks by title, artist, or @uploader..."
+                            className="w-full rounded-xl border border-purple-400/25 bg-[#120d31] py-1.5 pl-8 pr-3 text-xs text-white placeholder-purple-300/45 focus:border-sky-400 focus:outline-none"
+                          />
+                        </div>
+
+                        <div className="grid max-h-48 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-2">
+                          {filteredAvailable.map((t) => {
+                            const checked = multiSelectedIds.has(t.id);
+                            return (
+                              <button
+                                key={t.id}
+                                type="button"
+                                onClick={() => toggleSetItem(setMultiSelectedIds, t.id)}
+                                className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs transition ${
+                                  checked
+                                    ? 'border-sky-400/65 bg-sky-500/20 text-white'
+                                    : 'border-purple-400/15 bg-[#130d33]/75 text-purple-200 hover:border-purple-300/40'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <p className="truncate font-semibold">{t.title}</p>
+                                  <p className="truncate text-[11px] text-purple-300/70">
+                                    {t.artist} · @{t.uploaderUsername}
+                                  </p>
+                                </div>
+                                <span
+                                  className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                                    checked
+                                      ? 'border-sky-300 bg-sky-400 text-[#09061d]'
+                                      : 'border-purple-300/40'
+                                  }`}
+                                >
+                                  {checked && <Check className="h-3 w-3 stroke-[3]" />}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMultiAddOpen(false);
+                              setMultiSelectedIds(new Set());
+                            }}
+                            className="rounded-xl px-3 py-1.5 text-xs text-purple-300 hover:text-white"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={addingBatch || multiSelectedIds.size === 0}
+                            onClick={async () => {
+                              setAddingBatch(true);
+                              try {
+                                await onAddTracksToPlaylist(
+                                  activePlaylist.id,
+                                  Array.from(multiSelectedIds)
+                                );
+                                setMultiSelectedIds(new Set());
+                                setMultiAddOpen(false);
+                              } finally {
+                                setAddingBatch(false);
+                              }
+                            }}
+                            className="galaxy-btn-primary rounded-xl px-4 py-1.5 text-xs font-bold text-white disabled:opacity-40"
+                          >
+                            {addingBatch
+                              ? 'Adding...'
+                              : `Add ${multiSelectedIds.size} Selected ${
+                                  multiSelectedIds.size === 1 ? 'Track' : 'Tracks'
+                                }`}
+                          </button>
+                        </div>
                       </div>
                     )}
 
@@ -394,7 +624,7 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
                     <div className="mt-4 space-y-2">
                       {resolvedTracks.length === 0 ? (
                         <p className="py-8 text-center text-xs text-purple-300/70">
-                          This playlist has no tracks yet. Add songs from the Galaxy Feed or dropdown above!
+                          This playlist has no tracks yet. Click &ldquo;Add Tracks&rdquo; above to multi-select songs!
                         </p>
                       ) : (
                         resolvedTracks.map((track, idx) => {

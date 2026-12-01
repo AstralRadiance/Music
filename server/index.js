@@ -522,7 +522,14 @@ export function createMusicApiApp() {
       return res.status(400).json({ error: 'Please enter a playlist name.' });
     }
     const now = new Date().toISOString();
-    const initialTrackId = req.body?.initialTrackId;
+    const initialIds = Array.from(
+      new Set([
+        ...(Array.isArray(req.body?.initialTrackIds)
+          ? req.body.initialTrackIds.map(String)
+          : []),
+        ...(req.body?.initialTrackId ? [String(req.body.initialTrackId)] : []),
+      ])
+    ).filter(Boolean);
     const pl = {
       id: `pl-${crypto.randomBytes(10).toString('hex')}`,
       name,
@@ -530,7 +537,7 @@ export function createMusicApiApp() {
       ownerId: user.id,
       ownerUsername: user.username,
       isPublic: req.body?.isPublic !== false,
-      trackIds: initialTrackId ? [String(initialTrackId)] : [],
+      trackIds: initialIds,
       createdAt: now,
       updatedAt: now,
     };
@@ -547,9 +554,19 @@ export function createMusicApiApp() {
     if (pl.ownerId !== user.id) {
       return res.status(403).json({ error: 'You can only edit your own playlists.' });
     }
-    const trackId = String(req.body?.trackId || '');
-    if (trackId && !pl.trackIds.includes(trackId)) {
-      pl.trackIds.push(trackId);
+    const incomingIds = Array.isArray(req.body?.trackIds)
+      ? req.body.trackIds.map(String)
+      : req.body?.trackId
+      ? [String(req.body.trackId)]
+      : [];
+    let changed = false;
+    for (const id of incomingIds) {
+      if (id && !pl.trackIds.includes(id)) {
+        pl.trackIds.push(id);
+        changed = true;
+      }
+    }
+    if (changed) {
       pl.updatedAt = new Date().toISOString();
       saveDb();
     }

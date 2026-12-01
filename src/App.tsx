@@ -1,5 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Filter, Music, Sparkles, Upload, X } from 'lucide-react';
+import {
+  CheckSquare,
+  Filter,
+  ListPlus,
+  Music,
+  Play,
+  Sparkles,
+  Upload,
+  X,
+} from 'lucide-react';
 import {
   CloudConfig,
   CreatePlaylistInput,
@@ -18,7 +27,8 @@ import { ActiveTab, Navbar } from './components/Navbar';
 import { HeroBanner } from './components/HeroBanner';
 import { TrackCard } from './components/TrackCard';
 import { AuthModal } from './components/AuthModal';
-import { UploadModal } from './components/UploadModal';
+import { BatchUploadOptions, UploadModal } from './components/UploadModal';
+import { BulkPlaylistModal } from './components/BulkPlaylistModal';
 import { PlaylistView } from './components/PlaylistView';
 import { DevModeModal } from './components/DevModeModal';
 import { GalaxyPlayer, RepeatMode } from './components/GalaxyPlayer';
@@ -45,6 +55,11 @@ export const App: React.FC = () => {
   const [selectedGenre, setSelectedGenre] = useState<string>('All');
   const [uploaderFilter, setUploaderFilter] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<SortOption>('newest');
+
+  // Multi-select state for batch adding tracks to playlists
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedTrackIds, setSelectedTrackIds] = useState<Set<string>>(new Set());
+  const [bulkPlaylistModalOpen, setBulkPlaylistModalOpen] = useState(false);
 
   // Modals
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -84,6 +99,15 @@ export const App: React.FC = () => {
     setCurrentUser(session?.user ?? null);
     setTracks(loadedTracks);
     setPlaylists(loadedPlaylists);
+    setSelectedTrackIds((prev) => {
+      if (prev.size === 0) return prev;
+      const validSet = new Set(loadedTracks.map((t) => t.id));
+      const next = new Set<string>();
+      prev.forEach((id) => {
+        if (validSet.has(id)) next.add(id);
+      });
+      return next;
+    });
     setQueueIds((prev) =>
       prev.length > 0
         ? prev.filter((id) => loadedTracks.some((t) => t.id === id))
@@ -95,7 +119,6 @@ export const App: React.FC = () => {
     let mounted = true;
     (async () => {
       try {
-        // Re-validate any stored dev passcode in sessionStorage
         const savedDev = sessionStorage.getItem('astral_dev_passcode_session');
         if (savedDev) {
           const valid = await verifyDeveloperPasscode(savedDev);
@@ -153,20 +176,51 @@ export const App: React.FC = () => {
     pushToast('Signed out.');
   };
 
-  // Upload handler
-  const handleUploadTrack = async (input: UploadTrackInput) => {
-    if (!backend) return;
-    const created = await backend.uploadTrack(input);
+  // Batch & Folder Upload handler
+  const handleUploadBatch = async (
+    inputs: UploadTrackInput[],
+    options?: BatchUploadOptions,
+    onProgress?: (completed: number, total: number, currentTitle: string) => void
+  ) => {
+    if (!backend || inputs.length === 0) return;
+
+    const uploadedTracks: Track[] = [];
+    for (let i = 0; i < inputs.length; i++) {
+      onProgress?.(i, inputs.length, inputs[i].title);
+      const created = await backend.uploadTrack(inputs[i]);
+      uploadedTracks.push(created);
+    }
+
+    if (options?.createPlaylistName && uploadedTracks.length > 0) {
+      await backend.createPlaylist({
+        name: options.createPlaylistName,
+        description: `Uploaded music collection (${uploadedTracks.length} tracks)`,
+        isPublic: true,
+        initialTrackIds: uploadedTracks.map((t) => t.id),
+      });
+    }
+
     const [nextTracks, nextPlaylists] = await Promise.all([
       backend.listTracks(),
       backend.listPlaylists(),
     ]);
     setTracks(nextTracks);
     setPlaylists(nextPlaylists);
-    setQueueIds(nextTracks.map((t) => t.id));
-    setCurrentTrackId(created.id);
+
+    const newIds = uploadedTracks.map((t) => t.id);
+    setQueueIds([...newIds, ...nextTracks.map((t) => t.id).filter((id) => !newIds.includes(id))]);
+    setCurrentTrackId(uploadedTracks[0].id);
     setIsPlaying(true);
-    pushToast(`Uploaded "${created.title}"!`);
+
+    if (uploadedTracks.length === 1) {
+      pushToast(`Uploaded "${uploadedTracks[0].title}"!`);
+    } else if (options?.createPlaylistName) {
+      pushToast(
+        `Uploaded ${uploadedTracks.length} tracks & created playlist "${options.createPlaylistName}"!`
+      );
+    } else {
+      pushToast(`Uploaded all ${uploadedTracks.length} music tracks!`);
+    }
   };
 
   // Vote handler
@@ -187,6 +241,12 @@ export const App: React.FC = () => {
   // Delete handlers (strict separation of own-delete vs developer-mode-delete)
   const cleanupDeletedTrackState = (trackId: string, remaining: Track[]) => {
     setTracks(remaining);
+    setSelectedTrackIds((prev) => {
+      if (!prev.has(trackId)) return prev;
+      const next = new Set(prev);
+      next.delete(trackId);
+      return next;
+    });
     setQueueIds((prev) => prev.filter((id) => id !== trackId));
     if (currentTrackId === trackId) {
       const nextTrack = remaining[0] || null;
@@ -261,7 +321,7 @@ export const App: React.FC = () => {
     await refreshAllData(reinitialized);
   };
 
-  // Playlist handlers
+  // Playlist & Multi-Select handlers
   const myPlaylists = useMemo(
     () =>
       currentUser
@@ -270,12 +330,56 @@ export const App: React.FC = () => {
     [playlists, currentUser]
   );
 
+  const handleToggleSelectTrack = (trackId: string) => {
+    setSelectedTrackIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(trackId)) next.delete(trackId);
+      else next.add(trackId);
+      return next;
+    });
+  };
+
+  const selectedTracksList = useMemo(
+    () => tracks.filter((t) => selectedTrackIds.has(t.id)),
+    [tracks, selectedTrackIds]
+  );
+
   const handleCreatePlaylist = async (input: CreatePlaylistInput): Promise<Playlist> => {
     if (!backend) throw new Error('Not ready');
     const created = await backend.createPlaylist(input);
     setPlaylists(await backend.listPlaylists());
     pushToast(`Created playlist "${created.name}"!`);
     return created;
+  };
+
+  const handleBulkAddTracksToPlaylists = async (
+    playlistIds: string[],
+    trackIds: string[]
+  ) => {
+    if (!backend) return;
+    try {
+      for (const plId of playlistIds) {
+        await backend.addTracksToPlaylist(plId, trackIds);
+      }
+      setPlaylists(await backend.listPlaylists());
+      setSelectedTrackIds(new Set());
+      setSelectionMode(false);
+      pushToast(
+        `Added ${trackIds.length} ${
+          trackIds.length === 1 ? 'track' : 'tracks'
+        } to ${playlistIds.length} ${
+          playlistIds.length === 1 ? 'playlist' : 'playlists'
+        }!`
+      );
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Could not add tracks.', 'error');
+    }
+  };
+
+  const handleBulkCreatePlaylistWithTracks = async (input: CreatePlaylistInput) => {
+    await handleCreatePlaylist(input);
+    setSelectedTrackIds(new Set());
+    setSelectionMode(false);
   };
 
   const handleToggleTrackInPlaylist = async (
@@ -427,7 +531,7 @@ export const App: React.FC = () => {
   );
 
   return (
-    <div className="relative min-h-screen pb-32 text-purple-50">
+    <div className="relative min-h-screen pb-44 text-purple-50">
       <StarfieldCanvas />
 
       <div className="relative z-10">
@@ -517,11 +621,13 @@ export const App: React.FC = () => {
                 setPlaylists(await backend.listPlaylists());
                 pushToast('Playlist deleted.');
               }}
-              onAddTrackToPlaylist={async (plId, trId) => {
+              onAddTracksToPlaylist={async (plId, trIds) => {
                 if (!backend) return;
-                await backend.addTrackToPlaylist(plId, trId);
+                await backend.addTracksToPlaylist(plId, trIds);
                 setPlaylists(await backend.listPlaylists());
-                pushToast('Track added to playlist!');
+                pushToast(
+                  `Added ${trIds.length} ${trIds.length === 1 ? 'track' : 'tracks'} to playlist!`
+                );
               }}
               onRequireAuth={() => setAuthModalOpen(true)}
             />
@@ -550,18 +656,59 @@ export const App: React.FC = () => {
                   )}
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <Filter className="h-4 w-4 text-purple-300/70" />
-                  <select
-                    value={sortBy}
-                    onChange={(e) => setSortBy(e.target.value as SortOption)}
-                    aria-label="Sort tracks"
-                    className="rounded-xl border border-purple-400/25 bg-[#120d31]/85 px-3 py-1.5 text-xs font-medium text-purple-100 focus:border-sky-400 focus:outline-none"
-                  >
-                    <option value="newest">Newest First</option>
-                    <option value="most-liked">Most Liked</option>
-                    <option value="alphabetical">Title (A–Z)</option>
-                  </select>
+                <div className="flex flex-wrap items-center gap-2">
+                  {/* Multi-Select Mode Controls */}
+                  {visibleTracks.length > 0 && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectionMode((prev) => {
+                            if (prev) setSelectedTrackIds(new Set());
+                            return !prev;
+                          });
+                        }}
+                        className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                          selectionMode || selectedTrackIds.size > 0
+                            ? 'border-sky-400/60 bg-sky-500/25 text-sky-100'
+                            : 'border-purple-400/25 bg-[#120d31]/85 text-purple-100 hover:border-sky-400/45'
+                        }`}
+                      >
+                        <CheckSquare className="h-3.5 w-3.5 text-sky-300" />
+                        <span>
+                          {selectionMode ? 'Done Selecting' : 'Select Multiple'}
+                        </span>
+                      </button>
+
+                      {(selectionMode || selectedTrackIds.size > 0) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedTrackIds(
+                              new Set(visibleTracks.map((t) => t.id))
+                            )
+                          }
+                          className="rounded-xl border border-purple-400/25 bg-[#120d31]/85 px-2.5 py-1.5 text-xs font-medium text-sky-200 hover:border-sky-400/50"
+                        >
+                          Select All ({visibleTracks.length})
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-1.5">
+                    <Filter className="h-4 w-4 text-purple-300/70" />
+                    <select
+                      value={sortBy}
+                      onChange={(e) => setSortBy(e.target.value as SortOption)}
+                      aria-label="Sort tracks"
+                      className="rounded-xl border border-purple-400/25 bg-[#120d31]/85 px-3 py-1.5 text-xs font-medium text-purple-100 focus:border-sky-400 focus:outline-none"
+                    >
+                      <option value="newest">Newest First</option>
+                      <option value="most-liked">Most Liked</option>
+                      <option value="alphabetical">Title (A–Z)</option>
+                    </select>
+                  </div>
                 </div>
               </div>
 
@@ -596,8 +743,8 @@ export const App: React.FC = () => {
                   </h3>
                   <p className="mx-auto mt-1 max-w-md text-xs text-purple-200/70">
                     {activeTab === 'my-uploads'
-                      ? 'Upload an MP3, WAV, FLAC, or OGG file of your choosing — you can manage or delete your own uploads anytime.'
-                      : 'Try clearing your search filter or upload a brand-new music track to the galaxy!'}
+                      ? 'Upload individual audio files or an entire music folder — you can manage or delete your own uploads anytime.'
+                      : 'Try clearing your search filter or upload new music tracks to the galaxy!'}
                   </p>
                   <button
                     type="button"
@@ -608,7 +755,7 @@ export const App: React.FC = () => {
                     className="galaxy-btn-primary mt-5 inline-flex items-center gap-2 rounded-2xl px-5 py-2.5 text-xs font-bold text-white sm:text-sm"
                   >
                     <Upload className="h-4 w-4" />
-                    <span>Upload Music File</span>
+                    <span>Upload Music or Folder</span>
                   </button>
                 </div>
               ) : (
@@ -622,6 +769,9 @@ export const App: React.FC = () => {
                       currentUser={currentUser}
                       isDevMode={isDevMode}
                       myPlaylists={myPlaylists}
+                      selectionMode={selectionMode || selectedTrackIds.size > 0}
+                      isSelected={selectedTrackIds.has(track.id)}
+                      onToggleSelect={handleToggleSelectTrack}
                       onPlayToggle={handlePlayToggleTrack}
                       onVote={handleVote}
                       onDeleteOwn={handleDeleteOwnTrack}
@@ -644,6 +794,71 @@ export const App: React.FC = () => {
           )}
         </main>
       </div>
+
+      {/* Floating Multi-Select Constellation Bar */}
+      {selectedTrackIds.size > 0 && (
+        <div
+          className={`fixed left-1/2 z-40 w-[calc(100%-1.5rem)] max-w-2xl -translate-x-1/2 transition-all ${
+            currentTrack ? 'bottom-28 sm:bottom-24' : 'bottom-5'
+          }`}
+        >
+          <div className="galaxy-glass flex flex-wrap items-center justify-between gap-3 rounded-2xl border-sky-400/45 px-4 py-3 shadow-2xl">
+            <div className="flex items-center gap-2.5">
+              <span className="flex h-7 min-w-7 items-center justify-center rounded-xl bg-gradient-to-br from-purple-500 to-sky-400 px-2 text-xs font-bold text-white">
+                {selectedTrackIds.size}
+              </span>
+              <span className="text-xs font-semibold text-white sm:text-sm">
+                {selectedTrackIds.size === 1 ? 'Track selected' : 'Tracks selected'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!currentUser) {
+                    pushToast('Sign in or create an account to save playlists!');
+                    setAuthModalOpen(true);
+                    return;
+                  }
+                  setBulkPlaylistModalOpen(true);
+                }}
+                className="galaxy-btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold text-white sm:text-sm"
+              >
+                <ListPlus className="h-4 w-4" />
+                <span>Add to Playlist</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const ids = selectedTracksList.map((t) => t.id);
+                  if (ids.length === 0) return;
+                  setQueueIds(ids);
+                  setCurrentTrackId(ids[0]);
+                  setIsPlaying(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-purple-300/35 bg-purple-500/15 px-3 py-2 text-xs font-semibold text-purple-100 hover:bg-purple-500/25"
+              >
+                <Play className="h-3.5 w-3.5 fill-current text-sky-300" />
+                <span>Play Selected</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedTrackIds(new Set());
+                  setSelectionMode(false);
+                }}
+                className="rounded-xl p-2 text-purple-300/75 hover:bg-purple-500/20 hover:text-white"
+                title="Clear selection"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Persistent Galaxy Audio Player */}
       <GalaxyPlayer
@@ -674,7 +889,16 @@ export const App: React.FC = () => {
         isOpen={uploadModalOpen}
         currentUser={currentUser}
         onClose={() => setUploadModalOpen(false)}
-        onUpload={handleUploadTrack}
+        onUploadBatch={handleUploadBatch}
+      />
+
+      <BulkPlaylistModal
+        isOpen={bulkPlaylistModalOpen}
+        selectedTracks={selectedTracksList}
+        myPlaylists={myPlaylists}
+        onClose={() => setBulkPlaylistModalOpen(false)}
+        onAddTracksToPlaylists={handleBulkAddTracksToPlaylists}
+        onCreatePlaylistWithTracks={handleBulkCreatePlaylistWithTracks}
       />
 
       <DevModeModal

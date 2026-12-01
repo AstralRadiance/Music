@@ -500,6 +500,13 @@ export class IndexedDbBackend implements MusicBackend {
       throw new Error('Please enter a playlist name.');
     }
 
+    const mergedInitialIds = Array.from(
+      new Set([
+        ...(input.initialTrackIds || []),
+        ...(input.initialTrackId ? [input.initialTrackId] : []),
+      ])
+    );
+
     const now = new Date().toISOString();
     const playlist: Playlist = {
       id: `pl-${generateRandomHex(10)}`,
@@ -508,7 +515,7 @@ export class IndexedDbBackend implements MusicBackend {
       ownerId: session.user.id,
       ownerUsername: session.user.username,
       isPublic: input.isPublic,
-      trackIds: input.initialTrackId ? [input.initialTrackId] : [],
+      trackIds: mergedInitialIds,
       createdAt: now,
       updatedAt: now,
     };
@@ -525,6 +532,10 @@ export class IndexedDbBackend implements MusicBackend {
   }
 
   async addTrackToPlaylist(playlistId: string, trackId: string): Promise<Playlist> {
+    return this.addTracksToPlaylist(playlistId, [trackId]);
+  }
+
+  async addTracksToPlaylist(playlistId: string, trackIds: string[]): Promise<Playlist> {
     const session = await this.getCurrentSession();
     if (!session) throw new Error('Please sign in to edit playlists.');
 
@@ -543,9 +554,14 @@ export class IndexedDbBackend implements MusicBackend {
           reject(new Error('You can only edit your own playlists.'));
           return;
         }
-        const nextIds = pl.trackIds.includes(trackId)
-          ? pl.trackIds
-          : [...pl.trackIds, trackId];
+        const existingSet = new Set(pl.trackIds);
+        const nextIds = [...pl.trackIds];
+        for (const id of trackIds) {
+          if (id && !existingSet.has(id)) {
+            existingSet.add(id);
+            nextIds.push(id);
+          }
+        }
         const updated: Playlist = {
           ...pl,
           trackIds: nextIds,

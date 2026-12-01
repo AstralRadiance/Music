@@ -60,6 +60,7 @@ export interface CreatePlaylistInput {
   description: string;
   isPublic: boolean;
   initialTrackId?: string;
+  initialTrackIds?: string[];
 }
 
 export interface CloudConfig {
@@ -82,6 +83,7 @@ export interface MusicBackend {
   listPlaylists(): Promise<Playlist[]>;
   createPlaylist(input: CreatePlaylistInput): Promise<Playlist>;
   addTrackToPlaylist(playlistId: string, trackId: string): Promise<Playlist>;
+  addTracksToPlaylist(playlistId: string, trackIds: string[]): Promise<Playlist>;
   removeTrackFromPlaylist(playlistId: string, trackId: string): Promise<Playlist>;
   reorderPlaylistTracks(playlistId: string, trackIds: string[]): Promise<Playlist>;
   deletePlaylist(playlistId: string, options?: { devPasscode?: string }): Promise<void>;
