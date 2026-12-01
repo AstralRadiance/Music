@@ -64,6 +64,9 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
   const audioCtxRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const sourceBoundRef = useRef(false);
+  const loadedUrlRef = useRef<string | null>(null);
+  const corsFallbackTriedRef = useRef(false);
+  const isPlayingRef = useRef(isPlaying);
   const pendingSeekSecRef = useRef<number | null>(null);
 
   const [currentTime, setCurrentTime] = useState(0);
@@ -71,13 +74,93 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
   const [volume, setVolume] = useState(0.85);
   const [muted, setMuted] = useState(false);
 
+  isPlayingRef.current = isPlaying;
+
+  // Bind Web Audio analyser ONLY after AudioContext is running so a suspended
+  // AudioContext (e.g. after a multi-second upload finishes) can never mute <audio>.
+  const tryBindRunningAnalyser = () => {
+    const audio = audioRef.current;
+    if (!audio || sourceBoundRef.current) return;
+    if (corsFallbackTriedRef.current) return;
+
+    try {
+      let ctx = audioCtxRef.current;
+      if (!ctx) {
+        const Ctx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext })
+            .webkitAudioContext;
+        if (!Ctx) return;
+        ctx = new Ctx();
+        audioCtxRef.current = ctx;
+      }
+
+      const attachIfRunning = () => {
+        if (!ctx || ctx.state !== 'running' || sourceBoundRef.current || !audioRef.current) {
+          return;
+        }
+        try {
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 64;
+          const src = ctx.createMediaElementSource(audioRef.current);
+          src.connect(analyser);
+          analyser.connect(ctx.destination);
+          analyserRef.current = analyser;
+          sourceBoundRef.current = true;
+        } catch {
+          sourceBoundRef.current = true;
+        }
+      };
+
+      if (ctx.state === 'running') {
+        attachIfRunning();
+      } else {
+        ctx
+          .resume()
+          .then(attachIfRunning)
+          .catch(() => {});
+      }
+    } catch {
+      // Native <audio> playback continues unaffected
+    }
+  };
+
+  useEffect(() => {
+    const unlockAudio = () => {
+      if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+        audioCtxRef.current
+          .resume()
+          .then(() => {
+            if (isPlayingRef.current) {
+              tryBindRunningAnalyser();
+            }
+          })
+          .catch(() => {});
+      } else if (isPlayingRef.current && !sourceBoundRef.current) {
+        tryBindRunningAnalyser();
+      }
+    };
+    window.addEventListener('pointerdown', unlockAudio, { passive: true });
+    window.addEventListener('keydown', unlockAudio, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockAudio);
+      window.removeEventListener('keydown', unlockAudio);
+    };
+  }, []);
+
   // Sync audio element source & playback
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !currentTrack) return;
 
-    if (audio.src !== currentTrack.audioUrl) {
-      if (currentTrack.audioUrl.startsWith('http')) {
+    if (loadedUrlRef.current !== currentTrack.audioUrl) {
+      loadedUrlRef.current = currentTrack.audioUrl;
+      corsFallbackTriedRef.current = false;
+
+      if (
+        currentTrack.audioUrl.startsWith('http://') ||
+        currentTrack.audioUrl.startsWith('https://')
+      ) {
         audio.crossOrigin = 'anonymous';
       } else {
         audio.removeAttribute('crossorigin');
@@ -89,33 +172,25 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
     }
 
     if (isPlaying) {
-      if (!sourceBoundRef.current) {
-        try {
-          const Ctx =
-            window.AudioContext ||
-            (window as unknown as { webkitAudioContext: typeof AudioContext })
-              .webkitAudioContext;
-          const ctx = new Ctx();
-          const analyser = ctx.createAnalyser();
-          analyser.fftSize = 64;
-          const src = ctx.createMediaElementSource(audio);
-          src.connect(analyser);
-          analyser.connect(ctx.destination);
-          audioCtxRef.current = ctx;
-          analyserRef.current = analyser;
-          sourceBoundRef.current = true;
-        } catch {
-          sourceBoundRef.current = true;
-        }
-      }
+      tryBindRunningAnalyser();
       if (audioCtxRef.current?.state === 'suspended') {
         audioCtxRef.current.resume().catch(() => {});
       }
-      audio.play().catch(() => {});
+      const playPromise = audio.play();
+      if (playPromise !== undefined) {
+        playPromise.catch((err: unknown) => {
+          const errName = (err as { name?: string })?.name;
+          // If autoplay policy blocked play after a long async compression/upload,
+          // sync button state cleanly so user can tap Play once to start immediately.
+          if (errName === 'NotAllowedError' && isPlayingRef.current) {
+            onPlayPause();
+          }
+        });
+      }
     } else {
       audio.pause();
     }
-  }, [currentTrack, isPlaying]);
+  }, [currentTrack, isPlaying, onPlayPause]);
 
   // Apply synchronized live stream timestamp seeks
   useEffect(() => {
@@ -210,7 +285,29 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
     <div className="fixed bottom-0 left-0 right-0 z-40 border-t border-purple-400/25 bg-[#09061d]/95 px-3 pt-2.5 pb-[max(0.65rem,env(safe-area-inset-bottom))] shadow-2xl backdrop-blur-2xl sm:px-6 sm:pt-3">
       <audio
         ref={audioRef}
+        preload="auto"
         onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+        onCanPlay={(e) => {
+          if (isPlayingRef.current && e.currentTarget.paused) {
+            e.currentTarget.play().catch(() => {});
+          }
+        }}
+        onError={(e) => {
+          const el = e.currentTarget;
+          if (
+            !corsFallbackTriedRef.current &&
+            el.hasAttribute('crossorigin') &&
+            currentTrack?.audioUrl
+          ) {
+            corsFallbackTriedRef.current = true;
+            el.removeAttribute('crossorigin');
+            el.src = currentTrack.audioUrl;
+            el.load();
+            if (isPlayingRef.current) {
+              el.play().catch(() => {});
+            }
+          }
+        }}
         onLoadedMetadata={(e) => {
           const dur = e.currentTarget.duration;
           if (Number.isFinite(dur) && dur > 0) {

@@ -21,7 +21,7 @@ export const AUDIO_COMPRESSION_PRESETS: CompressionPresetInfo[] = [
     id: 'ultra-64',
     label: 'Ultra Saver · 64 kbps MP3',
     kbps: 64,
-    sampleRate: 32000,
+    sampleRate: 24000,
     approxMbPerMin: '~0.48 MB/min',
     songsPerGbEstimate: '~650+ songs / GB',
     description: 'Smallest file sizes — maximizes how many tracks fit on free cloud storage.',
@@ -30,10 +30,10 @@ export const AUDIO_COMPRESSION_PRESETS: CompressionPresetInfo[] = [
     id: 'compact-96',
     label: 'Balanced · 96 kbps MP3 (Recommended)',
     kbps: 96,
-    sampleRate: 44100,
+    sampleRate: 32000,
     approxMbPerMin: '~0.72 MB/min',
     songsPerGbEstimate: '~450+ songs / GB',
-    description: ' shrinks 320 kbps MP3s & WAVs by 65–92% with clean stereo sound.',
+    description: 'Shrinks 320 kbps MP3s & WAVs by 65–92% with clean, reliable stereo sound.',
   },
   {
     id: 'high-128',
@@ -42,7 +42,7 @@ export const AUDIO_COMPRESSION_PRESETS: CompressionPresetInfo[] = [
     sampleRate: 44100,
     approxMbPerMin: '~0.96 MB/min',
     songsPerGbEstimate: '~340+ songs / GB',
-    description: 'Higher-bitrate stereo MP3 while still shrinking 256/320 kbps & WAV uploads.',
+    description: 'Full 44.1 kHz stereo MP3 while still shrinking 256/320 kbps & WAV uploads.',
   },
   {
     id: 'strip-tags-only',
@@ -93,9 +93,229 @@ export interface AudioCompressionResult {
   summaryNote: string;
 }
 
+const BITRATES_MPEG1_L3 = [
+  0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0,
+];
+const BITRATES_MPEG2_L3 = [
+  0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0,
+];
+const SRATES_MPEG1 = [44100, 48000, 32000, 0];
+const SRATES_MPEG2 = [22050, 24000, 16000, 0];
+const SRATES_MPEG25 = [11025, 12000, 8000, 0];
+
+export interface ParsedMpegFrameHeader {
+  versionBits: number; // 3 = MPEG1, 2 = MPEG2, 0 = MPEG2.5
+  kbps: number;
+  sampleRate: number;
+  frameSize: number;
+  sideInfoBytes: number;
+}
+
+export function parseMpegLayer3HeaderAt(
+  bytes: Uint8Array,
+  pos: number
+): ParsedMpegFrameHeader | null {
+  if (pos < 0 || pos + 4 > bytes.length) return null;
+  if (bytes[pos] !== 0xff || (bytes[pos + 1] & 0xe0) !== 0xe0) return null;
+
+  const versionBits = (bytes[pos + 1] >> 3) & 0x03;
+  if (versionBits === 0x01) return null; // reserved
+
+  const layerBits = (bytes[pos + 1] >> 1) & 0x03;
+  if (layerBits !== 0x01) return null; // must be Layer III
+
+  const bitrateIdx = (bytes[pos + 2] >> 4) & 0x0f;
+  const srIdx = (bytes[pos + 2] >> 2) & 0x03;
+  const padding = (bytes[pos + 2] >> 1) & 0x01;
+  const channelMode = (bytes[pos + 3] >> 6) & 0x03; // 3 = mono
+
+  if (bitrateIdx === 0 || bitrateIdx === 15 || srIdx === 3) return null;
+
+  const kbps =
+    versionBits === 0x03
+      ? BITRATES_MPEG1_L3[bitrateIdx]
+      : BITRATES_MPEG2_L3[bitrateIdx];
+  const sampleRate =
+    versionBits === 0x03
+      ? SRATES_MPEG1[srIdx]
+      : versionBits === 0x02
+        ? SRATES_MPEG2[srIdx]
+        : SRATES_MPEG25[srIdx];
+
+  if (!kbps || !sampleRate) return null;
+
+  const coeff = versionBits === 0x03 ? 144000 : 72000;
+  const frameSize = Math.floor((coeff * kbps) / sampleRate) + padding;
+  if (frameSize < 24) return null;
+
+  const isMono = channelMode === 0x03;
+  const sideInfoBytes =
+    versionBits === 0x03 ? (isMono ? 17 : 32) : isMono ? 9 : 17;
+
+  return {
+    versionBits,
+    kbps,
+    sampleRate,
+    frameSize,
+    sideInfoBytes,
+  };
+}
+
 /**
- * Strips bulky ID3v2 headers (often 2–8 MB of uncompressed embedded album art)
- * and trailing 128-byte ID3v1 tags from MP3 files while preserving all MPEG audio frames.
+ * Finds the first offset at or after `searchFrom` where at least 2 consecutive
+ * valid MPEG Audio Layer III frames align back-to-back. Rejects false 0xff 0xe0
+ * matches inside MP4/AAC, WebM/Opus, or corrupt headers.
+ */
+export function findVerifiedMpegSyncOffset(
+  bytes: Uint8Array,
+  searchFrom = 0,
+  maxScanBytes = 16384
+): number {
+  const limit = Math.min(bytes.length - 4, searchFrom + maxScanBytes);
+  for (let pos = Math.max(0, searchFrom); pos <= limit; pos++) {
+    if (bytes[pos] !== 0xff) continue;
+    const first = parseMpegLayer3HeaderAt(bytes, pos);
+    if (!first) continue;
+    const nextPos = pos + first.frameSize;
+    if (nextPos + 4 > bytes.length) {
+      return pos === searchFrom ? pos : -1;
+    }
+    const second = parseMpegLayer3HeaderAt(bytes, nextPos);
+    if (second && second.sampleRate === first.sampleRate) {
+      return pos;
+    }
+  }
+  return -1;
+}
+
+export interface DetectedAudioContainer {
+  mime: string;
+  ext: string;
+  isGenuineMp3: boolean;
+}
+
+/**
+ * Inspects magic bytes so files downloaded from converters (e.g. .m4a or .webm
+ * misnamed as .mp3) are never treated as raw MPEG streams or uploaded with a
+ * mismatched Content-Type header.
+ */
+export function detectAudioContainer(
+  bytes: Uint8Array,
+  fallbackFile?: { name?: string; type?: string }
+): DetectedAudioContainer {
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 && // 'R'
+    bytes[1] === 0x49 && // 'I'
+    bytes[2] === 0x46 && // 'F'
+    bytes[3] === 0x46 && // 'F'
+    bytes[8] === 0x57 && // 'W'
+    bytes[9] === 0x41 && // 'A'
+    bytes[10] === 0x56 && // 'V'
+    bytes[11] === 0x45 // 'E'
+  ) {
+    return { mime: 'audio/wav', ext: 'wav', isGenuineMp3: false };
+  }
+
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0x66 && // 'f'
+    bytes[1] === 0x4c && // 'L'
+    bytes[2] === 0x61 && // 'a'
+    bytes[3] === 0x43 // 'C'
+  ) {
+    return { mime: 'audio/flac', ext: 'flac', isGenuineMp3: false };
+  }
+
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0x4f && // 'O'
+    bytes[1] === 0x67 && // 'g'
+    bytes[2] === 0x67 && // 'g'
+    bytes[3] === 0x53 // 'S'
+  ) {
+    return { mime: 'audio/ogg', ext: 'ogg', isGenuineMp3: false };
+  }
+
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0x1a &&
+    bytes[1] === 0x45 &&
+    bytes[2] === 0xdf &&
+    bytes[3] === 0xa3
+  ) {
+    return { mime: 'audio/webm', ext: 'webm', isGenuineMp3: false };
+  }
+
+  if (
+    bytes.length >= 12 &&
+    bytes[4] === 0x66 && // 'f'
+    bytes[5] === 0x74 && // 't'
+    bytes[6] === 0x79 && // 'y'
+    bytes[7] === 0x70 // 'p'
+  ) {
+    return { mime: 'audio/mp4', ext: 'm4a', isGenuineMp3: false };
+  }
+
+  // Check for ID3v2 header(s) followed by verified MPEG Layer III frames, or direct MPEG frames
+  let scanOffset = 0;
+  while (
+    bytes.length - scanOffset > 10 &&
+    bytes[scanOffset] === 0x49 &&
+    bytes[scanOffset + 1] === 0x44 &&
+    bytes[scanOffset + 2] === 0x33 &&
+    bytes[scanOffset + 3] < 0xff &&
+    bytes[scanOffset + 4] < 0xff &&
+    (bytes[scanOffset + 6] & 0x80) === 0 &&
+    (bytes[scanOffset + 7] & 0x80) === 0 &&
+    (bytes[scanOffset + 8] & 0x80) === 0 &&
+    (bytes[scanOffset + 9] & 0x80) === 0
+  ) {
+    const flags = bytes[scanOffset + 5];
+    const body =
+      ((bytes[scanOffset + 6] & 0x7f) << 21) |
+      ((bytes[scanOffset + 7] & 0x7f) << 14) |
+      ((bytes[scanOffset + 8] & 0x7f) << 7) |
+      (bytes[scanOffset + 9] & 0x7f);
+    const total = 10 + body + ((flags & 0x10) !== 0 ? 10 : 0);
+    if (scanOffset + total >= bytes.length) break;
+    scanOffset += total;
+  }
+
+  if (findVerifiedMpegSyncOffset(bytes, scanOffset, 16384) >= 0) {
+    return { mime: 'audio/mpeg', ext: 'mp3', isGenuineMp3: true };
+  }
+
+  const extFromName = (fallbackFile?.name?.split('.').pop() || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+  if (extFromName === 'm4a' || extFromName === 'aac' || extFromName === 'mp4') {
+    return { mime: 'audio/mp4', ext: 'm4a', isGenuineMp3: false };
+  }
+  if (extFromName === 'ogg' || extFromName === 'opus') {
+    return { mime: 'audio/ogg', ext: 'ogg', isGenuineMp3: false };
+  }
+  if (extFromName === 'webm') {
+    return { mime: 'audio/webm', ext: 'webm', isGenuineMp3: false };
+  }
+  if (extFromName === 'wav') {
+    return { mime: 'audio/wav', ext: 'wav', isGenuineMp3: false };
+  }
+  if (extFromName === 'flac') {
+    return { mime: 'audio/flac', ext: 'flac', isGenuineMp3: false };
+  }
+
+  return {
+    mime: fallbackFile?.type || 'audio/mpeg',
+    ext: extFromName || 'mp3',
+    isGenuineMp3: false,
+  };
+}
+
+/**
+ * Strips bulky ID3v2 headers (often 2–8 MB of uncompressed embedded album art),
+ * post-ID3 zero padding, and trailing 128-byte ID3v1 tags from genuine MP3 files
+ * while preserving Xing/Info VBR frames and all MPEG audio frames.
  */
 export function stripMp3MetadataBloat(bytes: Uint8Array): Uint8Array {
   let start = 0;
@@ -140,17 +360,164 @@ export function stripMp3MetadataBloat(bytes: Uint8Array): Uint8Array {
     return bytes;
   }
 
-  // Verify the stripped slice still contains MPEG frame sync bytes near start
-  const probeLimit = Math.min(end, start + 4096);
-  let foundSync = false;
-  for (let i = start; i < probeLimit - 1; i++) {
-    if (bytes[i] === 0xff && (bytes[i + 1] & 0xe0) === 0xe0) {
-      foundSync = true;
-      break;
+  const slicedView = bytes.subarray(0, end);
+  const syncPos = findVerifiedMpegSyncOffset(slicedView, start, 16384);
+  if (syncPos < 0) {
+    return bytes;
+  }
+
+  return bytes.subarray(syncPos, end);
+}
+
+/**
+ * Selects the exact native sample rate that `@breezystack/lamejs` uses as
+ * `out_samplerate` for `(channels, kbps)` so `in_samplerate === out_samplerate`
+ * ALWAYS holds.
+ *
+ * CRITICAL WHY: `@breezystack/lamejs` has a broken internal JS resampler when
+ * `in_samplerate !== out_samplerate` (for instance passing 44100 Hz stereo at
+ * 96 kbps or 64 kbps, where LAME internally picks 32000 Hz or 24000 Hz and
+ * outputs silent frames!). Resampling cleanly via native Web Audio
+ * `OfflineAudioContext` beforehand avoids `lamejs`'s internal resampler 100%.
+ */
+export function pickEncoderSampleRate(
+  inputRate: number,
+  channels: number,
+  kbps: number
+): number {
+  let allowedRates: number[];
+  if (channels >= 2) {
+    if (kbps >= 112) {
+      allowedRates = [44100, 32000, 24000, 22050];
+    } else if (kbps >= 96) {
+      allowedRates = [32000, 24000, 22050];
+    } else {
+      allowedRates = [24000, 22050, 16000];
+    }
+  } else {
+    if (kbps >= 96) {
+      allowedRates = [44100, 32000, 24000, 22050];
+    } else {
+      allowedRates = [32000, 24000, 22050, 16000];
     }
   }
 
-  return foundSync ? bytes.subarray(start, end) : bytes;
+  for (const r of allowedRates) {
+    if (inputRate >= r) return r;
+  }
+  return allowedRates[allowedRates.length - 1];
+}
+
+export interface Mp3ValidationResult {
+  valid: boolean;
+  frameCount: number;
+  sampleRate: number;
+  hasAudiblePayload: boolean;
+  reason?: string;
+}
+
+/**
+ * Verifies that an encoded MP3 byte buffer consists of intact back-to-back
+ * MPEG Layer III frames at the expected sample rate and (when input audio was
+ * non-silent) contains genuine non-filler Huffman audio payload.
+ */
+export function validateEncodedMp3Bitstream(
+  mp3Bytes: Uint8Array,
+  expectedSampleRate?: number,
+  expectAudibleSignal = true
+): Mp3ValidationResult {
+  if (mp3Bytes.byteLength < 64) {
+    return {
+      valid: false,
+      frameCount: 0,
+      sampleRate: 0,
+      hasAudiblePayload: false,
+      reason: 'MP3 output too small',
+    };
+  }
+
+  let pos = 0;
+  let frameCount = 0;
+  let streamSampleRate = 0;
+  let activePayloadBytes = 0;
+
+  while (pos < mp3Bytes.byteLength) {
+    const hdr = parseMpegLayer3HeaderAt(mp3Bytes, pos);
+    if (!hdr) {
+      return {
+        valid: false,
+        frameCount,
+        sampleRate: streamSampleRate,
+        hasAudiblePayload: false,
+        reason: `Invalid MPEG frame header at byte ${pos}`,
+      };
+    }
+
+    if (streamSampleRate === 0) {
+      streamSampleRate = hdr.sampleRate;
+      if (expectedSampleRate && streamSampleRate !== expectedSampleRate) {
+        return {
+          valid: false,
+          frameCount: 0,
+          sampleRate: streamSampleRate,
+          hasAudiblePayload: false,
+          reason: `Sample rate mismatch (${streamSampleRate} !== ${expectedSampleRate})`,
+        };
+      }
+    } else if (hdr.sampleRate !== streamSampleRate) {
+      return {
+        valid: false,
+        frameCount,
+        sampleRate: streamSampleRate,
+        hasAudiblePayload: false,
+        reason: `Inconsistent frame sample rate at byte ${pos}`,
+      };
+    }
+
+    if (pos + hdr.frameSize > mp3Bytes.byteLength) {
+      return {
+        valid: false,
+        frameCount,
+        sampleRate: streamSampleRate,
+        hasAudiblePayload: false,
+        reason: 'Truncated final MPEG frame',
+      };
+    }
+
+    // Inspect main_data payload after header (4) + side_info + 12-byte LAME tag prefix
+    const payloadStart = Math.min(
+      pos + hdr.frameSize,
+      pos + 4 + hdr.sideInfoBytes + 12
+    );
+    const payloadEnd = pos + hdr.frameSize;
+    for (let i = payloadStart; i < payloadEnd; i++) {
+      const b = mp3Bytes[i];
+      if (b !== 0x00 && b !== 0xff && b !== 0x55 && b !== 0xaa) {
+        activePayloadBytes++;
+      }
+    }
+
+    pos += hdr.frameSize;
+    frameCount++;
+  }
+
+  const hasAudiblePayload = activePayloadBytes >= Math.max(24, frameCount * 8);
+  if (expectAudibleSignal && !hasAudiblePayload) {
+    return {
+      valid: false,
+      frameCount,
+      sampleRate: streamSampleRate,
+      hasAudiblePayload: false,
+      reason: 'Encoded MP3 frames contain silent filler instead of audio payload',
+    };
+  }
+
+  return {
+    valid: frameCount >= 1,
+    frameCount,
+    sampleRate: streamSampleRate,
+    hasAudiblePayload,
+  };
 }
 
 function floatToInt16Chunk(
@@ -160,19 +527,25 @@ function floatToInt16Chunk(
 ): Int16Array {
   const out = new Int16Array(length);
   for (let i = 0; i < length; i++) {
-    const s = Math.max(-1, Math.min(1, channelData[offset + i]));
+    const raw = channelData[offset + i];
+    const s = Number.isFinite(raw) ? Math.max(-1, Math.min(1, raw)) : 0;
     out[i] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff);
   }
   return out;
 }
 
-function pickSupportedSampleRate(inputRate: number, preferredMaxRate: number): number {
-  const validRates = [44100, 32000, 24000, 22050, 16000];
-  const capped = Math.min(inputRate, preferredMaxRate);
-  for (const r of validRates) {
-    if (capped >= r) return r;
+function measureBufferSignalPeak(buffer: AudioBuffer): number {
+  let peak = 0;
+  const channels = Math.min(2, buffer.numberOfChannels);
+  for (let ch = 0; ch < channels; ch++) {
+    const data = buffer.getChannelData(ch);
+    const step = Math.max(1, Math.floor(data.length / 24000));
+    for (let i = 0; i < data.length; i += step) {
+      const abs = Math.abs(data[i]);
+      if (abs > peak) peak = abs;
+    }
   }
-  return 22050;
+  return peak;
 }
 
 async function resampleIfNeeded(
@@ -190,16 +563,64 @@ async function resampleIfNeeded(
   return offline.startRendering();
 }
 
-function toMp3FileName(originalName: string): string {
+function toAudioFileName(originalName: string, ext: string): string {
   const base = originalName.replace(/\.[^/.]+$/, '').trim() || 'track';
-  return `${base}.mp3`;
+  return `${base}.${ext}`;
+}
+
+function normalizeFallbackOriginalFile(
+  file: File,
+  rawUint8: Uint8Array,
+  detected: DetectedAudioContainer
+): File {
+  const currentExt = (file.name.split('.').pop() || '').toLowerCase();
+  if (file.type === detected.mime && currentExt === detected.ext) {
+    return file;
+  }
+  return new File(
+    [rawUint8.slice()],
+    toAudioFileName(file.name, detected.ext),
+    { type: detected.mime }
+  );
+}
+
+async function verifyBrowserDecodesPlayableAudio(
+  candidateFile: File,
+  decodeBufferFn: (buf: ArrayBuffer) => Promise<AudioBuffer>,
+  expectedDurationSec: number,
+  expectAudibleSignal: boolean
+): Promise<boolean> {
+  try {
+    const buf = await candidateFile.arrayBuffer();
+    const decoded = await decodeBufferFn(buf);
+    if (!Number.isFinite(decoded.duration) || decoded.duration <= 0.05) {
+      return false;
+    }
+    if (
+      expectedDurationSec > 2 &&
+      Math.abs(decoded.duration - expectedDurationSec) >
+        Math.max(3, expectedDurationSec * 0.2)
+    ) {
+      return false;
+    }
+    if (expectAudibleSignal && measureBufferSignalPeak(decoded) < 0.0008) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Automatically reduces audio file size in the browser before uploading to Supabase/Server:
- * 1. Strips embedded ID3v2 cover-art bloat from MP3s.
- * 2. Re-encodes high-bitrate MP3s, WAVs, FLACs, M4As, OGGs into compact stereo MP3s.
- * 3. Guarantees the output file is never larger than the original file.
+ * 1. Detects the true container format via magic bytes (handling misnamed converter files).
+ * 2. Strips embedded ID3v2 cover-art bloat from genuine MP3s.
+ * 3. Resamples via native Web Audio `OfflineAudioContext` to the exact native LAME
+ *    output sample rate (`in_samplerate === out_samplerate`) and encodes compact MP3s.
+ * 4. Verifies every compressed/stripped output both at the MPEG frame level and via
+ *    real browser `decodeAudioData` round-trip, falling back to the untouched original
+ *    file if anything fails so 100% of uploaded songs play reliably.
  */
 export async function compressAudioFileForUpload(
   file: File,
@@ -208,78 +629,53 @@ export async function compressAudioFileForUpload(
   onProgress?: (fraction: number) => void
 ): Promise<AudioCompressionResult> {
   const originalBytes = file.size;
-  const isMp3Input =
-    file.type === 'audio/mpeg' ||
-    file.type === 'audio/mp3' ||
-    /\.mp3$/i.test(file.name);
-
   const rawBuffer = await file.arrayBuffer();
   const rawUint8 = new Uint8Array(rawBuffer);
 
-  // Step 1: Strip bloated ID3 metadata tags if MP3
-  const strippedUint8 = isMp3Input ? stripMp3MetadataBloat(rawUint8) : rawUint8;
+  const detected = detectAudioContainer(rawUint8, file);
+  const safeOriginalFile = normalizeFallbackOriginalFile(file, rawUint8, detected);
+
+  // Step 1: Strip bloated ID3 metadata tags ONLY if genuine MPEG Layer III stream
+  const strippedUint8 = detected.isGenuineMp3
+    ? stripMp3MetadataBloat(rawUint8)
+    : rawUint8;
+
   const presetInfo =
     AUDIO_COMPRESSION_PRESETS.find((p) => p.id === preset) ||
     AUDIO_COMPRESSION_PRESETS[1];
 
-  if (presetInfo.kbps === null) {
-    // Strip tags only mode
-    if (strippedUint8.byteLength < originalBytes) {
-      const strippedFile = new File(
-        [strippedUint8.slice()],
-        toMp3FileName(file.name),
-        { type: 'audio/mpeg' }
-      );
-      const savedBytes = originalBytes - strippedFile.size;
-      onProgress?.(1);
-      return {
-        file: strippedFile,
-        originalBytes,
-        finalBytes: strippedFile.size,
-        savedBytes,
-        savedPercent: Math.round((savedBytes / originalBytes) * 100),
-        wasCompressed: true,
-        durationSec: fallbackDurationSec,
-        summaryNote: 'Stripped embedded ID3 tag bloat',
-      };
-    }
-    onProgress?.(1);
-    return {
-      file,
-      originalBytes,
-      finalBytes: originalBytes,
-      savedBytes: 0,
-      savedPercent: 0,
-      wasCompressed: false,
-      durationSec: fallbackDurationSec,
-      summaryNote: 'Kept compact original audio',
-    };
-  }
-
-  // Step 2: Decode audio via Web Audio API and encode to target MP3 kbps
-  const targetKbps = presetInfo.kbps;
   let audioCtx: AudioContext | null = null;
-  try {
-    const Ctx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext })
-        .webkitAudioContext;
-    audioCtx = new Ctx();
-    const decoded = await audioCtx.decodeAudioData(rawBuffer.slice(0));
-    const durationSec = decoded.duration || fallbackDurationSec || 0;
+  const getDecoder = (): ((buf: ArrayBuffer) => Promise<AudioBuffer>) => {
+    return async (buf: ArrayBuffer) => {
+      if (!audioCtx) {
+        const Ctx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext })
+            .webkitAudioContext;
+        audioCtx = new Ctx();
+      }
+      return audioCtx.decodeAudioData(buf);
+    };
+  };
 
-    // Smart short-circuit: if already an MP3 at or below target bitrate, keep stripped MP3!
-    if (isMp3Input && durationSec > 0) {
-      const currentEffectiveKbps = (strippedUint8.byteLength * 8) / durationSec / 1000;
-      if (currentEffectiveKbps <= targetKbps * 1.06) {
-        onProgress?.(1);
-        if (strippedUint8.byteLength < originalBytes) {
-          const strippedFile = new File(
-            [strippedUint8.slice()],
-            toMp3FileName(file.name),
-            { type: 'audio/mpeg' }
-          );
+  try {
+    if (presetInfo.kbps === null) {
+      // Strip tags only mode
+      if (detected.isGenuineMp3 && strippedUint8.byteLength < originalBytes) {
+        const strippedFile = new File(
+          [strippedUint8.slice()],
+          toAudioFileName(file.name, 'mp3'),
+          { type: 'audio/mpeg' }
+        );
+        const ok = await verifyBrowserDecodesPlayableAudio(
+          strippedFile,
+          getDecoder(),
+          fallbackDurationSec,
+          false
+        );
+        if (ok) {
           const savedBytes = originalBytes - strippedFile.size;
+          onProgress?.(1);
           return {
             file: strippedFile,
             originalBytes,
@@ -287,14 +683,69 @@ export async function compressAudioFileForUpload(
             savedBytes,
             savedPercent: Math.round((savedBytes / originalBytes) * 100),
             wasCompressed: true,
-            durationSec,
-            summaryNote: `Already ≤${targetKbps} kbps (stripped ID3 bloat)`,
+            durationSec: fallbackDurationSec,
+            summaryNote: 'Stripped embedded ID3 tag bloat',
           };
         }
+      }
+      onProgress?.(1);
+      return {
+        file: safeOriginalFile,
+        originalBytes,
+        finalBytes: safeOriginalFile.size,
+        savedBytes: 0,
+        savedPercent: 0,
+        wasCompressed: false,
+        durationSec: fallbackDurationSec,
+        summaryNote: 'Kept compact original audio',
+      };
+    }
+
+    // Step 2: Decode audio via Web Audio API and encode to target MP3 kbps
+    const targetKbps = presetInfo.kbps;
+    const decodeAudio = getDecoder();
+    const decoded = await decodeAudio(rawBuffer.slice(0));
+    const durationSec = decoded.duration || fallbackDurationSec || 0;
+    const inputPeak = measureBufferSignalPeak(decoded);
+    const expectAudibleSignal = inputPeak > 0.003;
+
+    // Smart short-circuit: if already a genuine MP3 at or below target bitrate, keep stripped/original MP3!
+    if (detected.isGenuineMp3 && durationSec > 0) {
+      const currentEffectiveKbps =
+        (strippedUint8.byteLength * 8) / durationSec / 1000;
+      if (currentEffectiveKbps <= targetKbps * 1.06) {
+        if (strippedUint8.byteLength < originalBytes) {
+          const strippedFile = new File(
+            [strippedUint8.slice()],
+            toAudioFileName(file.name, 'mp3'),
+            { type: 'audio/mpeg' }
+          );
+          const ok = await verifyBrowserDecodesPlayableAudio(
+            strippedFile,
+            decodeAudio,
+            durationSec,
+            expectAudibleSignal
+          );
+          if (ok) {
+            onProgress?.(1);
+            const savedBytes = originalBytes - strippedFile.size;
+            return {
+              file: strippedFile,
+              originalBytes,
+              finalBytes: strippedFile.size,
+              savedBytes,
+              savedPercent: Math.round((savedBytes / originalBytes) * 100),
+              wasCompressed: true,
+              durationSec,
+              summaryNote: `Already ≤${targetKbps} kbps (stripped ID3 bloat)`,
+            };
+          }
+        }
+        onProgress?.(1);
         return {
-          file,
+          file: safeOriginalFile,
           originalBytes,
-          finalBytes: originalBytes,
+          finalBytes: safeOriginalFile.size,
           savedBytes: 0,
           savedPercent: 0,
           wasCompressed: false,
@@ -304,12 +755,13 @@ export async function compressAudioFileForUpload(
       }
     }
 
-    const targetRate = pickSupportedSampleRate(
+    const channels = Math.min(2, Math.max(1, decoded.numberOfChannels));
+    const targetRate = pickEncoderSampleRate(
       decoded.sampleRate,
-      presetInfo.sampleRate
+      channels,
+      targetKbps
     );
     const prepared = await resampleIfNeeded(decoded, targetRate);
-    const channels = Math.min(2, Math.max(1, prepared.numberOfChannels));
     const leftData = prepared.getChannelData(0);
     const rightData = channels > 1 ? prepared.getChannelData(1) : null;
 
@@ -317,7 +769,7 @@ export async function compressAudioFileForUpload(
     const mp3Parts: Uint8Array[] = [];
     let totalEncodedBytes = 0;
 
-    const chunkSamples = 1152 * 32; // ~0.83s per chunk at 44.1kHz
+    const chunkSamples = 1152 * 32;
     const totalSamples = leftData.length;
 
     for (let offset = 0; offset < totalSamples; offset += chunkSamples) {
@@ -336,7 +788,7 @@ export async function compressAudioFileForUpload(
         totalEncodedBytes += copy.byteLength;
       }
 
-      onProgress?.(Math.min(0.98, (offset + len) / totalSamples));
+      onProgress?.(Math.min(0.95, (offset + len) / totalSamples));
 
       // Yield periodically so UI animations stay silky-smooth during batch compression
       if ((offset / chunkSamples) % 4 === 3) {
@@ -351,10 +803,11 @@ export async function compressAudioFileForUpload(
       totalEncodedBytes += copy.byteLength;
     }
 
-    onProgress?.(1);
+    // Step 3: Strict Never-Larger Guard + MPEG Frame & Browser Decode Playability Verification
+    const baselineBytes = detected.isGenuineMp3
+      ? strippedUint8.byteLength
+      : originalBytes;
 
-    // Step 3: Strict Never-Larger Guard (compare against stripped original if MP3, else original)
-    const baselineBytes = isMp3Input ? strippedUint8.byteLength : originalBytes;
     if (totalEncodedBytes > 0 && totalEncodedBytes < baselineBytes * 0.98) {
       const merged = new Uint8Array(totalEncodedBytes);
       let cursor = 0;
@@ -362,76 +815,92 @@ export async function compressAudioFileForUpload(
         merged.set(part, cursor);
         cursor += part.byteLength;
       }
-      const compressedFile = new File([merged], toMp3FileName(file.name), {
-        type: 'audio/mpeg',
-      });
-      const savedBytes = originalBytes - compressedFile.size;
-      return {
-        file: compressedFile,
-        originalBytes,
-        finalBytes: compressedFile.size,
-        savedBytes,
-        savedPercent: Math.max(1, Math.round((savedBytes / originalBytes) * 100)),
-        wasCompressed: true,
-        durationSec,
-        summaryNote: `Compressed to ${targetKbps} kbps MP3`,
-      };
+
+      const bitstreamCheck = validateEncodedMp3Bitstream(
+        merged,
+        targetRate,
+        expectAudibleSignal
+      );
+
+      if (bitstreamCheck.valid) {
+        const compressedFile = new File(
+          [merged],
+          toAudioFileName(file.name, 'mp3'),
+          { type: 'audio/mpeg' }
+        );
+        const playable = await verifyBrowserDecodesPlayableAudio(
+          compressedFile,
+          decodeAudio,
+          durationSec,
+          expectAudibleSignal
+        );
+
+        if (playable) {
+          onProgress?.(1);
+          const savedBytes = originalBytes - compressedFile.size;
+          return {
+            file: compressedFile,
+            originalBytes,
+            finalBytes: compressedFile.size,
+            savedBytes,
+            savedPercent: Math.max(
+              1,
+              Math.round((savedBytes / originalBytes) * 100)
+            ),
+            wasCompressed: true,
+            durationSec,
+            summaryNote: `Compressed to ${targetKbps} kbps MP3`,
+          };
+        }
+      }
     }
 
-    if (isMp3Input && strippedUint8.byteLength < originalBytes) {
+    if (detected.isGenuineMp3 && strippedUint8.byteLength < originalBytes) {
       const strippedFile = new File(
         [strippedUint8.slice()],
-        toMp3FileName(file.name),
+        toAudioFileName(file.name, 'mp3'),
         { type: 'audio/mpeg' }
       );
-      const savedBytes = originalBytes - strippedFile.size;
-      return {
-        file: strippedFile,
-        originalBytes,
-        finalBytes: strippedFile.size,
-        savedBytes,
-        savedPercent: Math.round((savedBytes / originalBytes) * 100),
-        wasCompressed: true,
+      const ok = await verifyBrowserDecodesPlayableAudio(
+        strippedFile,
+        decodeAudio,
         durationSec,
-        summaryNote: 'Stripped ID3 bloat (audio already compact)',
-      };
+        expectAudibleSignal
+      );
+      if (ok) {
+        onProgress?.(1);
+        const savedBytes = originalBytes - strippedFile.size;
+        return {
+          file: strippedFile,
+          originalBytes,
+          finalBytes: strippedFile.size,
+          savedBytes,
+          savedPercent: Math.round((savedBytes / originalBytes) * 100),
+          wasCompressed: true,
+          durationSec,
+          summaryNote: 'Stripped ID3 bloat (audio already compact)',
+        };
+      }
     }
 
+    onProgress?.(1);
     return {
-      file,
+      file: safeOriginalFile,
       originalBytes,
-      finalBytes: originalBytes,
+      finalBytes: safeOriginalFile.size,
       savedBytes: 0,
       savedPercent: 0,
       wasCompressed: false,
       durationSec,
-      summaryNote: 'Already optimal size',
+      summaryNote: 'Kept original audio for guaranteed playback',
     };
   } catch {
-    // Fallback if browser cannot decode an exotic codec: still return stripped MP3 or original
+    // Fallback if browser cannot decode an exotic codec: keep verified original
     onProgress?.(1);
-    if (isMp3Input && strippedUint8.byteLength < originalBytes) {
-      const strippedFile = new File(
-        [strippedUint8.slice()],
-        toMp3FileName(file.name),
-        { type: 'audio/mpeg' }
-      );
-      const savedBytes = originalBytes - strippedFile.size;
-      return {
-        file: strippedFile,
-        originalBytes,
-        finalBytes: strippedFile.size,
-        savedBytes,
-        savedPercent: Math.round((savedBytes / originalBytes) * 100),
-        wasCompressed: true,
-        durationSec: fallbackDurationSec,
-        summaryNote: 'Stripped ID3 metadata bloat',
-      };
-    }
     return {
-      file,
+      file: safeOriginalFile,
       originalBytes,
-      finalBytes: originalBytes,
+      finalBytes: safeOriginalFile.size,
       savedBytes: 0,
       savedPercent: 0,
       wasCompressed: false,
@@ -439,8 +908,8 @@ export async function compressAudioFileForUpload(
       summaryNote: 'Uploaded original audio',
     };
   } finally {
-    if (audioCtx && audioCtx.state !== 'closed') {
-      audioCtx.close().catch(() => {});
+    if (audioCtx && (audioCtx as AudioContext).state !== 'closed') {
+      (audioCtx as AudioContext).close().catch(() => {});
     }
   }
 }
