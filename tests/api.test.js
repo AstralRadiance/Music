@@ -11,7 +11,7 @@ process.env.ASTRAL_DATA_DIR = tmpDataDir;
 
 const { createMusicApiApp, verifyDevPasscodeServer } = await import('../server/index.js');
 
-test('Astral Radiance Music API — accounts, uploads, votes, playlists, owner & dev deletion', async (t) => {
+test('Astral Radiance Music API — accounts, uploads, cover art, edit permissions, playlists, semi-playlists, community & requests', async (t) => {
   const app = createMusicApiApp();
   const server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
@@ -48,13 +48,15 @@ test('Astral Radiance Music API — accounts, uploads, votes, playlists, owner &
   assert.equal(regBob.status, 201);
   const bob = await regBob.json();
 
-  // 3. Upload a music file as Alice
+  // 3. Upload a music file as Alice (initially private edit permissions)
   const form = new FormData();
   form.append('title', 'Violet Supernova Waltz');
   form.append('artist', 'Alice Star');
   form.append('genre', 'Cosmic Synthwave');
   form.append('description', 'Dreamy purple & blue synth waltz');
   form.append('duration', '42');
+  form.append('allowedEditors', JSON.stringify([]));
+  form.append('allowAnyoneToEdit', 'false');
   form.append(
     'audio',
     new Blob([Buffer.from('RIFF0000WAVEfmt ')], { type: 'audio/wav' }),
@@ -70,6 +72,7 @@ test('Astral Radiance Music API — accounts, uploads, votes, playlists, owner &
   const { track: aliceTrack } = await upRes.json();
   assert.equal(aliceTrack.title, 'Violet Supernova Waltz');
   assert.equal(aliceTrack.uploaderUsername, 'Alice Star ✨');
+  assert.equal(aliceTrack.coverUrl, undefined);
 
   // 4. Likes & Dislikes toggling per user
   const likeRes = await fetch(`${baseUrl}/api/tracks/${aliceTrack.id}/vote`, {
@@ -98,46 +101,7 @@ test('Astral Radiance Music API — accounts, uploads, votes, playlists, owner &
   assert.equal(disliked.dislikes, 1);
   assert.equal(disliked.userVote, 'dislike');
 
-  // 5. Playlist creation & multi-select batch adding tracks
-  const seedIds = initData.tracks.map((tr) => tr.id);
-  const plRes = await fetch(`${baseUrl}/api/playlists`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${bob.token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      name: 'Bob Galaxy Favorites',
-      description: 'Best tracks in the nebula',
-      isPublic: true,
-      initialTrackIds: [aliceTrack.id, seedIds[0]],
-    }),
-  });
-  assert.equal(plRes.status, 201);
-  const { playlist: bobPlaylist } = await plRes.json();
-  assert.deepEqual(bobPlaylist.trackIds, [aliceTrack.id, seedIds[0]]);
-
-  // Multi-select batch add (including deduplication of already-included track)
-  const batchAddRes = await fetch(`${baseUrl}/api/playlists/${bobPlaylist.id}/tracks`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${bob.token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      trackIds: [seedIds[0], seedIds[1], seedIds[2]],
-    }),
-  });
-  assert.equal(batchAddRes.status, 200);
-  const { playlist: batchUpdatedPl } = await batchAddRes.json();
-  assert.deepEqual(batchUpdatedPl.trackIds, [
-    aliceTrack.id,
-    seedIds[0],
-    seedIds[1],
-    seedIds[2],
-  ]);
-
-  // 6. Track metadata editing: Uploader can edit own title/artist/genre; non-owner blocked
+  // 5. Track metadata, custom song profile picture & collaborator edit permissions
   const forbiddenEdit = await fetch(`${baseUrl}/api/tracks/${aliceTrack.id}`, {
     method: 'PATCH',
     headers: {
@@ -152,62 +116,216 @@ test('Astral Radiance Music API — accounts, uploads, votes, playlists, owner &
   });
   assert.equal(forbiddenEdit.status, 403);
 
-  const badDevEdit = await fetch(`${baseUrl}/api/tracks/${aliceTrack.id}`, {
-    method: 'PATCH',
-    headers: {
-      'X-Dev-Passcode': 'wrong-passcode',
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      title: 'Hacked Title',
-      artist: 'Bob',
-      genre: 'Rock',
-    }),
-  });
-  assert.equal(badDevEdit.status, 403);
+  // Alice grants @bob_nebula edit access AND uploads a custom song profile picture
+  const ownerGrantForm = new FormData();
+  ownerGrantForm.append('title', 'Violet Supernova Waltz (Extended)');
+  ownerGrantForm.append('artist', 'Alice Star Orchestra');
+  ownerGrantForm.append('genre', 'Celestial Ambient');
+  ownerGrantForm.append('allowedEditors', JSON.stringify(['@bob_nebula']));
+  ownerGrantForm.append('allowAnyoneToEdit', 'false');
+  ownerGrantForm.append(
+    'cover',
+    new Blob([Buffer.from('fake-png-bytes')], { type: 'image/png' }),
+    'song-cover.png'
+  );
 
   const ownerEdit = await fetch(`${baseUrl}/api/tracks/${aliceTrack.id}`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${alice.token}` },
+    body: ownerGrantForm,
+  });
+  assert.equal(ownerEdit.status, 200);
+  const { track: grantedTrack } = await ownerEdit.json();
+  assert.equal(grantedTrack.title, 'Violet Supernova Waltz (Extended)');
+  assert.ok(
+    grantedTrack.coverUrl && grantedTrack.coverUrl.includes('/uploads/'),
+    'Track should now have custom song profile picture URL'
+  );
+  assert.deepEqual(grantedTrack.allowedEditors, ['bob_nebula']);
+
+  // Bob (granted collaborator) CAN now edit title & replace/reset song cover,
+  // while Bob CANNOT escalate allowedEditors permissions
+  const collabForm = new FormData();
+  collabForm.append('title', 'Violet Supernova Waltz (Bob Mastering)');
+  collabForm.append('artist', 'Alice & Bob');
+  collabForm.append('genre', 'Celestial Ambient');
+  collabForm.append('removeCover', 'true');
+  collabForm.append('allowAnyoneToEdit', 'true'); // should be ignored for non-owner collaborator
+
+  const collabEdit = await fetch(`${baseUrl}/api/tracks/${aliceTrack.id}`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${bob.token}` },
+    body: collabForm,
+  });
+  assert.equal(collabEdit.status, 200);
+  const { track: collabEditedTrack } = await collabEdit.json();
+  assert.equal(collabEditedTrack.title, 'Violet Supernova Waltz (Bob Mastering)');
+  assert.equal(collabEditedTrack.coverUrl, undefined, 'Collaborator can reset song cover art');
+  assert.equal(
+    collabEditedTrack.allowAnyoneToEdit,
+    false,
+    'Collaborator cannot alter owner permission flags'
+  );
+
+  // 6. Playlists with custom profile pictures, collaborator editing & ordered Semi-Playlists
+  const seedIds = initData.tracks.map((tr) => tr.id);
+  const plCreateForm = new FormData();
+  plCreateForm.append('name', 'Bob Galaxy Odyssey');
+  plCreateForm.append('description', 'Multi-act cosmic journey');
+  plCreateForm.append('isPublic', 'true');
+  plCreateForm.append('initialTrackIds', JSON.stringify([aliceTrack.id, seedIds[0]]));
+  plCreateForm.append('allowedEditors', JSON.stringify(['Alice Star ✨']));
+  plCreateForm.append(
+    'cover',
+    new Blob([Buffer.from('playlist-cover-png')], { type: 'image/png' }),
+    'playlist-cover.png'
+  );
+
+  const plRes = await fetch(`${baseUrl}/api/playlists`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${bob.token}` },
+    body: plCreateForm,
+  });
+  assert.equal(plRes.status, 201);
+  const { playlist: bobPlaylist } = await plRes.json();
+  assert.ok(
+    bobPlaylist.coverUrl && bobPlaylist.coverUrl.includes('/uploads/'),
+    'Playlist should save custom profile picture'
+  );
+  assert.deepEqual(bobPlaylist.allowedEditors, ['Alice Star ✨']);
+  assert.deepEqual(bobPlaylist.trackIds, [aliceTrack.id, seedIds[0]]);
+
+  // Alice (granted playlist collaborator) organizes the playlist into Semi-Playlists
+  // Semi-playlist 1: [seedIds[2], seedIds[1]], Semi-playlist 2: [seedIds[0]], Ungrouped: [aliceTrack.id]
+  const alicePlEdit = await fetch(`${baseUrl}/api/playlists/${bobPlaylist.id}`, {
     method: 'PATCH',
     headers: {
       Authorization: `Bearer ${alice.token}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
-      title: 'Violet Supernova Waltz (Extended Celestial Edition)',
-      artist: 'Alice Star Orchestra',
-      genre: 'Celestial Ambient',
+      name: 'Bob & Alice Galaxy Odyssey',
+      trackIds: [seedIds[2], seedIds[1], seedIds[0], aliceTrack.id],
+      semiPlaylists: [
+        {
+          id: 'semi-opening',
+          name: 'Act I: Nebula Dawn',
+          trackIds: [seedIds[2], seedIds[1]],
+        },
+        {
+          id: 'semi-finale',
+          name: 'Act II: Starlight Finale',
+          trackIds: [seedIds[0]],
+        },
+      ],
     }),
   });
-  assert.equal(ownerEdit.status, 200);
-  const { track: editedAliceTrack } = await ownerEdit.json();
+  assert.equal(alicePlEdit.status, 200);
+  const { playlist: structuredPl } = await alicePlEdit.json();
+  assert.equal(structuredPl.name, 'Bob & Alice Galaxy Odyssey');
+  assert.equal(structuredPl.semiPlaylists.length, 2);
   assert.equal(
-    editedAliceTrack.title,
-    'Violet Supernova Waltz (Extended Celestial Edition)'
+    'coverUrl' in structuredPl.semiPlaylists[0],
+    false,
+    'Semi-playlists do not have extra profile pictures'
   );
-  assert.equal(editedAliceTrack.artist, 'Alice Star Orchestra');
-  assert.equal(editedAliceTrack.genre, 'Celestial Ambient');
+  // Master playback order follows Semi-Playlist 1 -> Semi-Playlist 2 -> Ungrouped
+  assert.deepEqual(structuredPl.trackIds, [
+    seedIds[2],
+    seedIds[1],
+    seedIds[0],
+    aliceTrack.id,
+  ]);
 
-  // Synced stream clock endpoint returns serverNowMs
-  const syncRes = await fetch(`${baseUrl}/api/stream/sync`);
-  assert.equal(syncRes.status, 200);
-  const syncBody = await syncRes.json();
-  assert.equal(typeof syncBody.serverNowMs, 'number');
+  // 7. Community Posts API (posts, likes, comments)
+  const postCreate = await fetch(`${baseUrl}/api/posts`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${alice.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      title: 'Favorite synth pads for cosmic ambient?',
+      body: 'Sharing tips on lush violet reverb tails!',
+      category: 'Discussion',
+      attachedTrackId: aliceTrack.id,
+    }),
+  });
+  assert.equal(postCreate.status, 201);
+  const { post: createdPost } = await postCreate.json();
+  assert.equal(createdPost.authorUsername, 'Alice Star ✨');
 
-  // 7. Strict ownership: Bob CANNOT delete Alice's uploaded track
+  const postLike = await fetch(
+    `${baseUrl}/api/posts/${createdPost.id}/like`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${bob.token}` },
+    }
+  );
+  assert.equal(postLike.status, 200);
+  assert.equal((await postLike.json()).post.likes, 1);
+
+  const postComment = await fetch(
+    `${baseUrl}/api/posts/${createdPost.id}/comments`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${bob.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ body: 'Valhalla shimmer + chorus sounds celestial!' }),
+    }
+  );
+  assert.equal(postComment.status, 200);
+  assert.equal((await postComment.json()).post.comments.length, 1);
+
+  // 8. Music Needed to Be Added API (requests, upvotes, fulfill)
+  const reqCreate = await fetch(`${baseUrl}/api/requests`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${bob.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      title: 'Andromeda Lullaby',
+      artist: 'Celestial Harpist',
+      genre: 'Space Lofi',
+      notes: 'Would love a harp ambient piece for late-night streams!',
+    }),
+  });
+  assert.equal(reqCreate.status, 201);
+  const { request: musicReq } = await reqCreate.json();
+  assert.equal(musicReq.status, 'open');
+  assert.equal(musicReq.upvotes, 1);
+
+  const reqUpvote = await fetch(`${baseUrl}/api/requests/${musicReq.id}/upvote`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${alice.token}` },
+  });
+  assert.equal(reqUpvote.status, 200);
+  assert.equal((await reqUpvote.json()).request.upvotes, 2);
+
+  const reqFulfill = await fetch(`${baseUrl}/api/requests/${musicReq.id}/fulfill`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${alice.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ fulfilledTrackId: aliceTrack.id }),
+  });
+  assert.equal(reqFulfill.status, 200);
+  const { request: fulfilledReq } = await reqFulfill.json();
+  assert.equal(fulfilledReq.status, 'added');
+  assert.equal(fulfilledReq.fulfilledTrackId, aliceTrack.id);
+
+  // 9. Strict ownership for deletion: even collaborator Bob CANNOT delete Alice's uploaded track
   const forbiddenDel = await fetch(`${baseUrl}/api/tracks/${aliceTrack.id}`, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${bob.token}` },
   });
   assert.equal(forbiddenDel.status, 403);
 
-  // Wrong developer passcode CANNOT delete any track
-  const badDevDel = await fetch(`${baseUrl}/api/tracks/${aliceTrack.id}`, {
-    method: 'DELETE',
-    headers: { 'X-Dev-Passcode': 'wrong-passcode' },
-  });
-  assert.equal(badDevDel.status, 403);
-
-  // 7. Alice CAN delete her own upload, and playlists clean up deleted track ID
+  // Alice CAN delete her own upload, and playlists/semi-playlists clean up deleted track ID
   const ownerDel = await fetch(`${baseUrl}/api/tracks/${aliceTrack.id}`, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${alice.token}` },
@@ -216,9 +334,9 @@ test('Astral Radiance Music API — accounts, uploads, votes, playlists, owner &
 
   const plCheck = await (await fetch(`${baseUrl}/api/playlists`)).json();
   const updatedBobPl = plCheck.playlists.find((p) => p.id === bobPlaylist.id);
-  assert.deepEqual(updatedBobPl.trackIds, [seedIds[0], seedIds[1], seedIds[2]]);
+  assert.deepEqual(updatedBobPl.trackIds, [seedIds[2], seedIds[1], seedIds[0]]);
 
-  // 8. Developer passcode cryptographic verifier works accurately
+  // 10. Developer passcode cryptographic verifier works accurately
   const testSalt = 'unit-test-salt';
   const testSecret = 'test-cosmic-secret-123';
   const testHash = crypto

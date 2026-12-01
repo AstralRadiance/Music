@@ -1,9 +1,25 @@
-import React, { useEffect, useState } from 'react';
-import { Pencil, ShieldCheck, Sparkles, X } from 'lucide-react';
-import { Track, UpdateTrackInput } from '../types';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Image as ImageIcon,
+  Pencil,
+  Plus,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+  UserCheck,
+  X,
+} from 'lucide-react';
+import { Track, UpdateTrackInput, User } from '../types';
+import {
+  canUserEditTrack,
+  normalizeEditorUsernames,
+} from '../utils/clientFavourites';
+import { generateGalaxyCoverSvg } from '../utils/galaxyArt';
 
 interface EditTrackModalProps {
   track: Track | null;
+  currentUser: User | null;
+  isDevMode: boolean;
   asDevMode: boolean;
   onClose: () => void;
   onSave: (
@@ -28,6 +44,8 @@ const GENRE_PRESETS = [
 
 export const EditTrackModal: React.FC<EditTrackModalProps> = ({
   track,
+  currentUser,
+  isDevMode,
   asDevMode,
   onClose,
   onSave,
@@ -36,8 +54,21 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
   const [artist, setArtist] = useState('');
   const [genre, setGenre] = useState('');
   const [description, setDescription] = useState('');
+
+  // Song profile picture editing
+  const [coverFile, setCoverFile] = useState<File | null>(null);
+  const [coverPreview, setCoverPreview] = useState<string | null>(null);
+  const [removeCover, setRemoveCover] = useState(false);
+
+  // Edit permissions (owner / Dev Mode)
+  const [allowedEditors, setAllowedEditors] = useState<string[]>([]);
+  const [allowAnyoneToEdit, setAllowAnyoneToEdit] = useState(false);
+  const [editorInput, setEditorInput] = useState('');
+
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const coverInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (track) {
@@ -45,11 +76,62 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
       setArtist(track.artist);
       setGenre(track.genre || 'Cosmic');
       setDescription(track.description || '');
+      setAllowedEditors(track.allowedEditors || []);
+      setAllowAnyoneToEdit(Boolean(track.allowAnyoneToEdit));
+      setEditorInput('');
+      setCoverFile(null);
+      setRemoveCover(false);
+      setCoverPreview((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
       setError(null);
     }
   }, [track]);
 
+  useEffect(() => {
+    return () => {
+      if (coverPreview) URL.revokeObjectURL(coverPreview);
+    };
+  }, [coverPreview]);
+
   if (!track) return null;
+
+  const perms = canUserEditTrack(track, currentUser, isDevMode);
+  const canConfigurePerms = perms.canConfigurePermissions || asDevMode;
+  const isOwner = Boolean(currentUser && currentUser.id === track.uploaderId);
+
+  const applyCoverFile = (file: File | undefined | null) => {
+    if (!file) return;
+    if (
+      !file.type.startsWith('image/') &&
+      !/\.(jpg|jpeg|png|webp|gif|avif)$/i.test(file.name)
+    ) {
+      setError('Song profile picture must be an image file (PNG, JPG, WebP, GIF).');
+      return;
+    }
+    if (coverPreview) URL.revokeObjectURL(coverPreview);
+    setCoverFile(file);
+    setCoverPreview(URL.createObjectURL(file));
+    setRemoveCover(false);
+    setError(null);
+  };
+
+  const addEditor = () => {
+    if (!editorInput.trim()) return;
+    setAllowedEditors((prev) => normalizeEditorUsernames([...prev, editorInput]));
+    setEditorInput('');
+  };
+
+  const autoGalaxyFallback = generateGalaxyCoverSvg(
+    `${track.id}:${title || track.title}:${track.uploaderUsername}`
+  );
+  const effectiveCoverSrc = coverPreview
+    ? coverPreview
+    : removeCover
+    ? autoGalaxyFallback
+    : track.coverUrl || autoGalaxyFallback;
+  const hasCustomCover = Boolean(coverPreview || (!removeCover && track.coverUrl));
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -57,6 +139,11 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
       setError('Song title cannot be empty.');
       return;
     }
+
+    const finalEditors = editorInput.trim()
+      ? normalizeEditorUsernames([...allowedEditors, editorInput])
+      : allowedEditors;
+
     setSaving(true);
     setError(null);
     try {
@@ -67,8 +154,16 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
           artist: artist.trim(),
           genre: genre.trim() || 'Cosmic',
           description: description.trim(),
+          coverFile,
+          removeCover,
+          ...(canConfigurePerms
+            ? {
+                allowedEditors: finalEditors,
+                allowAnyoneToEdit,
+              }
+            : {}),
         },
-        asDevMode
+        asDevMode || perms.asDevOnly
       );
       onClose();
     } catch (err) {
@@ -106,16 +201,88 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
           </div>
           <div>
             <h2 className="font-heading text-lg font-bold text-white sm:text-xl">
-              {asDevMode ? 'Developer Free Edit Track' : 'Edit Your Music Track'}
+              {asDevMode
+                ? 'Developer Free Edit Track'
+                : isOwner
+                ? 'Edit Your Music Track'
+                : 'Collaborator Edit Track'}
             </h2>
             <p className="text-xs text-purple-200/75">
-              Uploaded by <span className="font-semibold text-sky-200">@{track.uploaderUsername}</span>
-              {asDevMode ? ' · Editing with Developer Mode privileges' : ''}
+              Uploaded by{' '}
+              <span className="font-semibold text-sky-200">
+                @{track.uploaderUsername}
+              </span>
+              {asDevMode
+                ? ' · Developer Mode'
+                : !isOwner
+                ? ' · Shared Edit Access'
+                : ''}
             </p>
           </div>
         </div>
 
+        <input
+          ref={coverInputRef}
+          type="file"
+          accept="image/*"
+          onChange={(e) => {
+            applyCoverFile(e.target.files?.[0]);
+            e.target.value = '';
+          }}
+          className="hidden"
+        />
+
         <form onSubmit={handleSubmit} className="space-y-4">
+          {/* Individual Song Profile Picture Editor */}
+          <div className="flex flex-wrap items-center gap-4 rounded-2xl border border-purple-400/25 bg-[#0b0722]/85 p-3.5">
+            <img
+              src={effectiveCoverSrc}
+              alt={title || track.title}
+              className="h-20 w-20 shrink-0 rounded-2xl border border-purple-300/35 object-cover shadow-md"
+            />
+            <div className="min-w-0 flex-1 space-y-2">
+              <div>
+                <p className="text-xs font-bold text-white">
+                  Song Profile Picture
+                </p>
+                <p className="text-[11px] text-purple-300/75">
+                  {coverFile
+                    ? `New image selected: ${coverFile.name}`
+                    : hasCustomCover
+                    ? 'Using custom uploaded song picture'
+                    : 'Using procedural cosmic galaxy artwork'}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => coverInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/45 bg-sky-500/20 px-3 py-1.5 text-xs font-semibold text-sky-100 hover:bg-sky-500/30"
+                >
+                  <ImageIcon className="h-3.5 w-3.5 text-sky-300" />
+                  <span>Change Picture</span>
+                </button>
+
+                {hasCustomCover && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (coverPreview) URL.revokeObjectURL(coverPreview);
+                      setCoverPreview(null);
+                      setCoverFile(null);
+                      setRemoveCover(true);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-xl border border-purple-400/30 bg-purple-500/10 px-2.5 py-1.5 text-xs font-medium text-purple-200 hover:bg-purple-500/20"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Reset to Galaxy Art</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
           <div>
             <label className="mb-1 block text-xs font-semibold text-purple-100">
               Song Title *
@@ -123,7 +290,6 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
             <input
               type="text"
               required
-              autoFocus
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="Song title..."
@@ -185,6 +351,77 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
               className="w-full resize-none rounded-xl border border-purple-400/25 bg-[#0c0824] px-3.5 py-2 text-base text-white placeholder-purple-300/40 focus:border-sky-400 focus:outline-none sm:text-xs"
             />
           </div>
+
+          {/* Edit Permissions Config (Owner or Dev Mode) */}
+          {canConfigurePerms && (
+            <div className="rounded-2xl border border-purple-400/25 bg-[#0b0722]/85 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-purple-100">
+                  <UserCheck className="h-3.5 w-3.5 text-sky-300" />
+                  Who Else Can Edit This Song
+                </span>
+
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-sky-200">
+                  <input
+                    type="checkbox"
+                    checked={allowAnyoneToEdit}
+                    onChange={(e) => setAllowAnyoneToEdit(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-purple-400/40 accent-sky-400"
+                  />
+                  <span>Any signed-in user</span>
+                </label>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={editorInput}
+                  onChange={(e) => setEditorInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      addEditor();
+                    }
+                  }}
+                  placeholder="Grant @username edit access..."
+                  className="min-w-0 flex-1 rounded-xl border border-purple-400/25 bg-[#0c0824] px-3 py-1.5 text-xs text-white placeholder-purple-300/45 focus:border-sky-400 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={addEditor}
+                  disabled={!editorInput.trim()}
+                  className="inline-flex items-center gap-1 rounded-xl border border-sky-400/40 bg-sky-500/20 px-3 py-1.5 text-xs font-semibold text-sky-100 hover:bg-sky-500/30 disabled:opacity-40"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Add</span>
+                </button>
+              </div>
+
+              {allowedEditors.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {allowedEditors.map((u) => (
+                    <span
+                      key={u}
+                      className="inline-flex items-center gap-1 rounded-full border border-sky-400/35 bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-medium text-sky-100"
+                    >
+                      @{u}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAllowedEditors((prev) =>
+                            prev.filter((item) => item.toLowerCase() !== u.toLowerCase())
+                          )
+                        }
+                        className="text-sky-200/75 hover:text-white"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {error && (
             <div className="rounded-xl border border-rose-400/40 bg-rose-950/60 px-3.5 py-2.5 text-xs text-rose-200">

@@ -1,9 +1,16 @@
 import {
   AuthSession,
+  CommunityComment,
+  CommunityPost,
+  CreateCommunityPostInput,
+  CreateMusicRequestInput,
   CreatePlaylistInput,
   MusicBackend,
+  MusicRequest,
   Playlist,
+  SemiPlaylist,
   Track,
+  UpdatePlaylistInput,
   UpdateTrackInput,
   UploadTrackInput,
   User,
@@ -15,9 +22,13 @@ import {
   verifyDeveloperPasscode,
 } from '../config/security';
 import { createCosmicWavBlob, STARTER_COSMIC_SPECS } from '../utils/cosmicAudio';
+import {
+  normalizeEditorUsernames,
+  normalizePlaylistStructure,
+} from '../utils/clientFavourites';
 
 const DB_NAME = 'astral_radiance_music_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const SESSION_KEY = 'astral_local_session_v1';
 
 interface StoredUser extends User {
@@ -34,6 +45,8 @@ interface StoredTrack {
   description: string;
   uploaderId: string;
   uploaderUsername: string;
+  allowedEditors?: string[];
+  allowAnyoneToEdit?: boolean;
   audioBlob: Blob;
   coverBlob?: Blob | null;
   fileName: string;
@@ -46,10 +59,57 @@ interface StoredTrack {
   createdAt: string;
 }
 
+interface StoredPlaylist {
+  id: string;
+  name: string;
+  description: string;
+  ownerId: string;
+  ownerUsername: string;
+  isPublic: boolean;
+  coverBlob?: Blob | null;
+  allowedEditors?: string[];
+  allowAnyoneToEdit?: boolean;
+  semiPlaylists?: SemiPlaylist[];
+  trackIds: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface StoredPost {
+  id: string;
+  title: string;
+  body: string;
+  category: string;
+  attachedTrackId?: string | null;
+  authorId: string;
+  authorUsername: string;
+  seedLikes?: number;
+  likedBy: string[];
+  comments: CommunityComment[];
+  createdAt: string;
+}
+
+interface StoredRequest {
+  id: string;
+  title: string;
+  artist: string;
+  genre: string;
+  notes: string;
+  requesterId: string;
+  requesterUsername: string;
+  seedUpvotes?: number;
+  upvotedBy: string[];
+  status: 'open' | 'added';
+  fulfilledTrackId?: string | null;
+  fulfilledByUsername?: string | null;
+  createdAt: string;
+}
+
 export class IndexedDbBackend implements MusicBackend {
   public readonly mode = 'local' as const;
   private dbPromise: Promise<IDBDatabase> | null = null;
   private objectUrlCache = new Map<string, { audioUrl: string; coverUrl?: string }>();
+  private playlistCoverCache = new Map<string, string>();
 
   private openDb(): Promise<IDBDatabase> {
     if (this.dbPromise) return this.dbPromise;
@@ -70,6 +130,12 @@ export class IndexedDbBackend implements MusicBackend {
         if (!db.objectStoreNames.contains('playlists')) {
           db.createObjectStore('playlists', { keyPath: 'id' });
         }
+        if (!db.objectStoreNames.contains('posts')) {
+          db.createObjectStore('posts', { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains('requests')) {
+          db.createObjectStore('requests', { keyPath: 'id' });
+        }
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
@@ -79,62 +145,155 @@ export class IndexedDbBackend implements MusicBackend {
 
   private async ensureSeeded(): Promise<void> {
     const db = await this.openDb();
-    const alreadySeeded = await new Promise<boolean>((resolve) => {
-      const tx = db.transaction('meta', 'readonly');
-      const getReq = tx.objectStore('meta').get('seeded_v1');
-      getReq.onsuccess = () => resolve(Boolean(getReq.result?.value));
-      getReq.onerror = () => resolve(false);
-    });
+    const [alreadySeededTracks, alreadySeededCommunity] = await Promise.all([
+      new Promise<boolean>((resolve) => {
+        const tx = db.transaction('meta', 'readonly');
+        const getReq = tx.objectStore('meta').get('seeded_v1');
+        getReq.onsuccess = () => resolve(Boolean(getReq.result?.value));
+        getReq.onerror = () => resolve(false);
+      }),
+      new Promise<boolean>((resolve) => {
+        const tx = db.transaction('meta', 'readonly');
+        const getReq = tx.objectStore('meta').get('seeded_community_v1');
+        getReq.onsuccess = () => resolve(Boolean(getReq.result?.value));
+        getReq.onerror = () => resolve(false);
+      }),
+    ]);
 
-    if (alreadySeeded) return;
+    if (!alreadySeededTracks) {
+      const seedRecords: StoredTrack[] = STARTER_COSMIC_SPECS.map((spec) => {
+        const wavBlob = createCosmicWavBlob(spec);
+        return {
+          id: spec.id,
+          title: spec.title,
+          artist: spec.artist,
+          genre: spec.genre,
+          description: spec.description,
+          uploaderId: spec.uploaderId,
+          uploaderUsername: spec.uploaderUsername,
+          allowedEditors: [],
+          allowAnyoneToEdit: false,
+          audioBlob: wavBlob,
+          coverBlob: null,
+          fileName: `${spec.title.toLowerCase().replace(/\s+/g, '-')}.wav`,
+          mimeType: 'audio/wav',
+          fileSize: wavBlob.size,
+          duration: spec.durationSec,
+          seedLikes: spec.likes,
+          seedDislikes: spec.dislikes,
+          votes: {},
+          createdAt: spec.createdAt,
+        };
+      });
 
-    const seedRecords: StoredTrack[] = STARTER_COSMIC_SPECS.map((spec) => {
-      const wavBlob = createCosmicWavBlob(spec);
-      return {
-        id: spec.id,
-        title: spec.title,
-        artist: spec.artist,
-        genre: spec.genre,
-        description: spec.description,
-        uploaderId: spec.uploaderId,
-        uploaderUsername: spec.uploaderUsername,
-        audioBlob: wavBlob,
+      const starterPlaylist: StoredPlaylist = {
+        id: 'seed-playlist-stargazing',
+        name: 'Midnight Stargazing',
+        description:
+          'A whimsical constellation of ambient pads, sapphire synthwave, and dreamy violet nebula keys.',
+        ownerId: 'seed-user-celeste',
+        ownerUsername: 'celeste_moon',
+        isPublic: true,
         coverBlob: null,
-        fileName: `${spec.title.toLowerCase().replace(/\s+/g, '-')}.wav`,
-        mimeType: 'audio/wav',
-        fileSize: wavBlob.size,
-        duration: spec.durationSec,
-        seedLikes: spec.likes,
-        seedDislikes: spec.dislikes,
-        votes: {},
-        createdAt: spec.createdAt,
+        allowedEditors: [],
+        allowAnyoneToEdit: false,
+        semiPlaylists: [
+          {
+            id: 'seed-semi-nebula-dawn',
+            name: 'Act I · Nebula Dawn',
+            trackIds: seedRecords.slice(0, 2).map((t) => t.id),
+          },
+          {
+            id: 'seed-semi-deep-orbit',
+            name: 'Act II · Deep Orbit Drift',
+            trackIds: seedRecords.slice(2).map((t) => t.id),
+          },
+        ],
+        trackIds: seedRecords.map((t) => t.id),
+        createdAt: '2026-11-30T10:00:00.000Z',
+        updatedAt: '2026-11-30T10:00:00.000Z',
       };
-    });
 
-    const starterPlaylist: Playlist = {
-      id: 'seed-playlist-stargazing',
-      name: 'Midnight Stargazing',
-      description:
-        'A whimsical constellation of ambient pads, sapphire synthwave, and dreamy violet nebula keys.',
-      ownerId: 'seed-user-celeste',
-      ownerUsername: 'celeste_moon',
-      isPublic: true,
-      trackIds: seedRecords.map((t) => t.id),
-      createdAt: '2026-11-30T10:00:00.000Z',
-      updatedAt: '2026-11-30T10:00:00.000Z',
-    };
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(['meta', 'tracks', 'playlists'], 'readwrite');
+        tx.objectStore('meta').put({ key: 'seeded_v1', value: true });
+        const trackStore = tx.objectStore('tracks');
+        for (const rec of seedRecords) {
+          trackStore.put(rec);
+        }
+        tx.objectStore('playlists').put(starterPlaylist);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    }
 
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(['meta', 'tracks', 'playlists'], 'readwrite');
-      tx.objectStore('meta').put({ key: 'seeded_v1', value: true });
-      const trackStore = tx.objectStore('tracks');
-      for (const rec of seedRecords) {
-        trackStore.put(rec);
-      }
-      tx.objectStore('playlists').put(starterPlaylist);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
+    if (!alreadySeededCommunity) {
+      const starterPosts: StoredPost[] = [
+        {
+          id: 'seed-post-welcome',
+          title: 'Welcome to the Astral Radiance Community Lounge!',
+          body: 'Share your favorite cosmic tracks, collaborate on playlists, or drop production tips with fellow stargazers. Try tuning into the Live Synced Galaxy Stream to listen together!',
+          category: 'Announcement',
+          attachedTrackId: 'seed-track-andromeda',
+          authorId: 'seed-user-celeste',
+          authorUsername: 'celeste_moon',
+          seedLikes: 9,
+          likedBy: [],
+          comments: [
+            {
+              id: 'seed-comment-1',
+              authorId: 'seed-user-orion',
+              authorUsername: 'orion_synth',
+              body: 'Loving the purple & blue nebula vibes! Uploading a synthwave folder soon.',
+              createdAt: '2026-11-30T11:20:00.000Z',
+            },
+          ],
+          createdAt: '2026-11-30T10:30:00.000Z',
+        },
+      ];
+
+      const starterRequests: StoredRequest[] = [
+        {
+          id: 'seed-req-aurora',
+          title: 'Aurora Borealis (Chilled Piano Drift)',
+          artist: 'Lyra Keys',
+          genre: 'Celestial Ambient',
+          notes: 'Would love a soft acoustic/ambient piano piece for late-night study playlists!',
+          requesterId: 'seed-user-nova',
+          requesterUsername: 'nova_dreamer',
+          seedUpvotes: 6,
+          upvotedBy: [],
+          status: 'open',
+          fulfilledTrackId: null,
+          fulfilledByUsername: null,
+          createdAt: '2026-11-30T12:00:00.000Z',
+        },
+        {
+          id: 'seed-req-retro-pulsar',
+          title: 'Pulsar Overdrive 1984',
+          artist: 'Any Synthwave Artist',
+          genre: 'Cosmic Synthwave',
+          notes: 'Upbeat 120+ BPM arpeggiated synthwave banger needed for the high-energy stream!',
+          requesterId: 'seed-user-orion',
+          requesterUsername: 'orion_synth',
+          seedUpvotes: 4,
+          upvotedBy: [],
+          status: 'open',
+          fulfilledTrackId: null,
+          fulfilledByUsername: null,
+          createdAt: '2026-11-30T13:15:00.000Z',
+        },
+      ];
+
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(['meta', 'posts', 'requests'], 'readwrite');
+        tx.objectStore('meta').put({ key: 'seeded_community_v1', value: true });
+        for (const p of starterPosts) tx.objectStore('posts').put(p);
+        for (const r of starterRequests) tx.objectStore('requests').put(r);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    }
   }
 
   public async restoreStarterTracks(): Promise<void> {
@@ -180,12 +339,8 @@ export class IndexedDbBackend implements MusicBackend {
 
   async register(username: string, password: string): Promise<AuthSession> {
     const cleanUsername = username.trim();
-    if (!cleanUsername) {
-      throw new Error('Please enter a username.');
-    }
-    if (!password || password.length === 0) {
-      throw new Error('Please enter a password.');
-    }
+    if (!cleanUsername) throw new Error('Please enter a username.');
+    if (!password || password.length === 0) throw new Error('Please enter a password.');
 
     const db = await this.openDb();
     const existing = await new Promise<StoredUser | undefined>((resolve) => {
@@ -245,9 +400,7 @@ export class IndexedDbBackend implements MusicBackend {
       req.onerror = () => resolve(undefined);
     });
 
-    if (!existing) {
-      throw new Error('Invalid username or password.');
-    }
+    if (!existing) throw new Error('Invalid username or password.');
 
     const computedHash = await hashUserPassword(password, existing.passwordSalt);
     if (computedHash !== existing.passwordHash) {
@@ -299,6 +452,8 @@ export class IndexedDbBackend implements MusicBackend {
       description: rec.description,
       uploaderId: rec.uploaderId,
       uploaderUsername: rec.uploaderUsername,
+      allowedEditors: rec.allowedEditors || [],
+      allowAnyoneToEdit: Boolean(rec.allowAnyoneToEdit),
       audioUrl: urls.audioUrl,
       coverUrl: urls.coverUrl,
       fileName: rec.fileName,
@@ -310,6 +465,41 @@ export class IndexedDbBackend implements MusicBackend {
       userVote,
       createdAt: rec.createdAt,
     };
+  }
+
+  private hydratePlaylist(rec: StoredPlaylist): Playlist {
+    let coverUrl = this.playlistCoverCache.get(rec.id);
+    if (!coverUrl && rec.coverBlob) {
+      coverUrl = URL.createObjectURL(rec.coverBlob);
+      this.playlistCoverCache.set(rec.id, coverUrl);
+    }
+    const normalized = normalizePlaylistStructure(rec.semiPlaylists, rec.trackIds);
+    return {
+      id: rec.id,
+      name: rec.name,
+      description: rec.description || '',
+      ownerId: rec.ownerId,
+      ownerUsername: rec.ownerUsername,
+      isPublic: rec.isPublic !== false,
+      coverUrl,
+      allowedEditors: rec.allowedEditors || [],
+      allowAnyoneToEdit: Boolean(rec.allowAnyoneToEdit),
+      semiPlaylists: normalized.semiPlaylists,
+      trackIds: normalized.trackIds,
+      createdAt: rec.createdAt,
+      updatedAt: rec.updatedAt,
+    };
+  }
+
+  private refreshPlaylistCoverCache(id: string, nextBlob: Blob | null | undefined) {
+    const prev = this.playlistCoverCache.get(id);
+    if (prev) {
+      URL.revokeObjectURL(prev);
+      this.playlistCoverCache.delete(id);
+    }
+    if (nextBlob) {
+      this.playlistCoverCache.set(id, URL.createObjectURL(nextBlob));
+    }
   }
 
   async listTracks(): Promise<Track[]> {
@@ -332,13 +522,9 @@ export class IndexedDbBackend implements MusicBackend {
 
   async uploadTrack(input: UploadTrackInput): Promise<Track> {
     const session = await this.getCurrentSession();
-    if (!session) {
-      throw new Error('Please sign in to upload music.');
-    }
+    if (!session) throw new Error('Please sign in to upload music.');
     const cleanTitle = input.title.trim();
-    if (!cleanTitle) {
-      throw new Error('Please give your music track a title.');
-    }
+    if (!cleanTitle) throw new Error('Please give your music track a title.');
 
     const audioBlob = new Blob([await input.audioFile.arrayBuffer()], {
       type: input.audioFile.type || 'audio/mpeg',
@@ -357,6 +543,8 @@ export class IndexedDbBackend implements MusicBackend {
       description: input.description.trim(),
       uploaderId: session.user.id,
       uploaderUsername: session.user.username,
+      allowedEditors: normalizeEditorUsernames(input.allowedEditors || []),
+      allowAnyoneToEdit: Boolean(input.allowAnyoneToEdit),
       audioBlob,
       coverBlob,
       fileName: input.audioFile.name,
@@ -390,17 +578,20 @@ export class IndexedDbBackend implements MusicBackend {
 
     if (options?.devPasscode) {
       isDevAuthorized = await verifyDeveloperPasscode(options.devPasscode);
-      if (!isDevAuthorized) {
-        throw new Error('Invalid Developer Mode passcode.');
-      }
+      if (!isDevAuthorized) throw new Error('Invalid Developer Mode passcode.');
     }
 
     const cleanTitle = input.title.trim();
-    if (!cleanTitle) {
-      throw new Error('Track title cannot be empty.');
-    }
+    if (!cleanTitle) throw new Error('Track title cannot be empty.');
+
+    const incomingCoverBlob = input.coverFile
+      ? new Blob([await input.coverFile.arrayBuffer()], {
+          type: input.coverFile.type || 'image/png',
+        })
+      : undefined;
 
     const db = await this.openDb();
+    let coverChanged = false;
     const updatedRec = await new Promise<StoredTrack>((resolve, reject) => {
       const tx = db.transaction('tracks', 'readwrite');
       const store = tx.objectStore('tracks');
@@ -411,17 +602,40 @@ export class IndexedDbBackend implements MusicBackend {
           reject(new Error('Track not found.'));
           return;
         }
-        if (!isDevAuthorized) {
-          if (!session || session.user.id !== rec.uploaderId) {
-            reject(new Error('You can only edit music files that you uploaded.'));
-            return;
-          }
+        const isOwner = Boolean(session && session.user.id === rec.uploaderId);
+        const isGrantedEditor = Boolean(
+          session &&
+            (rec.allowAnyoneToEdit ||
+              (rec.allowedEditors || []).some(
+                (u) => u.toLowerCase() === session.user.username.toLowerCase()
+              ))
+        );
+
+        if (!isDevAuthorized && !isOwner && !isGrantedEditor) {
+          reject(new Error('You do not have permission to edit this music file.'));
+          return;
         }
+
         rec.title = cleanTitle;
         rec.artist = input.artist.trim() || rec.uploaderUsername;
         rec.genre = input.genre.trim() || 'Cosmic';
         if (typeof input.description === 'string') {
           rec.description = input.description.trim();
+        }
+        if (incomingCoverBlob) {
+          rec.coverBlob = incomingCoverBlob;
+          coverChanged = true;
+        } else if (input.removeCover) {
+          rec.coverBlob = null;
+          coverChanged = true;
+        }
+        if (isOwner || isDevAuthorized) {
+          if (Array.isArray(input.allowedEditors)) {
+            rec.allowedEditors = normalizeEditorUsernames(input.allowedEditors);
+          }
+          if (typeof input.allowAnyoneToEdit === 'boolean') {
+            rec.allowAnyoneToEdit = input.allowAnyoneToEdit;
+          }
         }
         store.put(rec);
         tx.oncomplete = () => resolve(rec);
@@ -430,14 +644,25 @@ export class IndexedDbBackend implements MusicBackend {
       tx.onerror = () => reject(tx.error || new Error('Update failed.'));
     });
 
+    if (coverChanged) {
+      const cached = this.objectUrlCache.get(trackId);
+      if (cached) {
+        if (cached.coverUrl) URL.revokeObjectURL(cached.coverUrl);
+        this.objectUrlCache.set(trackId, {
+          audioUrl: cached.audioUrl,
+          coverUrl: updatedRec.coverBlob
+            ? URL.createObjectURL(updatedRec.coverBlob)
+            : undefined,
+        });
+      }
+    }
+
     return this.hydrateTrack(updatedRec, session?.user.id ?? null);
   }
 
   async voteTrack(trackId: string, vote: VoteValue): Promise<Track> {
     const session = await this.getCurrentSession();
-    if (!session) {
-      throw new Error('Please sign in to like or dislike tracks.');
-    }
+    if (!session) throw new Error('Please sign in to like or dislike tracks.');
 
     const db = await this.openDb();
     const updated = await new Promise<StoredTrack>((resolve, reject) => {
@@ -451,11 +676,8 @@ export class IndexedDbBackend implements MusicBackend {
           return;
         }
         rec.votes = rec.votes || {};
-        if (vote === null) {
-          delete rec.votes[session.user.id];
-        } else {
-          rec.votes[session.user.id] = vote;
-        }
+        if (vote === null) delete rec.votes[session.user.id];
+        else rec.votes[session.user.id] = vote;
         store.put(rec);
         tx.oncomplete = () => resolve(rec);
       };
@@ -471,9 +693,7 @@ export class IndexedDbBackend implements MusicBackend {
 
     if (options?.devPasscode) {
       isDevAuthorized = await verifyDeveloperPasscode(options.devPasscode);
-      if (!isDevAuthorized) {
-        throw new Error('Invalid Developer Mode passcode.');
-      }
+      if (!isDevAuthorized) throw new Error('Invalid Developer Mode passcode.');
     }
 
     const db = await this.openDb();
@@ -489,24 +709,32 @@ export class IndexedDbBackend implements MusicBackend {
           reject(new Error('Track not found.'));
           return;
         }
-
-        if (!isDevAuthorized) {
-          if (!session || session.user.id !== rec.uploaderId) {
-            reject(new Error('You can only delete music files that you uploaded.'));
-            return;
-          }
+        if (!isDevAuthorized && (!session || session.user.id !== rec.uploaderId)) {
+          reject(new Error('You can only delete music files that you uploaded.'));
+          return;
         }
 
         trackStore.delete(trackId);
 
         const plReq = playlistStore.getAll();
         plReq.onsuccess = () => {
-          const playlists = (plReq.result as Playlist[]) || [];
+          const playlists = (plReq.result as StoredPlaylist[]) || [];
           for (const pl of playlists) {
-            if (pl.trackIds.includes(trackId)) {
+            const hasInTracks = (pl.trackIds || []).includes(trackId);
+            const hasInSemi = (pl.semiPlaylists || []).some((sp) =>
+              sp.trackIds.includes(trackId)
+            );
+            if (hasInTracks || hasInSemi) {
+              const cleanedSemis = (pl.semiPlaylists || []).map((sp) => ({
+                ...sp,
+                trackIds: sp.trackIds.filter((id) => id !== trackId),
+              }));
+              const cleanedTracks = (pl.trackIds || []).filter((id) => id !== trackId);
+              const normalized = normalizePlaylistStructure(cleanedSemis, cleanedTracks);
               playlistStore.put({
                 ...pl,
-                trackIds: pl.trackIds.filter((id) => id !== trackId),
+                semiPlaylists: normalized.semiPlaylists,
+                trackIds: normalized.trackIds,
                 updatedAt: new Date().toISOString(),
               });
             }
@@ -526,33 +754,39 @@ export class IndexedDbBackend implements MusicBackend {
     }
   }
 
+  private isUserPlaylistEditor(pl: StoredPlaylist, user: User | null): boolean {
+    if (!user) return false;
+    if (pl.ownerId === user.id) return true;
+    if (pl.allowAnyoneToEdit) return true;
+    return (pl.allowedEditors || []).some(
+      (u) => u.toLowerCase() === user.username.toLowerCase()
+    );
+  }
+
   async listPlaylists(): Promise<Playlist[]> {
     await this.ensureSeeded();
     const session = await this.getCurrentSession();
-    const currentUserId = session?.user.id ?? null;
+    const user = session?.user ?? null;
 
     const db = await this.openDb();
-    const all = await new Promise<Playlist[]>((resolve, reject) => {
+    const all = await new Promise<StoredPlaylist[]>((resolve, reject) => {
       const tx = db.transaction('playlists', 'readonly');
       const req = tx.objectStore('playlists').getAll();
-      req.onsuccess = () => resolve((req.result as Playlist[]) || []);
+      req.onsuccess = () => resolve((req.result as StoredPlaylist[]) || []);
       req.onerror = () => reject(req.error);
     });
 
     return all
-      .filter((p) => p.isPublic || p.ownerId === currentUserId)
-      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+      .filter((p) => p.isPublic !== false || this.isUserPlaylistEditor(p, user))
+      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+      .map((p) => this.hydratePlaylist(p));
   }
 
   async createPlaylist(input: CreatePlaylistInput): Promise<Playlist> {
     const session = await this.getCurrentSession();
-    if (!session) {
-      throw new Error('Please sign in to create playlists.');
-    }
+    if (!session) throw new Error('Please sign in to create playlists.');
     const cleanName = input.name.trim();
-    if (!cleanName) {
-      throw new Error('Please enter a playlist name.');
-    }
+    if (!cleanName) throw new Error('Please enter a playlist name.');
 
     const mergedInitialIds = Array.from(
       new Set([
@@ -561,15 +795,26 @@ export class IndexedDbBackend implements MusicBackend {
       ])
     );
 
+    const coverBlob = input.coverFile
+      ? new Blob([await input.coverFile.arrayBuffer()], {
+          type: input.coverFile.type || 'image/png',
+        })
+      : null;
+
+    const normalized = normalizePlaylistStructure(input.semiPlaylists, mergedInitialIds);
     const now = new Date().toISOString();
-    const playlist: Playlist = {
+    const rec: StoredPlaylist = {
       id: `pl-${generateRandomHex(10)}`,
       name: cleanName,
       description: input.description.trim(),
       ownerId: session.user.id,
       ownerUsername: session.user.username,
       isPublic: input.isPublic,
-      trackIds: mergedInitialIds,
+      coverBlob,
+      allowedEditors: normalizeEditorUsernames(input.allowedEditors || []),
+      allowAnyoneToEdit: Boolean(input.allowAnyoneToEdit),
+      semiPlaylists: normalized.semiPlaylists,
+      trackIds: normalized.trackIds,
       createdAt: now,
       updatedAt: now,
     };
@@ -577,48 +822,171 @@ export class IndexedDbBackend implements MusicBackend {
     const db = await this.openDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction('playlists', 'readwrite');
-      tx.objectStore('playlists').put(playlist);
+      tx.objectStore('playlists').put(rec);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
 
-    return playlist;
+    return this.hydratePlaylist(rec);
   }
 
-  async addTrackToPlaylist(playlistId: string, trackId: string): Promise<Playlist> {
-    return this.addTracksToPlaylist(playlistId, [trackId]);
-  }
-
-  async addTracksToPlaylist(playlistId: string, trackIds: string[]): Promise<Playlist> {
+  async updatePlaylist(
+    playlistId: string,
+    input: UpdatePlaylistInput,
+    options?: { devPasscode?: string }
+  ): Promise<Playlist> {
     const session = await this.getCurrentSession();
-    if (!session) throw new Error('Please sign in to edit playlists.');
+    let isDev = false;
+    if (options?.devPasscode) {
+      isDev = await verifyDeveloperPasscode(options.devPasscode);
+      if (!isDev) throw new Error('Invalid Developer Mode passcode.');
+    }
+
+    const incomingCoverBlob = input.coverFile
+      ? new Blob([await input.coverFile.arrayBuffer()], {
+          type: input.coverFile.type || 'image/png',
+        })
+      : undefined;
 
     const db = await this.openDb();
-    return new Promise<Playlist>((resolve, reject) => {
+    let coverChanged = false;
+    const updatedRec = await new Promise<StoredPlaylist>((resolve, reject) => {
       const tx = db.transaction('playlists', 'readwrite');
       const store = tx.objectStore('playlists');
       const req = store.get(playlistId);
       req.onsuccess = () => {
-        const pl = req.result as Playlist | undefined;
+        const pl = req.result as StoredPlaylist | undefined;
         if (!pl) {
           reject(new Error('Playlist not found.'));
           return;
         }
-        if (pl.ownerId !== session.user.id) {
-          reject(new Error('You can only edit your own playlists.'));
+        const isOwner = Boolean(session && session.user.id === pl.ownerId);
+        const canEdit = isDev || this.isUserPlaylistEditor(pl, session?.user ?? null);
+        if (!canEdit) {
+          reject(new Error('You do not have permission to edit this playlist.'));
           return;
         }
-        const existingSet = new Set(pl.trackIds);
-        const nextIds = [...pl.trackIds];
-        for (const id of trackIds) {
-          if (id && !existingSet.has(id)) {
-            existingSet.add(id);
-            nextIds.push(id);
+
+        if (typeof input.name === 'string') {
+          const cleanName = input.name.trim();
+          if (!cleanName) {
+            reject(new Error('Playlist name cannot be empty.'));
+            return;
+          }
+          pl.name = cleanName;
+        }
+        if (typeof input.description === 'string') {
+          pl.description = input.description.trim();
+        }
+        if (incomingCoverBlob) {
+          pl.coverBlob = incomingCoverBlob;
+          coverChanged = true;
+        } else if (input.removeCover) {
+          pl.coverBlob = null;
+          coverChanged = true;
+        }
+
+        if (isOwner || isDev) {
+          if (typeof input.isPublic === 'boolean') {
+            pl.isPublic = input.isPublic;
+          }
+          if (Array.isArray(input.allowedEditors)) {
+            pl.allowedEditors = normalizeEditorUsernames(input.allowedEditors);
+          }
+          if (typeof input.allowAnyoneToEdit === 'boolean') {
+            pl.allowAnyoneToEdit = input.allowAnyoneToEdit;
           }
         }
-        const updated: Playlist = {
+
+        if (input.semiPlaylists !== undefined || input.trackIds !== undefined) {
+          const normalized = normalizePlaylistStructure(
+            input.semiPlaylists !== undefined ? input.semiPlaylists : pl.semiPlaylists,
+            input.trackIds !== undefined ? input.trackIds : pl.trackIds
+          );
+          pl.semiPlaylists = normalized.semiPlaylists;
+          pl.trackIds = normalized.trackIds;
+        }
+
+        pl.updatedAt = new Date().toISOString();
+        store.put(pl);
+        tx.oncomplete = () => resolve(pl);
+      };
+      req.onerror = () => reject(req.error);
+    });
+
+    if (coverChanged) {
+      this.refreshPlaylistCoverCache(playlistId, updatedRec.coverBlob);
+    }
+
+    return this.hydratePlaylist(updatedRec);
+  }
+
+  async addTrackToPlaylist(
+    playlistId: string,
+    trackId: string,
+    semiPlaylistId?: string | null
+  ): Promise<Playlist> {
+    return this.addTracksToPlaylist(playlistId, [trackId], semiPlaylistId);
+  }
+
+  async addTracksToPlaylist(
+    playlistId: string,
+    trackIds: string[],
+    semiPlaylistId?: string | null
+  ): Promise<Playlist> {
+    const session = await this.getCurrentSession();
+    if (!session) throw new Error('Please sign in to edit playlists.');
+
+    const db = await this.openDb();
+    const updatedRec = await new Promise<StoredPlaylist>((resolve, reject) => {
+      const tx = db.transaction('playlists', 'readwrite');
+      const store = tx.objectStore('playlists');
+      const req = store.get(playlistId);
+      req.onsuccess = () => {
+        const pl = req.result as StoredPlaylist | undefined;
+        if (!pl) {
+          reject(new Error('Playlist not found.'));
+          return;
+        }
+        if (!this.isUserPlaylistEditor(pl, session.user)) {
+          reject(new Error('You do not have permission to edit this playlist.'));
+          return;
+        }
+
+        let nextSemis = (pl.semiPlaylists || []).map((sp) => ({
+          ...sp,
+          trackIds: [...sp.trackIds],
+        }));
+        let nextTracks = [...(pl.trackIds || [])];
+
+        if (semiPlaylistId) {
+          const targetSemi = nextSemis.find((sp) => sp.id === semiPlaylistId);
+          if (targetSemi) {
+            nextSemis = nextSemis.map((sp) =>
+              sp.id === semiPlaylistId
+                ? {
+                    ...sp,
+                    trackIds: Array.from(new Set([...sp.trackIds, ...trackIds.filter(Boolean)])),
+                  }
+                : {
+                    ...sp,
+                    trackIds: sp.trackIds.filter((id) => !trackIds.includes(id)),
+                  }
+            );
+          }
+        } else {
+          for (const id of trackIds) {
+            if (id && !nextTracks.includes(id)) {
+              nextTracks.push(id);
+            }
+          }
+        }
+
+        const normalized = normalizePlaylistStructure(nextSemis, nextTracks);
+        const updated: StoredPlaylist = {
           ...pl,
-          trackIds: nextIds,
+          semiPlaylists: normalized.semiPlaylists,
+          trackIds: normalized.trackIds,
           updatedAt: new Date().toISOString(),
         };
         store.put(updated);
@@ -626,6 +994,8 @@ export class IndexedDbBackend implements MusicBackend {
       };
       req.onerror = () => reject(req.error);
     });
+
+    return this.hydratePlaylist(updatedRec);
   }
 
   async removeTrackFromPlaylist(playlistId: string, trackId: string): Promise<Playlist> {
@@ -633,23 +1003,31 @@ export class IndexedDbBackend implements MusicBackend {
     if (!session) throw new Error('Please sign in to edit playlists.');
 
     const db = await this.openDb();
-    return new Promise<Playlist>((resolve, reject) => {
+    const updatedRec = await new Promise<StoredPlaylist>((resolve, reject) => {
       const tx = db.transaction('playlists', 'readwrite');
       const store = tx.objectStore('playlists');
       const req = store.get(playlistId);
       req.onsuccess = () => {
-        const pl = req.result as Playlist | undefined;
+        const pl = req.result as StoredPlaylist | undefined;
         if (!pl) {
           reject(new Error('Playlist not found.'));
           return;
         }
-        if (pl.ownerId !== session.user.id) {
-          reject(new Error('You can only edit your own playlists.'));
+        if (!this.isUserPlaylistEditor(pl, session.user)) {
+          reject(new Error('You do not have permission to edit this playlist.'));
           return;
         }
-        const updated: Playlist = {
+        const cleanedSemis = (pl.semiPlaylists || []).map((sp) => ({
+          ...sp,
+          trackIds: sp.trackIds.filter((id) => id !== trackId),
+        }));
+        const cleanedTracks = (pl.trackIds || []).filter((id) => id !== trackId);
+        const normalized = normalizePlaylistStructure(cleanedSemis, cleanedTracks);
+
+        const updated: StoredPlaylist = {
           ...pl,
-          trackIds: pl.trackIds.filter((id) => id !== trackId),
+          semiPlaylists: normalized.semiPlaylists,
+          trackIds: normalized.trackIds,
           updatedAt: new Date().toISOString(),
         };
         store.put(updated);
@@ -657,6 +1035,8 @@ export class IndexedDbBackend implements MusicBackend {
       };
       req.onerror = () => reject(req.error);
     });
+
+    return this.hydratePlaylist(updatedRec);
   }
 
   async reorderPlaylistTracks(playlistId: string, trackIds: string[]): Promise<Playlist> {
@@ -664,23 +1044,25 @@ export class IndexedDbBackend implements MusicBackend {
     if (!session) throw new Error('Please sign in to edit playlists.');
 
     const db = await this.openDb();
-    return new Promise<Playlist>((resolve, reject) => {
+    const updatedRec = await new Promise<StoredPlaylist>((resolve, reject) => {
       const tx = db.transaction('playlists', 'readwrite');
       const store = tx.objectStore('playlists');
       const req = store.get(playlistId);
       req.onsuccess = () => {
-        const pl = req.result as Playlist | undefined;
+        const pl = req.result as StoredPlaylist | undefined;
         if (!pl) {
           reject(new Error('Playlist not found.'));
           return;
         }
-        if (pl.ownerId !== session.user.id) {
-          reject(new Error('You can only edit your own playlists.'));
+        if (!this.isUserPlaylistEditor(pl, session.user)) {
+          reject(new Error('You do not have permission to edit this playlist.'));
           return;
         }
-        const updated: Playlist = {
+        const normalized = normalizePlaylistStructure(pl.semiPlaylists, trackIds);
+        const updated: StoredPlaylist = {
           ...pl,
-          trackIds,
+          semiPlaylists: normalized.semiPlaylists,
+          trackIds: normalized.trackIds,
           updatedAt: new Date().toISOString(),
         };
         store.put(updated);
@@ -688,6 +1070,8 @@ export class IndexedDbBackend implements MusicBackend {
       };
       req.onerror = () => reject(req.error);
     });
+
+    return this.hydratePlaylist(updatedRec);
   }
 
   async deletePlaylist(playlistId: string, options?: { devPasscode?: string }): Promise<void> {
@@ -704,7 +1088,7 @@ export class IndexedDbBackend implements MusicBackend {
       const store = tx.objectStore('playlists');
       const req = store.get(playlistId);
       req.onsuccess = () => {
-        const pl = req.result as Playlist | undefined;
+        const pl = req.result as StoredPlaylist | undefined;
         if (!pl) {
           reject(new Error('Playlist not found.'));
           return;
@@ -714,6 +1098,422 @@ export class IndexedDbBackend implements MusicBackend {
           return;
         }
         store.delete(playlistId);
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+
+    this.refreshPlaylistCoverCache(playlistId, null);
+  }
+
+  // ================= COMMUNITY POSTS =================
+  private hydratePost(rec: StoredPost, currentUserId: string | null): CommunityPost {
+    const likedBy = rec.likedBy || [];
+    return {
+      id: rec.id,
+      title: rec.title,
+      body: rec.body,
+      category: rec.category || 'General',
+      attachedTrackId: rec.attachedTrackId || null,
+      authorId: rec.authorId,
+      authorUsername: rec.authorUsername,
+      likes: (rec.seedLikes || 0) + likedBy.length,
+      userLiked: Boolean(currentUserId && likedBy.includes(currentUserId)),
+      comments: rec.comments || [],
+      createdAt: rec.createdAt,
+    };
+  }
+
+  async listCommunityPosts(): Promise<CommunityPost[]> {
+    await this.ensureSeeded();
+    const session = await this.getCurrentSession();
+    const currentUserId = session?.user.id ?? null;
+
+    const db = await this.openDb();
+    const list = await new Promise<StoredPost[]>((resolve, reject) => {
+      const tx = db.transaction('posts', 'readonly');
+      const req = tx.objectStore('posts').getAll();
+      req.onsuccess = () => resolve((req.result as StoredPost[]) || []);
+      req.onerror = () => reject(req.error);
+    });
+
+    return list
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .map((p) => this.hydratePost(p, currentUserId));
+  }
+
+  async createCommunityPost(input: CreateCommunityPostInput): Promise<CommunityPost> {
+    const session = await this.getCurrentSession();
+    if (!session) throw new Error('Please sign in to publish a community post.');
+    const cleanBody = input.body.trim();
+    if (!cleanBody) throw new Error('Post message cannot be empty.');
+
+    const rec: StoredPost = {
+      id: `post-${generateRandomHex(10)}`,
+      title: input.title.trim() || 'Cosmic Thought',
+      body: cleanBody,
+      category: input.category.trim() || 'General',
+      attachedTrackId: input.attachedTrackId || null,
+      authorId: session.user.id,
+      authorUsername: session.user.username,
+      seedLikes: 0,
+      likedBy: [],
+      comments: [],
+      createdAt: new Date().toISOString(),
+    };
+
+    const db = await this.openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('posts', 'readwrite');
+      tx.objectStore('posts').put(rec);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+
+    return this.hydratePost(rec, session.user.id);
+  }
+
+  async toggleLikeCommunityPost(postId: string): Promise<CommunityPost> {
+    const session = await this.getCurrentSession();
+    if (!session) throw new Error('Please sign in to like posts.');
+
+    const db = await this.openDb();
+    const updated = await new Promise<StoredPost>((resolve, reject) => {
+      const tx = db.transaction('posts', 'readwrite');
+      const store = tx.objectStore('posts');
+      const req = store.get(postId);
+      req.onsuccess = () => {
+        const rec = req.result as StoredPost | undefined;
+        if (!rec) {
+          reject(new Error('Post not found.'));
+          return;
+        }
+        const set = new Set(rec.likedBy || []);
+        if (set.has(session.user.id)) set.delete(session.user.id);
+        else set.add(session.user.id);
+        rec.likedBy = Array.from(set);
+        store.put(rec);
+        tx.oncomplete = () => resolve(rec);
+      };
+      req.onerror = () => reject(req.error);
+    });
+
+    return this.hydratePost(updated, session.user.id);
+  }
+
+  async addCommunityComment(postId: string, body: string): Promise<CommunityPost> {
+    const session = await this.getCurrentSession();
+    if (!session) throw new Error('Please sign in to comment.');
+    const cleanBody = body.trim();
+    if (!cleanBody) throw new Error('Comment cannot be empty.');
+
+    const db = await this.openDb();
+    const updated = await new Promise<StoredPost>((resolve, reject) => {
+      const tx = db.transaction('posts', 'readwrite');
+      const store = tx.objectStore('posts');
+      const req = store.get(postId);
+      req.onsuccess = () => {
+        const rec = req.result as StoredPost | undefined;
+        if (!rec) {
+          reject(new Error('Post not found.'));
+          return;
+        }
+        rec.comments = [
+          ...(rec.comments || []),
+          {
+            id: `cmt-${generateRandomHex(8)}`,
+            authorId: session.user.id,
+            authorUsername: session.user.username,
+            body: cleanBody,
+            createdAt: new Date().toISOString(),
+          },
+        ];
+        store.put(rec);
+        tx.oncomplete = () => resolve(rec);
+      };
+      req.onerror = () => reject(req.error);
+    });
+
+    return this.hydratePost(updated, session.user.id);
+  }
+
+  async deleteCommunityPost(
+    postId: string,
+    options?: { devPasscode?: string }
+  ): Promise<void> {
+    const session = await this.getCurrentSession();
+    let isDev = false;
+    if (options?.devPasscode) {
+      isDev = await verifyDeveloperPasscode(options.devPasscode);
+      if (!isDev) throw new Error('Invalid Developer Mode passcode.');
+    }
+
+    const db = await this.openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('posts', 'readwrite');
+      const store = tx.objectStore('posts');
+      const req = store.get(postId);
+      req.onsuccess = () => {
+        const rec = req.result as StoredPost | undefined;
+        if (!rec) {
+          reject(new Error('Post not found.'));
+          return;
+        }
+        if (!isDev && (!session || session.user.id !== rec.authorId)) {
+          reject(new Error('You can only delete your own posts.'));
+          return;
+        }
+        store.delete(postId);
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  async deleteCommunityComment(
+    postId: string,
+    commentId: string,
+    options?: { devPasscode?: string }
+  ): Promise<CommunityPost> {
+    const session = await this.getCurrentSession();
+    let isDev = false;
+    if (options?.devPasscode) {
+      isDev = await verifyDeveloperPasscode(options.devPasscode);
+      if (!isDev) throw new Error('Invalid Developer Mode passcode.');
+    }
+
+    const db = await this.openDb();
+    const updated = await new Promise<StoredPost>((resolve, reject) => {
+      const tx = db.transaction('posts', 'readwrite');
+      const store = tx.objectStore('posts');
+      const req = store.get(postId);
+      req.onsuccess = () => {
+        const rec = req.result as StoredPost | undefined;
+        if (!rec) {
+          reject(new Error('Post not found.'));
+          return;
+        }
+        const target = (rec.comments || []).find((c) => c.id === commentId);
+        if (!target) {
+          reject(new Error('Comment not found.'));
+          return;
+        }
+        if (!isDev && (!session || session.user.id !== target.authorId)) {
+          reject(new Error('You can only delete your own comments.'));
+          return;
+        }
+        rec.comments = rec.comments.filter((c) => c.id !== commentId);
+        store.put(rec);
+        tx.oncomplete = () => resolve(rec);
+      };
+      req.onerror = () => reject(req.error);
+    });
+
+    return this.hydratePost(updated, session?.user.id ?? null);
+  }
+
+  // ================= MUSIC NEEDED / REQUESTS =================
+  private hydrateRequest(rec: StoredRequest, currentUserId: string | null): MusicRequest {
+    const upvotedBy = rec.upvotedBy || [];
+    return {
+      id: rec.id,
+      title: rec.title,
+      artist: rec.artist,
+      genre: rec.genre || 'Cosmic',
+      notes: rec.notes,
+      requesterId: rec.requesterId,
+      requesterUsername: rec.requesterUsername,
+      upvotes: (rec.seedUpvotes || 0) + upvotedBy.length,
+      userUpvoted: Boolean(currentUserId && upvotedBy.includes(currentUserId)),
+      status: rec.status || 'open',
+      fulfilledTrackId: rec.fulfilledTrackId || null,
+      fulfilledByUsername: rec.fulfilledByUsername || null,
+      createdAt: rec.createdAt,
+    };
+  }
+
+  async listMusicRequests(): Promise<MusicRequest[]> {
+    await this.ensureSeeded();
+    const session = await this.getCurrentSession();
+    const currentUserId = session?.user.id ?? null;
+
+    const db = await this.openDb();
+    const list = await new Promise<StoredRequest[]>((resolve, reject) => {
+      const tx = db.transaction('requests', 'readonly');
+      const req = tx.objectStore('requests').getAll();
+      req.onsuccess = () => resolve((req.result as StoredRequest[]) || []);
+      req.onerror = () => reject(req.error);
+    });
+
+    return list
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .map((r) => this.hydrateRequest(r, currentUserId));
+  }
+
+  async createMusicRequest(input: CreateMusicRequestInput): Promise<MusicRequest> {
+    const session = await this.getCurrentSession();
+    if (!session) throw new Error('Please sign in to submit a music request.');
+    const cleanTitle = input.title.trim();
+    if (!cleanTitle) throw new Error('Please enter the song or album title needed.');
+
+    const rec: StoredRequest = {
+      id: `req-${generateRandomHex(10)}`,
+      title: cleanTitle,
+      artist: input.artist.trim() || 'Unknown Artist',
+      genre: input.genre.trim() || 'Cosmic',
+      notes: input.notes.trim(),
+      requesterId: session.user.id,
+      requesterUsername: session.user.username,
+      seedUpvotes: 0,
+      upvotedBy: [session.user.id],
+      status: 'open',
+      fulfilledTrackId: null,
+      fulfilledByUsername: null,
+      createdAt: new Date().toISOString(),
+    };
+
+    const db = await this.openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('requests', 'readwrite');
+      tx.objectStore('requests').put(rec);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+
+    return this.hydrateRequest(rec, session.user.id);
+  }
+
+  async toggleUpvoteMusicRequest(requestId: string): Promise<MusicRequest> {
+    const session = await this.getCurrentSession();
+    if (!session) throw new Error('Please sign in to upvote requests.');
+
+    const db = await this.openDb();
+    const updated = await new Promise<StoredRequest>((resolve, reject) => {
+      const tx = db.transaction('requests', 'readwrite');
+      const store = tx.objectStore('requests');
+      const req = store.get(requestId);
+      req.onsuccess = () => {
+        const rec = req.result as StoredRequest | undefined;
+        if (!rec) {
+          reject(new Error('Request not found.'));
+          return;
+        }
+        const set = new Set(rec.upvotedBy || []);
+        if (set.has(session.user.id)) set.delete(session.user.id);
+        else set.add(session.user.id);
+        rec.upvotedBy = Array.from(set);
+        store.put(rec);
+        tx.oncomplete = () => resolve(rec);
+      };
+      req.onerror = () => reject(req.error);
+    });
+
+    return this.hydrateRequest(updated, session.user.id);
+  }
+
+  async fulfillMusicRequest(
+    requestId: string,
+    fulfilledTrackId?: string | null,
+    options?: { devPasscode?: string }
+  ): Promise<MusicRequest> {
+    const session = await this.getCurrentSession();
+    let isDev = false;
+    if (options?.devPasscode) {
+      isDev = await verifyDeveloperPasscode(options.devPasscode);
+      if (!isDev) throw new Error('Invalid Developer Mode passcode.');
+    }
+    if (!session && !isDev) {
+      throw new Error('Please sign in to mark a music request as added.');
+    }
+
+    const db = await this.openDb();
+    const updated = await new Promise<StoredRequest>((resolve, reject) => {
+      const tx = db.transaction('requests', 'readwrite');
+      const store = tx.objectStore('requests');
+      const req = store.get(requestId);
+      req.onsuccess = () => {
+        const rec = req.result as StoredRequest | undefined;
+        if (!rec) {
+          reject(new Error('Request not found.'));
+          return;
+        }
+        rec.status = 'added';
+        rec.fulfilledTrackId = fulfilledTrackId || null;
+        rec.fulfilledByUsername = session?.user.username || 'Developer';
+        store.put(rec);
+        tx.oncomplete = () => resolve(rec);
+      };
+      req.onerror = () => reject(req.error);
+    });
+
+    return this.hydrateRequest(updated, session?.user.id ?? null);
+  }
+
+  async reopenMusicRequest(
+    requestId: string,
+    options?: { devPasscode?: string }
+  ): Promise<MusicRequest> {
+    const session = await this.getCurrentSession();
+    let isDev = false;
+    if (options?.devPasscode) {
+      isDev = await verifyDeveloperPasscode(options.devPasscode);
+      if (!isDev) throw new Error('Invalid Developer Mode passcode.');
+    }
+
+    const db = await this.openDb();
+    const updated = await new Promise<StoredRequest>((resolve, reject) => {
+      const tx = db.transaction('requests', 'readwrite');
+      const store = tx.objectStore('requests');
+      const req = store.get(requestId);
+      req.onsuccess = () => {
+        const rec = req.result as StoredRequest | undefined;
+        if (!rec) {
+          reject(new Error('Request not found.'));
+          return;
+        }
+        if (!isDev && (!session || session.user.id !== rec.requesterId)) {
+          reject(new Error('Only the requester or Developer Mode can reopen this request.'));
+          return;
+        }
+        rec.status = 'open';
+        rec.fulfilledTrackId = null;
+        rec.fulfilledByUsername = null;
+        store.put(rec);
+        tx.oncomplete = () => resolve(rec);
+      };
+      req.onerror = () => reject(req.error);
+    });
+
+    return this.hydrateRequest(updated, session?.user.id ?? null);
+  }
+
+  async deleteMusicRequest(
+    requestId: string,
+    options?: { devPasscode?: string }
+  ): Promise<void> {
+    const session = await this.getCurrentSession();
+    let isDev = false;
+    if (options?.devPasscode) {
+      isDev = await verifyDeveloperPasscode(options.devPasscode);
+      if (!isDev) throw new Error('Invalid Developer Mode passcode.');
+    }
+
+    const db = await this.openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('requests', 'readwrite');
+      const store = tx.objectStore('requests');
+      const req = store.get(requestId);
+      req.onsuccess = () => {
+        const rec = req.result as StoredRequest | undefined;
+        if (!rec) {
+          reject(new Error('Request not found.'));
+          return;
+        }
+        if (!isDev && (!session || session.user.id !== rec.requesterId)) {
+          reject(new Error('You can only delete your own music requests.'));
+          return;
+        }
+        store.delete(requestId);
       };
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);

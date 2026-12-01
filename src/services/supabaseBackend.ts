@@ -2,16 +2,27 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import {
   AuthSession,
   CloudConfig,
+  CommunityComment,
+  CommunityPost,
+  CreateCommunityPostInput,
+  CreateMusicRequestInput,
   CreatePlaylistInput,
   MusicBackend,
+  MusicRequest,
   Playlist,
+  SemiPlaylist,
   Track,
+  UpdatePlaylistInput,
   UpdateTrackInput,
   UploadTrackInput,
   User,
   VoteValue,
 } from '../types';
 import { generateRandomHex } from '../config/security';
+import {
+  normalizeEditorUsernames,
+  normalizePlaylistStructure,
+} from '../utils/clientFavourites';
 
 const SUPABASE_SESSION_KEY = 'astral_supabase_session_v1';
 const BUCKET_NAME = 'music-files';
@@ -24,6 +35,8 @@ interface DbTrackRow {
   description: string;
   uploader_id: string;
   uploader_username: string;
+  allowed_editors?: string[];
+  allow_anyone_to_edit?: boolean;
   audio_url: string;
   cover_url: string | null;
   file_name: string;
@@ -46,9 +59,41 @@ interface DbPlaylistRow {
   owner_id: string;
   owner_username: string;
   is_public: boolean;
+  cover_url?: string | null;
+  allowed_editors?: string[];
+  allow_anyone_to_edit?: boolean;
+  semi_playlists?: SemiPlaylist[];
   track_ids: string[];
   created_at: string;
   updated_at: string;
+}
+
+interface DbPostRow {
+  id: string;
+  title: string;
+  body: string;
+  category: string;
+  attached_track_id: string | null;
+  author_id: string;
+  author_username: string;
+  liked_by: string[];
+  comments: CommunityComment[];
+  created_at: string;
+}
+
+interface DbRequestRow {
+  id: string;
+  title: string;
+  artist: string;
+  genre: string;
+  notes: string;
+  requester_id: string;
+  requester_username: string;
+  upvoted_by: string[];
+  status: 'open' | 'added';
+  fulfilled_track_id: string | null;
+  fulfilled_by_username: string | null;
+  created_at: string;
 }
 
 export class SupabaseBackend implements MusicBackend {
@@ -69,6 +114,28 @@ export class SupabaseBackend implements MusicBackend {
     } catch {
       return null;
     }
+  }
+
+  private async uploadCoverAsset(
+    coverFile: File,
+    folder: 'covers' | 'playlist-covers'
+  ): Promise<{ coverUrl: string; coverPath: string }> {
+    const saved = this.getStoredSession();
+    const ownerSeg = saved?.user.id || 'shared';
+    const coverExt = (coverFile.name.split('.').pop() || 'png').replace(/[^a-z0-9]/gi, '');
+    const coverPath = `${folder}/${ownerSeg}/${Date.now()}-${generateRandomHex(6)}.${coverExt}`;
+    const { error: covErr } = await this.client.storage
+      .from(BUCKET_NAME)
+      .upload(coverPath, coverFile, {
+        contentType: coverFile.type || 'image/png',
+        upsert: false,
+      });
+    if (covErr) {
+      throw new Error(`Cover image upload failed: ${covErr.message}`);
+    }
+    const coverUrl = this.client.storage.from(BUCKET_NAME).getPublicUrl(coverPath).data
+      .publicUrl;
+    return { coverUrl, coverPath };
   }
 
   async getCurrentSession(): Promise<AuthSession | null> {
@@ -162,6 +229,8 @@ export class SupabaseBackend implements MusicBackend {
         description: row.description,
         uploaderId: row.uploader_id,
         uploaderUsername: row.uploader_username,
+        allowedEditors: row.allowed_editors || [],
+        allowAnyoneToEdit: Boolean(row.allow_anyone_to_edit),
         audioUrl: row.audio_url,
         coverUrl: row.cover_url || undefined,
         fileName: row.file_name,
@@ -199,18 +268,12 @@ export class SupabaseBackend implements MusicBackend {
     let coverUrl: string | null = null;
     let coverPath: string | null = null;
     if (input.coverFile) {
-      const coverExt = (input.coverFile.name.split('.').pop() || 'png').replace(/[^a-z0-9]/gi, '');
-      coverPath = `covers/${session.user.id}/${Date.now()}-${generateRandomHex(6)}.${coverExt}`;
-      const { error: covErr } = await this.client.storage
-        .from(BUCKET_NAME)
-        .upload(coverPath, input.coverFile, {
-          contentType: input.coverFile.type || 'image/png',
-          upsert: false,
-        });
-      if (!covErr) {
-        coverUrl = this.client.storage.from(BUCKET_NAME).getPublicUrl(coverPath).data.publicUrl;
-      }
+      const uploaded = await this.uploadCoverAsset(input.coverFile, 'covers');
+      coverUrl = uploaded.coverUrl;
+      coverPath = uploaded.coverPath;
     }
+
+    const cleanEditors = normalizeEditorUsernames(input.allowedEditors || []);
 
     const { data, error } = await this.client.rpc('create_track_record', {
       p_token: session.token,
@@ -226,6 +289,8 @@ export class SupabaseBackend implements MusicBackend {
       p_mime_type: input.audioFile.type || 'audio/mpeg',
       p_file_size: input.audioFile.size,
       p_duration: input.duration || 0,
+      p_allowed_editors: cleanEditors,
+      p_allow_anyone_to_edit: Boolean(input.allowAnyoneToEdit),
     });
 
     if (error) throw new Error(error.message);
@@ -239,6 +304,8 @@ export class SupabaseBackend implements MusicBackend {
       description: row.description,
       uploaderId: row.uploader_id,
       uploaderUsername: row.uploader_username,
+      allowedEditors: row.allowed_editors || [],
+      allowAnyoneToEdit: Boolean(row.allow_anyone_to_edit),
       audioUrl: row.audio_url,
       coverUrl: row.cover_url || undefined,
       fileName: row.file_name,
@@ -258,12 +325,28 @@ export class SupabaseBackend implements MusicBackend {
     options?: { devPasscode?: string }
   ): Promise<Track> {
     const session = this.getStoredSession();
+    let newCoverUrl: string | null = null;
+    let newCoverPath: string | null = null;
+    if (input.coverFile) {
+      const uploaded = await this.uploadCoverAsset(input.coverFile, 'covers');
+      newCoverUrl = uploaded.coverUrl;
+      newCoverPath = uploaded.coverPath;
+    }
+
     const { error } = await this.client.rpc('update_track_authorized', {
       p_track_id: trackId,
       p_title: input.title,
       p_artist: input.artist,
       p_genre: input.genre,
       p_description: input.description ?? null,
+      p_cover_url: newCoverUrl,
+      p_cover_storage_path: newCoverPath,
+      p_remove_cover: Boolean(input.removeCover),
+      p_allowed_editors: Array.isArray(input.allowedEditors)
+        ? normalizeEditorUsernames(input.allowedEditors)
+        : null,
+      p_allow_anyone_to_edit:
+        typeof input.allowAnyoneToEdit === 'boolean' ? input.allowAnyoneToEdit : null,
       p_token: session?.token ?? null,
       p_dev_passcode: options?.devPasscode ?? null,
     });
@@ -311,6 +394,7 @@ export class SupabaseBackend implements MusicBackend {
   }
 
   private mapPlaylist(row: DbPlaylistRow): Playlist {
+    const normalized = normalizePlaylistStructure(row.semi_playlists, row.track_ids);
     return {
       id: row.id,
       name: row.name,
@@ -318,7 +402,11 @@ export class SupabaseBackend implements MusicBackend {
       ownerId: row.owner_id,
       ownerUsername: row.owner_username,
       isPublic: row.is_public,
-      trackIds: row.track_ids || [],
+      coverUrl: row.cover_url || undefined,
+      allowedEditors: row.allowed_editors || [],
+      allowAnyoneToEdit: Boolean(row.allow_anyone_to_edit),
+      semiPlaylists: normalized.semiPlaylists,
+      trackIds: normalized.trackIds,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
@@ -326,7 +414,7 @@ export class SupabaseBackend implements MusicBackend {
 
   async listPlaylists(): Promise<Playlist[]> {
     const session = this.getStoredSession();
-    const currentUserId = session?.user.id ?? null;
+    const user = session?.user ?? null;
 
     const { data, error } = await this.client
       .from('playlists')
@@ -335,7 +423,15 @@ export class SupabaseBackend implements MusicBackend {
 
     if (error) throw new Error(error.message);
     return ((data as DbPlaylistRow[]) || [])
-      .filter((p) => p.is_public || p.owner_id === currentUserId)
+      .filter((p) => {
+        if (p.is_public) return true;
+        if (!user) return false;
+        if (p.owner_id === user.id) return true;
+        if (p.allow_anyone_to_edit) return true;
+        return (p.allowed_editors || []).some(
+          (u) => u.toLowerCase() === user.username.toLowerCase()
+        );
+      })
       .map((p) => this.mapPlaylist(p));
   }
 
@@ -350,74 +446,353 @@ export class SupabaseBackend implements MusicBackend {
       ])
     );
 
+    let coverUrl: string | null = null;
+    let coverPath: string | null = null;
+    if (input.coverFile) {
+      const uploaded = await this.uploadCoverAsset(input.coverFile, 'playlist-covers');
+      coverUrl = uploaded.coverUrl;
+      coverPath = uploaded.coverPath;
+    }
+
+    const normalized = normalizePlaylistStructure(input.semiPlaylists, mergedInitialIds);
+
     const { data, error } = await this.client.rpc('create_user_playlist', {
       p_token: session.token,
       p_name: input.name,
       p_description: input.description,
       p_is_public: input.isPublic,
-      p_initial_track_id: mergedInitialIds[0] || null,
+      p_initial_track_id: null,
+      p_cover_url: coverUrl,
+      p_cover_storage_path: coverPath,
+      p_allowed_editors: normalizeEditorUsernames(input.allowedEditors || []),
+      p_allow_anyone_to_edit: Boolean(input.allowAnyoneToEdit),
+      p_semi_playlists: normalized.semiPlaylists,
+      p_track_ids: normalized.trackIds,
     });
 
     if (error) throw new Error(error.message);
-    const created = this.mapPlaylist(data as DbPlaylistRow);
-    if (mergedInitialIds.length > 1) {
-      return this.reorderPlaylistTracks(created.id, mergedInitialIds);
+    return this.mapPlaylist(data as DbPlaylistRow);
+  }
+
+  async updatePlaylist(
+    playlistId: string,
+    input: UpdatePlaylistInput,
+    options?: { devPasscode?: string }
+  ): Promise<Playlist> {
+    const session = this.getStoredSession();
+    let coverUrl: string | null = null;
+    let coverPath: string | null = null;
+    if (input.coverFile) {
+      const uploaded = await this.uploadCoverAsset(input.coverFile, 'playlist-covers');
+      coverUrl = uploaded.coverUrl;
+      coverPath = uploaded.coverPath;
     }
-    return created;
-  }
 
-  async addTrackToPlaylist(playlistId: string, trackId: string): Promise<Playlist> {
-    return this.addTracksToPlaylist(playlistId, [trackId]);
-  }
-
-  async addTracksToPlaylist(playlistId: string, trackIds: string[]): Promise<Playlist> {
-    const session = await this.getCurrentSession();
-    if (!session) throw new Error('Please sign in to edit playlists.');
-
-    const all = await this.listPlaylists();
-    const pl = all.find((p) => p.id === playlistId);
-    if (!pl) throw new Error('Playlist not found.');
-
-    const existing = new Set(pl.trackIds);
-    const nextIds = [...pl.trackIds];
-    for (const id of trackIds) {
-      if (id && !existing.has(id)) {
-        existing.add(id);
-        nextIds.push(id);
-      }
+    let nextSemis: SemiPlaylist[] | null = null;
+    let nextTracks: string[] | null = null;
+    if (input.semiPlaylists !== undefined || input.trackIds !== undefined) {
+      const all = await this.listPlaylists();
+      const existing = all.find((p) => p.id === playlistId);
+      const normalized = normalizePlaylistStructure(
+        input.semiPlaylists !== undefined ? input.semiPlaylists : existing?.semiPlaylists,
+        input.trackIds !== undefined ? input.trackIds : existing?.trackIds
+      );
+      nextSemis = normalized.semiPlaylists;
+      nextTracks = normalized.trackIds;
     }
-    return this.reorderPlaylistTracks(playlistId, nextIds);
-  }
 
-  async removeTrackFromPlaylist(playlistId: string, trackId: string): Promise<Playlist> {
-    const session = await this.getCurrentSession();
-    if (!session) throw new Error('Please sign in to edit playlists.');
-
-    const all = await this.listPlaylists();
-    const pl = all.find((p) => p.id === playlistId);
-    if (!pl) throw new Error('Playlist not found.');
-
-    const nextIds = pl.trackIds.filter((id) => id !== trackId);
-    return this.reorderPlaylistTracks(playlistId, nextIds);
-  }
-
-  async reorderPlaylistTracks(playlistId: string, trackIds: string[]): Promise<Playlist> {
-    const session = await this.getCurrentSession();
-    if (!session) throw new Error('Please sign in to edit playlists.');
-
-    const { data, error } = await this.client.rpc('update_playlist_tracks_authorized', {
-      p_token: session.token,
+    const { data, error } = await this.client.rpc('update_playlist_authorized', {
       p_playlist_id: playlistId,
-      p_track_ids: trackIds,
+      p_name: input.name ?? null,
+      p_description: input.description ?? null,
+      p_is_public: typeof input.isPublic === 'boolean' ? input.isPublic : null,
+      p_cover_url: coverUrl,
+      p_cover_storage_path: coverPath,
+      p_remove_cover: Boolean(input.removeCover),
+      p_allowed_editors: Array.isArray(input.allowedEditors)
+        ? normalizeEditorUsernames(input.allowedEditors)
+        : null,
+      p_allow_anyone_to_edit:
+        typeof input.allowAnyoneToEdit === 'boolean' ? input.allowAnyoneToEdit : null,
+      p_semi_playlists: nextSemis,
+      p_track_ids: nextTracks,
+      p_token: session?.token ?? null,
+      p_dev_passcode: options?.devPasscode ?? null,
     });
     if (error) throw new Error(error.message);
     return this.mapPlaylist(data as DbPlaylistRow);
+  }
+
+  async addTrackToPlaylist(
+    playlistId: string,
+    trackId: string,
+    semiPlaylistId?: string | null
+  ): Promise<Playlist> {
+    return this.addTracksToPlaylist(playlistId, [trackId], semiPlaylistId);
+  }
+
+  async addTracksToPlaylist(
+    playlistId: string,
+    trackIds: string[],
+    semiPlaylistId?: string | null
+  ): Promise<Playlist> {
+    const all = await this.listPlaylists();
+    const pl = all.find((p) => p.id === playlistId);
+    if (!pl) throw new Error('Playlist not found.');
+
+    let nextSemis = pl.semiPlaylists.map((sp) => ({ ...sp, trackIds: [...sp.trackIds] }));
+    let nextTracks = [...pl.trackIds];
+
+    if (semiPlaylistId) {
+      nextSemis = nextSemis.map((sp) =>
+        sp.id === semiPlaylistId
+          ? {
+              ...sp,
+              trackIds: Array.from(new Set([...sp.trackIds, ...trackIds.filter(Boolean)])),
+            }
+          : {
+              ...sp,
+              trackIds: sp.trackIds.filter((id) => !trackIds.includes(id)),
+            }
+      );
+    } else {
+      for (const id of trackIds) {
+        if (id && !nextTracks.includes(id)) nextTracks.push(id);
+      }
+    }
+
+    return this.updatePlaylist(playlistId, {
+      semiPlaylists: nextSemis,
+      trackIds: nextTracks,
+    });
+  }
+
+  async removeTrackFromPlaylist(playlistId: string, trackId: string): Promise<Playlist> {
+    const all = await this.listPlaylists();
+    const pl = all.find((p) => p.id === playlistId);
+    if (!pl) throw new Error('Playlist not found.');
+
+    const cleanedSemis = pl.semiPlaylists.map((sp) => ({
+      ...sp,
+      trackIds: sp.trackIds.filter((id) => id !== trackId),
+    }));
+    const cleanedTracks = pl.trackIds.filter((id) => id !== trackId);
+    return this.updatePlaylist(playlistId, {
+      semiPlaylists: cleanedSemis,
+      trackIds: cleanedTracks,
+    });
+  }
+
+  async reorderPlaylistTracks(playlistId: string, trackIds: string[]): Promise<Playlist> {
+    const all = await this.listPlaylists();
+    const pl = all.find((p) => p.id === playlistId);
+    if (!pl) throw new Error('Playlist not found.');
+    return this.updatePlaylist(playlistId, {
+      semiPlaylists: pl.semiPlaylists,
+      trackIds,
+    });
   }
 
   async deletePlaylist(playlistId: string, options?: { devPasscode?: string }): Promise<void> {
     const session = this.getStoredSession();
     const { error } = await this.client.rpc('delete_playlist_authorized', {
       p_playlist_id: playlistId,
+      p_token: session?.token ?? null,
+      p_dev_passcode: options?.devPasscode ?? null,
+    });
+    if (error) throw new Error(error.message);
+  }
+
+  // Community Posts
+  private mapPost(row: DbPostRow, currentUserId: string | null): CommunityPost {
+    const liked = row.liked_by || [];
+    return {
+      id: row.id,
+      title: row.title,
+      body: row.body,
+      category: row.category || 'General',
+      attachedTrackId: row.attached_track_id,
+      authorId: row.author_id,
+      authorUsername: row.author_username,
+      likes: liked.length,
+      userLiked: Boolean(currentUserId && liked.includes(currentUserId)),
+      comments: row.comments || [],
+      createdAt: row.created_at,
+    };
+  }
+
+  async listCommunityPosts(): Promise<CommunityPost[]> {
+    const session = this.getStoredSession();
+    const { data, error } = await this.client
+      .from('community_posts')
+      .select('*')
+      .order('created_at', { ascending: false });
+    if (error) return [];
+    return ((data as DbPostRow[]) || []).map((r) =>
+      this.mapPost(r, session?.user.id ?? null)
+    );
+  }
+
+  async createCommunityPost(input: CreateCommunityPostInput): Promise<CommunityPost> {
+    const session = await this.getCurrentSession();
+    if (!session) throw new Error('Please sign in to post.');
+    const { data, error } = await this.client.rpc('create_community_post', {
+      p_token: session.token,
+      p_title: input.title.trim() || 'Cosmic Thought',
+      p_body: input.body.trim(),
+      p_category: input.category.trim() || 'General',
+      p_attached_track_id: input.attachedTrackId || null,
+    });
+    if (error) throw new Error(error.message);
+    return this.mapPost(data as DbPostRow, session.user.id);
+  }
+
+  async toggleLikeCommunityPost(postId: string): Promise<CommunityPost> {
+    const session = await this.getCurrentSession();
+    if (!session) throw new Error('Please sign in to like posts.');
+    const { data, error } = await this.client.rpc('toggle_like_community_post', {
+      p_token: session.token,
+      p_post_id: postId,
+    });
+    if (error) throw new Error(error.message);
+    return this.mapPost(data as DbPostRow, session.user.id);
+  }
+
+  async addCommunityComment(postId: string, body: string): Promise<CommunityPost> {
+    const session = await this.getCurrentSession();
+    if (!session) throw new Error('Please sign in to comment.');
+    const { data, error } = await this.client.rpc('add_community_comment', {
+      p_token: session.token,
+      p_post_id: postId,
+      p_body: body.trim(),
+    });
+    if (error) throw new Error(error.message);
+    return this.mapPost(data as DbPostRow, session.user.id);
+  }
+
+  async deleteCommunityPost(
+    postId: string,
+    options?: { devPasscode?: string }
+  ): Promise<void> {
+    const session = this.getStoredSession();
+    const { error } = await this.client.rpc('delete_community_post_authorized', {
+      p_post_id: postId,
+      p_token: session?.token ?? null,
+      p_dev_passcode: options?.devPasscode ?? null,
+    });
+    if (error) throw new Error(error.message);
+  }
+
+  async deleteCommunityComment(
+    postId: string,
+    commentId: string,
+    options?: { devPasscode?: string }
+  ): Promise<CommunityPost> {
+    const session = this.getStoredSession();
+    const { data, error } = await this.client.rpc('delete_community_comment_authorized', {
+      p_post_id: postId,
+      p_comment_id: commentId,
+      p_token: session?.token ?? null,
+      p_dev_passcode: options?.devPasscode ?? null,
+    });
+    if (error) throw new Error(error.message);
+    return this.mapPost(data as DbPostRow, session?.user.id ?? null);
+  }
+
+  // Music Requests / Needed Music
+  private mapRequest(row: DbRequestRow, currentUserId: string | null): MusicRequest {
+    const up = row.upvoted_by || [];
+    return {
+      id: row.id,
+      title: row.title,
+      artist: row.artist,
+      genre: row.genre || 'Cosmic',
+      notes: row.notes,
+      requesterId: row.requester_id,
+      requesterUsername: row.requester_username,
+      upvotes: up.length,
+      userUpvoted: Boolean(currentUserId && up.includes(currentUserId)),
+      status: row.status,
+      fulfilledTrackId: row.fulfilled_track_id,
+      fulfilledByUsername: row.fulfilled_by_username,
+      createdAt: row.created_at,
+    };
+  }
+
+  async listMusicRequests(): Promise<MusicRequest[]> {
+    const session = this.getStoredSession();
+    const { data, error } = await this.client
+      .from('music_requests')
+      .select('*')
+      .order('created_at', { ascending: false });
+    if (error) return [];
+    return ((data as DbRequestRow[]) || []).map((r) =>
+      this.mapRequest(r, session?.user.id ?? null)
+    );
+  }
+
+  async createMusicRequest(input: CreateMusicRequestInput): Promise<MusicRequest> {
+    const session = await this.getCurrentSession();
+    if (!session) throw new Error('Please sign in to submit a music request.');
+    const { data, error } = await this.client.rpc('create_music_request', {
+      p_token: session.token,
+      p_title: input.title.trim(),
+      p_artist: input.artist.trim() || 'Unknown Artist',
+      p_genre: input.genre.trim() || 'Cosmic',
+      p_notes: input.notes.trim(),
+    });
+    if (error) throw new Error(error.message);
+    return this.mapRequest(data as DbRequestRow, session.user.id);
+  }
+
+  async toggleUpvoteMusicRequest(requestId: string): Promise<MusicRequest> {
+    const session = await this.getCurrentSession();
+    if (!session) throw new Error('Please sign in to upvote.');
+    const { data, error } = await this.client.rpc('toggle_upvote_music_request', {
+      p_token: session.token,
+      p_request_id: requestId,
+    });
+    if (error) throw new Error(error.message);
+    return this.mapRequest(data as DbRequestRow, session.user.id);
+  }
+
+  async fulfillMusicRequest(
+    requestId: string,
+    fulfilledTrackId?: string | null,
+    options?: { devPasscode?: string }
+  ): Promise<MusicRequest> {
+    const session = this.getStoredSession();
+    const { data, error } = await this.client.rpc('fulfill_music_request_authorized', {
+      p_request_id: requestId,
+      p_fulfilled_track_id: fulfilledTrackId || null,
+      p_token: session?.token ?? null,
+      p_dev_passcode: options?.devPasscode ?? null,
+    });
+    if (error) throw new Error(error.message);
+    return this.mapRequest(data as DbRequestRow, session?.user.id ?? null);
+  }
+
+  async reopenMusicRequest(
+    requestId: string,
+    options?: { devPasscode?: string }
+  ): Promise<MusicRequest> {
+    const session = this.getStoredSession();
+    const { data, error } = await this.client.rpc('reopen_music_request_authorized', {
+      p_request_id: requestId,
+      p_token: session?.token ?? null,
+      p_dev_passcode: options?.devPasscode ?? null,
+    });
+    if (error) throw new Error(error.message);
+    return this.mapRequest(data as DbRequestRow, session?.user.id ?? null);
+  }
+
+  async deleteMusicRequest(
+    requestId: string,
+    options?: { devPasscode?: string }
+  ): Promise<void> {
+    const session = this.getStoredSession();
+    const { error } = await this.client.rpc('delete_music_request_authorized', {
+      p_request_id: requestId,
       p_token: session?.token ?? null,
       p_dev_passcode: options?.devPasscode ?? null,
     });

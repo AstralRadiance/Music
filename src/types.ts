@@ -21,6 +21,8 @@ export interface Track {
   description: string;
   uploaderId: string;
   uploaderUsername: string;
+  allowedEditors: string[];
+  allowAnyoneToEdit: boolean;
   audioUrl: string;
   coverUrl?: string;
   fileName: string;
@@ -41,6 +43,8 @@ export interface UploadTrackInput {
   audioFile: File;
   coverFile?: File | null;
   duration: number;
+  allowedEditors?: string[];
+  allowAnyoneToEdit?: boolean;
 }
 
 export interface UpdateTrackInput {
@@ -48,6 +52,16 @@ export interface UpdateTrackInput {
   artist: string;
   genre: string;
   description?: string;
+  coverFile?: File | null;
+  removeCover?: boolean;
+  allowedEditors?: string[];
+  allowAnyoneToEdit?: boolean;
+}
+
+export interface SemiPlaylist {
+  id: string;
+  name: string;
+  trackIds: string[];
 }
 
 export interface Playlist {
@@ -57,6 +71,10 @@ export interface Playlist {
   ownerId: string;
   ownerUsername: string;
   isPublic: boolean;
+  coverUrl?: string;
+  allowedEditors: string[];
+  allowAnyoneToEdit: boolean;
+  semiPlaylists: SemiPlaylist[];
   trackIds: string[];
   createdAt: string;
   updatedAt: string;
@@ -66,8 +84,76 @@ export interface CreatePlaylistInput {
   name: string;
   description: string;
   isPublic: boolean;
+  coverFile?: File | null;
+  allowedEditors?: string[];
+  allowAnyoneToEdit?: boolean;
+  semiPlaylists?: SemiPlaylist[];
   initialTrackId?: string;
   initialTrackIds?: string[];
+}
+
+export interface UpdatePlaylistInput {
+  name?: string;
+  description?: string;
+  isPublic?: boolean;
+  coverFile?: File | null;
+  removeCover?: boolean;
+  allowedEditors?: string[];
+  allowAnyoneToEdit?: boolean;
+  semiPlaylists?: SemiPlaylist[];
+  trackIds?: string[];
+}
+
+export interface CommunityComment {
+  id: string;
+  authorId: string;
+  authorUsername: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface CommunityPost {
+  id: string;
+  title: string;
+  body: string;
+  category: string;
+  attachedTrackId?: string | null;
+  authorId: string;
+  authorUsername: string;
+  likes: number;
+  userLiked: boolean;
+  comments: CommunityComment[];
+  createdAt: string;
+}
+
+export interface CreateCommunityPostInput {
+  title: string;
+  body: string;
+  category: string;
+  attachedTrackId?: string | null;
+}
+
+export interface MusicRequest {
+  id: string;
+  title: string;
+  artist: string;
+  genre: string;
+  notes: string;
+  requesterId: string;
+  requesterUsername: string;
+  upvotes: number;
+  userUpvoted: boolean;
+  status: 'open' | 'added';
+  fulfilledTrackId?: string | null;
+  fulfilledByUsername?: string | null;
+  createdAt: string;
+}
+
+export interface CreateMusicRequestInput {
+  title: string;
+  artist: string;
+  genre: string;
+  notes: string;
 }
 
 export interface CloudConfig {
@@ -94,9 +180,50 @@ export interface MusicBackend {
 
   listPlaylists(): Promise<Playlist[]>;
   createPlaylist(input: CreatePlaylistInput): Promise<Playlist>;
-  addTrackToPlaylist(playlistId: string, trackId: string): Promise<Playlist>;
-  addTracksToPlaylist(playlistId: string, trackIds: string[]): Promise<Playlist>;
+  updatePlaylist(
+    playlistId: string,
+    input: UpdatePlaylistInput,
+    options?: { devPasscode?: string }
+  ): Promise<Playlist>;
+  addTrackToPlaylist(
+    playlistId: string,
+    trackId: string,
+    semiPlaylistId?: string | null
+  ): Promise<Playlist>;
+  addTracksToPlaylist(
+    playlistId: string,
+    trackIds: string[],
+    semiPlaylistId?: string | null
+  ): Promise<Playlist>;
   removeTrackFromPlaylist(playlistId: string, trackId: string): Promise<Playlist>;
   reorderPlaylistTracks(playlistId: string, trackIds: string[]): Promise<Playlist>;
   deletePlaylist(playlistId: string, options?: { devPasscode?: string }): Promise<void>;
+
+  listCommunityPosts(): Promise<CommunityPost[]>;
+  createCommunityPost(input: CreateCommunityPostInput): Promise<CommunityPost>;
+  toggleLikeCommunityPost(postId: string): Promise<CommunityPost>;
+  addCommunityComment(postId: string, body: string): Promise<CommunityPost>;
+  deleteCommunityPost(postId: string, options?: { devPasscode?: string }): Promise<void>;
+  deleteCommunityComment(
+    postId: string,
+    commentId: string,
+    options?: { devPasscode?: string }
+  ): Promise<CommunityPost>;
+
+  listMusicRequests(): Promise<MusicRequest[]>;
+  createMusicRequest(input: CreateMusicRequestInput): Promise<MusicRequest>;
+  toggleUpvoteMusicRequest(requestId: string): Promise<MusicRequest>;
+  fulfillMusicRequest(
+    requestId: string,
+    fulfilledTrackId?: string | null,
+    options?: { devPasscode?: string }
+  ): Promise<MusicRequest>;
+  reopenMusicRequest(
+    requestId: string,
+    options?: { devPasscode?: string }
+  ): Promise<MusicRequest>;
+  deleteMusicRequest(
+    requestId: string,
+    options?: { devPasscode?: string }
+  ): Promise<void>;
 }

@@ -23,6 +23,78 @@ function sha256Hex(input) {
   return crypto.createHash('sha256').update(input).digest('hex');
 }
 
+function normalizeEditors(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const cleaned = String(item || '')
+      .trim()
+      .replace(/^@+/, '');
+    if (!cleaned) continue;
+    const lower = cleaned.toLowerCase();
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      out.push(cleaned);
+    }
+  }
+  return out;
+}
+
+function parseMaybeJson(val) {
+  if (val === undefined) return undefined;
+  if (typeof val === 'string') {
+    try {
+      return JSON.parse(val);
+    } catch {
+      return undefined;
+    }
+  }
+  return val;
+}
+
+function parseMaybeBool(val) {
+  if (typeof val === 'boolean') return val;
+  if (val === 'true') return true;
+  if (val === 'false') return false;
+  return undefined;
+}
+
+function normalizePlaylistStructureServer(rawSemiPlaylists, rawTrackIds) {
+  const seenInSemi = new Set();
+  const semiPlaylists = [];
+  if (Array.isArray(rawSemiPlaylists)) {
+    for (const sp of rawSemiPlaylists) {
+      if (!sp || typeof sp !== 'object') continue;
+      const cleanName = String(sp.name || '').trim() || 'Semi-Playlist';
+      const cleanId =
+        String(sp.id || '').trim() || `semi-${crypto.randomBytes(6).toString('hex')}`;
+      const spTracks = [];
+      for (const tid of Array.isArray(sp.trackIds) ? sp.trackIds : []) {
+        const cleanTid = String(tid || '').trim();
+        if (cleanTid && !seenInSemi.has(cleanTid)) {
+          seenInSemi.add(cleanTid);
+          spTracks.push(cleanTid);
+        }
+      }
+      semiPlaylists.push({ id: cleanId, name: cleanName, trackIds: spTracks });
+    }
+  }
+
+  const ungroupedTrackIds = [];
+  const seenUngrouped = new Set();
+  for (const tid of Array.isArray(rawTrackIds) ? rawTrackIds : []) {
+    const cleanTid = String(tid || '').trim();
+    if (cleanTid && !seenInSemi.has(cleanTid) && !seenUngrouped.has(cleanTid)) {
+      seenUngrouped.add(cleanTid);
+      ungroupedTrackIds.push(cleanTid);
+    }
+  }
+
+  const trackIds = [...semiPlaylists.flatMap((sp) => sp.trackIds), ...ungroupedTrackIds];
+  return { semiPlaylists, trackIds, ungroupedTrackIds };
+}
+
 export function verifyDevPasscodeServer(
   passcode,
   expectedHash = DEV_PASSCODE_HASH,
@@ -105,10 +177,70 @@ function generateCosmicWavBuffer({ durationSec, chords, arpNotes, tempo }) {
   return buf;
 }
 
+const DEFAULT_STARTER_POSTS = [
+  {
+    id: 'seed-post-welcome',
+    title: 'Welcome to the Astral Radiance Community Lounge!',
+    body: 'Share your favorite cosmic tracks, collaborate on playlists, or drop production tips with fellow stargazers. Try tuning into the Live Synced Galaxy Stream to listen together!',
+    category: 'Announcement',
+    attachedTrackId: 'seed-track-andromeda',
+    authorId: 'seed-user-celeste',
+    authorUsername: 'celeste_moon',
+    seedLikes: 9,
+    likedBy: [],
+    comments: [
+      {
+        id: 'seed-comment-1',
+        authorId: 'seed-user-orion',
+        authorUsername: 'orion_synth',
+        body: 'Loving the purple & blue nebula vibes! Uploading a synthwave folder soon.',
+        createdAt: '2026-11-30T11:20:00.000Z',
+      },
+    ],
+    createdAt: '2026-11-30T10:30:00.000Z',
+  },
+];
+
+const DEFAULT_STARTER_REQUESTS = [
+  {
+    id: 'seed-req-aurora',
+    title: 'Aurora Borealis (Chilled Piano Drift)',
+    artist: 'Lyra Keys',
+    genre: 'Celestial Ambient',
+    notes: 'Would love a soft acoustic/ambient piano piece for late-night study playlists!',
+    requesterId: 'seed-user-nova',
+    requesterUsername: 'nova_dreamer',
+    seedUpvotes: 6,
+    upvotedBy: [],
+    status: 'open',
+    fulfilledTrackId: null,
+    fulfilledByUsername: null,
+    createdAt: '2026-11-30T12:00:00.000Z',
+  },
+  {
+    id: 'seed-req-retro-pulsar',
+    title: 'Pulsar Overdrive 1984',
+    artist: 'Any Synthwave Artist',
+    genre: 'Cosmic Synthwave',
+    notes: 'Upbeat 120+ BPM arpeggiated synthwave banger needed for the high-energy stream!',
+    requesterId: 'seed-user-orion',
+    requesterUsername: 'orion_synth',
+    seedUpvotes: 4,
+    upvotedBy: [],
+    status: 'open',
+    fulfilledTrackId: null,
+    fulfilledByUsername: null,
+    createdAt: '2026-11-30T13:15:00.000Z',
+  },
+];
+
 function loadOrCreateDb() {
   if (fs.existsSync(DB_PATH)) {
     try {
-      return JSON.parse(fs.readFileSync(DB_PATH, 'utf8'));
+      const parsed = JSON.parse(fs.readFileSync(DB_PATH, 'utf8'));
+      if (!Array.isArray(parsed.posts)) parsed.posts = [...DEFAULT_STARTER_POSTS];
+      if (!Array.isArray(parsed.requests)) parsed.requests = [...DEFAULT_STARTER_REQUESTS];
+      return parsed;
     } catch {
       // recreate if corrupted
     }
@@ -196,6 +328,8 @@ function loadOrCreateDb() {
       description: s.description,
       uploaderId: s.uploaderId,
       uploaderUsername: s.uploaderUsername,
+      allowedEditors: [],
+      allowAnyoneToEdit: false,
       storedAudioFile: wavFilename,
       storedCoverFile: null,
       fileName: wavFilename,
@@ -222,11 +356,28 @@ function loadOrCreateDb() {
         ownerId: 'seed-user-celeste',
         ownerUsername: 'celeste_moon',
         isPublic: true,
+        storedCoverFile: null,
+        allowedEditors: [],
+        allowAnyoneToEdit: false,
+        semiPlaylists: [
+          {
+            id: 'seed-semi-nebula-dawn',
+            name: 'Act I · Nebula Dawn',
+            trackIds: tracks.slice(0, 2).map((t) => t.id),
+          },
+          {
+            id: 'seed-semi-deep-orbit',
+            name: 'Act II · Deep Orbit Drift',
+            trackIds: tracks.slice(2).map((t) => t.id),
+          },
+        ],
         trackIds: tracks.map((t) => t.id),
         createdAt: '2026-11-30T10:00:00.000Z',
         updatedAt: '2026-11-30T10:00:00.000Z',
       },
     ],
+    posts: [...DEFAULT_STARTER_POSTS],
+    requests: [...DEFAULT_STARTER_REQUESTS],
   };
 
   fs.writeFileSync(DB_PATH, JSON.stringify(initialDb, null, 2));
@@ -253,7 +404,7 @@ export function createMusicApiApp() {
 
   const upload = multer({
     storage,
-    limits: { fileSize: 100 * 1024 * 1024 }, // 100 MB audio file limit
+    limits: { fileSize: 100 * 1024 * 1024 },
   });
 
   function getSessionUser(req) {
@@ -263,6 +414,26 @@ export function createMusicApiApp() {
     const userId = db.sessions[token];
     if (!userId) return null;
     return db.users.find((u) => u.id === userId) || null;
+  }
+
+  function checkDevHeader(req, res) {
+    const devHeader = req.headers['x-dev-passcode'];
+    if (!devHeader) return { hasHeader: false, valid: false };
+    const valid = verifyDevPasscodeServer(String(devHeader));
+    if (!valid) {
+      res.status(403).json({ error: 'Invalid Developer Mode passcode.' });
+      return { hasHeader: true, valid: false, handled: true };
+    }
+    return { hasHeader: true, valid: true };
+  }
+
+  function isUserPlaylistEditor(pl, user) {
+    if (!user) return false;
+    if (pl.ownerId === user.id) return true;
+    if (pl.allowAnyoneToEdit) return true;
+    return (pl.allowedEditors || []).some(
+      (u) => u.toLowerCase() === user.username.toLowerCase()
+    );
   }
 
   function serializeTrack(rec, currentUserId) {
@@ -280,6 +451,8 @@ export function createMusicApiApp() {
       description: rec.description,
       uploaderId: rec.uploaderId,
       uploaderUsername: rec.uploaderUsername,
+      allowedEditors: rec.allowedEditors || [],
+      allowAnyoneToEdit: Boolean(rec.allowAnyoneToEdit),
       audioUrl: `./uploads/${rec.storedAudioFile}`,
       coverUrl: rec.storedCoverFile ? `./uploads/${rec.storedCoverFile}` : undefined,
       fileName: rec.fileName,
@@ -289,6 +462,61 @@ export function createMusicApiApp() {
       likes,
       dislikes,
       userVote: currentUserId && rec.votes ? rec.votes[currentUserId] || null : null,
+      createdAt: rec.createdAt,
+    };
+  }
+
+  function serializePlaylist(pl) {
+    const normalized = normalizePlaylistStructureServer(pl.semiPlaylists, pl.trackIds);
+    return {
+      id: pl.id,
+      name: pl.name,
+      description: pl.description || '',
+      ownerId: pl.ownerId,
+      ownerUsername: pl.ownerUsername,
+      isPublic: pl.isPublic !== false,
+      coverUrl: pl.storedCoverFile ? `./uploads/${pl.storedCoverFile}` : undefined,
+      allowedEditors: pl.allowedEditors || [],
+      allowAnyoneToEdit: Boolean(pl.allowAnyoneToEdit),
+      semiPlaylists: normalized.semiPlaylists,
+      trackIds: normalized.trackIds,
+      createdAt: pl.createdAt,
+      updatedAt: pl.updatedAt,
+    };
+  }
+
+  function serializePost(rec, currentUserId) {
+    const likedBy = rec.likedBy || [];
+    return {
+      id: rec.id,
+      title: rec.title,
+      body: rec.body,
+      category: rec.category || 'General',
+      attachedTrackId: rec.attachedTrackId || null,
+      authorId: rec.authorId,
+      authorUsername: rec.authorUsername,
+      likes: (rec.seedLikes || 0) + likedBy.length,
+      userLiked: Boolean(currentUserId && likedBy.includes(currentUserId)),
+      comments: rec.comments || [],
+      createdAt: rec.createdAt,
+    };
+  }
+
+  function serializeRequest(rec, currentUserId) {
+    const upvotedBy = rec.upvotedBy || [];
+    return {
+      id: rec.id,
+      title: rec.title,
+      artist: rec.artist,
+      genre: rec.genre || 'Cosmic',
+      notes: rec.notes || '',
+      requesterId: rec.requesterId,
+      requesterUsername: rec.requesterUsername,
+      upvotes: (rec.seedUpvotes || 0) + upvotedBy.length,
+      userUpvoted: Boolean(currentUserId && upvotedBy.includes(currentUserId)),
+      status: rec.status || 'open',
+      fulfilledTrackId: rec.fulfilledTrackId || null,
+      fulfilledByUsername: rec.fulfilledByUsername || null,
       createdAt: rec.createdAt,
     };
   }
@@ -312,12 +540,8 @@ export function createMusicApiApp() {
   app.post('/api/auth/register', (req, res) => {
     const username = String(req.body?.username || '').trim();
     const password = String(req.body?.password ?? '');
-    if (!username) {
-      return res.status(400).json({ error: 'Please choose a username.' });
-    }
-    if (!password) {
-      return res.status(400).json({ error: 'Please choose a password.' });
-    }
+    if (!username) return res.status(400).json({ error: 'Please choose a username.' });
+    if (!password) return res.status(400).json({ error: 'Please choose a password.' });
     const duplicate = db.users.find((u) => u.usernameLower === username.toLowerCase());
     if (duplicate) {
       return res
@@ -351,9 +575,7 @@ export function createMusicApiApp() {
     const username = String(req.body?.username || '').trim();
     const password = String(req.body?.password ?? '');
     const user = db.users.find((u) => u.usernameLower === username.toLowerCase());
-    if (!user) {
-      return res.status(401).json({ error: 'Invalid username or password.' });
-    }
+    if (!user) return res.status(401).json({ error: 'Invalid username or password.' });
     const computed = sha256Hex(`astral-user-v1:${user.passwordSalt}:${password}`);
     if (computed !== user.passwordHash) {
       return res.status(401).json({ error: 'Invalid username or password.' });
@@ -416,6 +638,8 @@ export function createMusicApiApp() {
         return res.status(400).json({ error: 'Please provide a track title.' });
       }
 
+      const parsedEditors = normalizeEditors(parseMaybeJson(req.body?.allowedEditors));
+
       const rec = {
         id: `track-${crypto.randomBytes(10).toString('hex')}`,
         title,
@@ -424,6 +648,8 @@ export function createMusicApiApp() {
         description: String(req.body?.description || '').trim(),
         uploaderId: user.id,
         uploaderUsername: user.username,
+        allowedEditors: parsedEditors,
+        allowAnyoneToEdit: parseMaybeBool(req.body?.allowAnyoneToEdit) === true,
         storedAudioFile: audioFile.filename,
         storedCoverFile: coverFile ? coverFile.filename : null,
         fileName: audioFile.originalname,
@@ -445,13 +671,9 @@ export function createMusicApiApp() {
 
   app.post('/api/tracks/:id/vote', (req, res) => {
     const user = getSessionUser(req);
-    if (!user) {
-      return res.status(401).json({ error: 'Please sign in to like or dislike tracks.' });
-    }
+    if (!user) return res.status(401).json({ error: 'Please sign in to like or dislike tracks.' });
     const rec = db.tracks.find((t) => t.id === req.params.id);
-    if (!rec) {
-      return res.status(404).json({ error: 'Track not found.' });
-    }
+    if (!rec) return res.status(404).json({ error: 'Track not found.' });
     const vote = req.body?.vote;
     rec.votes = rec.votes || {};
     if (vote === null || vote === '') {
@@ -467,29 +689,39 @@ export function createMusicApiApp() {
 
   const handleUpdateTrack = (req, res) => {
     const rec = db.tracks.find((t) => t.id === req.params.id);
+    const uploadedCover = req.file || null;
     if (!rec) {
+      if (uploadedCover) fs.unlink(uploadedCover.path, () => {});
       return res.status(404).json({ error: 'Track not found.' });
     }
-    const devHeader = req.headers['x-dev-passcode'];
-    let isDev = false;
-    if (devHeader) {
-      isDev = verifyDevPasscodeServer(String(devHeader));
-      if (!isDev) {
-        return res.status(403).json({ error: 'Invalid Developer Mode passcode.' });
-      }
+
+    const devCheck = checkDevHeader(req, res);
+    if (devCheck.handled) {
+      if (uploadedCover) fs.unlink(uploadedCover.path, () => {});
+      return;
     }
+    const isDev = devCheck.valid;
 
     const user = getSessionUser(req);
-    if (!isDev) {
-      if (!user || user.id !== rec.uploaderId) {
-        return res
-          .status(403)
-          .json({ error: 'You can only edit music files that you uploaded.' });
-      }
+    const isOwner = Boolean(user && user.id === rec.uploaderId);
+    const isGrantedEditor = Boolean(
+      user &&
+        (rec.allowAnyoneToEdit ||
+          (rec.allowedEditors || []).some(
+            (u) => u.toLowerCase() === user.username.toLowerCase()
+          ))
+    );
+
+    if (!isDev && !isOwner && !isGrantedEditor) {
+      if (uploadedCover) fs.unlink(uploadedCover.path, () => {});
+      return res
+        .status(403)
+        .json({ error: 'You do not have permission to edit this music file.' });
     }
 
     const cleanTitle = String(req.body?.title ?? '').trim();
     if (!cleanTitle) {
+      if (uploadedCover) fs.unlink(uploadedCover.path, () => {});
       return res.status(400).json({ error: 'Track title cannot be empty.' });
     }
 
@@ -499,30 +731,46 @@ export function createMusicApiApp() {
     if (typeof req.body?.description === 'string') {
       rec.description = req.body.description.trim();
     }
+
+    if (uploadedCover) {
+      if (rec.storedCoverFile) {
+        fs.unlink(path.join(UPLOADS_DIR, rec.storedCoverFile), () => {});
+      }
+      rec.storedCoverFile = uploadedCover.filename;
+    } else if (parseMaybeBool(req.body?.removeCover) === true) {
+      if (rec.storedCoverFile) {
+        fs.unlink(path.join(UPLOADS_DIR, rec.storedCoverFile), () => {});
+      }
+      rec.storedCoverFile = null;
+    }
+
+    if (isOwner || isDev) {
+      const maybeEditors = parseMaybeJson(req.body?.allowedEditors);
+      if (Array.isArray(maybeEditors)) {
+        rec.allowedEditors = normalizeEditors(maybeEditors);
+      }
+      const maybeAllowAll = parseMaybeBool(req.body?.allowAnyoneToEdit);
+      if (typeof maybeAllowAll === 'boolean') {
+        rec.allowAnyoneToEdit = maybeAllowAll;
+      }
+    }
     saveDb();
 
     res.json({ track: serializeTrack(rec, user?.id || null) });
   };
 
-  app.patch('/api/tracks/:id', handleUpdateTrack);
-  app.put('/api/tracks/:id', handleUpdateTrack);
+  app.patch('/api/tracks/:id', upload.single('cover'), handleUpdateTrack);
+  app.put('/api/tracks/:id', upload.single('cover'), handleUpdateTrack);
 
   app.delete('/api/tracks/:id', (req, res) => {
     const recIdx = db.tracks.findIndex((t) => t.id === req.params.id);
-    if (recIdx === -1) {
-      return res.status(404).json({ error: 'Track not found.' });
-    }
+    if (recIdx === -1) return res.status(404).json({ error: 'Track not found.' });
     const rec = db.tracks[recIdx];
-    const devHeader = req.headers['x-dev-passcode'];
-    let isDev = false;
-    if (devHeader) {
-      isDev = verifyDevPasscodeServer(String(devHeader));
-      if (!isDev) {
-        return res.status(403).json({ error: 'Invalid Developer Mode passcode.' });
-      }
-    }
 
-    if (!isDev) {
+    const devCheck = checkDevHeader(req, res);
+    if (devCheck.handled) return;
+
+    if (!devCheck.valid) {
       const user = getSessionUser(req);
       if (!user || user.id !== rec.uploaderId) {
         return res
@@ -533,8 +781,18 @@ export function createMusicApiApp() {
 
     db.tracks.splice(recIdx, 1);
     for (const pl of db.playlists) {
-      if (pl.trackIds.includes(rec.id)) {
-        pl.trackIds = pl.trackIds.filter((id) => id !== rec.id);
+      const hasTrack =
+        (pl.trackIds || []).includes(rec.id) ||
+        (pl.semiPlaylists || []).some((sp) => (sp.trackIds || []).includes(rec.id));
+      if (hasTrack) {
+        const cleanedSemis = (pl.semiPlaylists || []).map((sp) => ({
+          ...sp,
+          trackIds: (sp.trackIds || []).filter((id) => id !== rec.id),
+        }));
+        const cleanedTracks = (pl.trackIds || []).filter((id) => id !== rec.id);
+        const normalized = normalizePlaylistStructureServer(cleanedSemis, cleanedTracks);
+        pl.semiPlaylists = normalized.semiPlaylists;
+        pl.trackIds = normalized.trackIds;
         pl.updatedAt = new Date().toISOString();
       }
     }
@@ -550,103 +808,252 @@ export function createMusicApiApp() {
     res.json({ ok: true });
   });
 
+  // ================= PLAYLISTS ROUTES =================
   app.get('/api/playlists', (req, res) => {
     const user = getSessionUser(req);
     const list = db.playlists
-      .filter((p) => p.isPublic || (user && p.ownerId === user.id))
-      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+      .filter((p) => p.isPublic !== false || isUserPlaylistEditor(p, user))
+      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+      .map((p) => serializePlaylist(p));
     res.json({ playlists: list });
   });
 
-  app.post('/api/playlists', (req, res) => {
+  app.post('/api/playlists', upload.single('cover'), (req, res) => {
     const user = getSessionUser(req);
+    const uploadedCover = req.file || null;
     if (!user) {
+      if (uploadedCover) fs.unlink(uploadedCover.path, () => {});
       return res.status(401).json({ error: 'Please sign in to create playlists.' });
     }
     const name = String(req.body?.name || '').trim();
     if (!name) {
+      if (uploadedCover) fs.unlink(uploadedCover.path, () => {});
       return res.status(400).json({ error: 'Please enter a playlist name.' });
     }
+
     const now = new Date().toISOString();
+    const parsedInitArray = parseMaybeJson(req.body?.initialTrackIds);
     const initialIds = Array.from(
       new Set([
-        ...(Array.isArray(req.body?.initialTrackIds)
-          ? req.body.initialTrackIds.map(String)
-          : []),
+        ...(Array.isArray(parsedInitArray) ? parsedInitArray.map(String) : []),
         ...(req.body?.initialTrackId ? [String(req.body.initialTrackId)] : []),
       ])
     ).filter(Boolean);
+
+    const parsedSemis = parseMaybeJson(req.body?.semiPlaylists);
+    const normalized = normalizePlaylistStructureServer(parsedSemis, initialIds);
+    const parsedEditors = normalizeEditors(parseMaybeJson(req.body?.allowedEditors));
+    const parsedIsPublic = parseMaybeBool(req.body?.isPublic);
+
     const pl = {
       id: `pl-${crypto.randomBytes(10).toString('hex')}`,
       name,
       description: String(req.body?.description || '').trim(),
       ownerId: user.id,
       ownerUsername: user.username,
-      isPublic: req.body?.isPublic !== false,
-      trackIds: initialIds,
+      isPublic: parsedIsPublic !== false,
+      storedCoverFile: uploadedCover ? uploadedCover.filename : null,
+      allowedEditors: parsedEditors,
+      allowAnyoneToEdit: parseMaybeBool(req.body?.allowAnyoneToEdit) === true,
+      semiPlaylists: normalized.semiPlaylists,
+      trackIds: normalized.trackIds,
       createdAt: now,
       updatedAt: now,
     };
     db.playlists.push(pl);
     saveDb();
-    res.status(201).json({ playlist: pl });
+    res.status(201).json({ playlist: serializePlaylist(pl) });
   });
 
-  app.post('/api/playlists/:id/tracks', (req, res) => {
+  const handleUpdatePlaylist = (req, res) => {
+    const pl = db.playlists.find((p) => p.id === req.params.id);
+    const uploadedCover = req.file || null;
+    if (!pl) {
+      if (uploadedCover) fs.unlink(uploadedCover.path, () => {});
+      return res.status(404).json({ error: 'Playlist not found.' });
+    }
+
+    const devCheck = checkDevHeader(req, res);
+    if (devCheck.handled) {
+      if (uploadedCover) fs.unlink(uploadedCover.path, () => {});
+      return;
+    }
+    const isDev = devCheck.valid;
     const user = getSessionUser(req);
-    if (!user) return res.status(401).json({ error: 'Please sign in.' });
+    const isOwner = Boolean(user && user.id === pl.ownerId);
+    const canEdit = isDev || isUserPlaylistEditor(pl, user);
+
+    if (!canEdit) {
+      if (uploadedCover) fs.unlink(uploadedCover.path, () => {});
+      return res
+        .status(403)
+        .json({ error: 'You do not have permission to edit this playlist.' });
+    }
+
+    if (req.body?.name !== undefined) {
+      const cleanName = String(req.body.name || '').trim();
+      if (!cleanName) {
+        if (uploadedCover) fs.unlink(uploadedCover.path, () => {});
+        return res.status(400).json({ error: 'Playlist name cannot be empty.' });
+      }
+      pl.name = cleanName;
+    }
+    if (typeof req.body?.description === 'string') {
+      pl.description = req.body.description.trim();
+    }
+
+    if (uploadedCover) {
+      if (pl.storedCoverFile) {
+        fs.unlink(path.join(UPLOADS_DIR, pl.storedCoverFile), () => {});
+      }
+      pl.storedCoverFile = uploadedCover.filename;
+    } else if (parseMaybeBool(req.body?.removeCover) === true) {
+      if (pl.storedCoverFile) {
+        fs.unlink(path.join(UPLOADS_DIR, pl.storedCoverFile), () => {});
+      }
+      pl.storedCoverFile = null;
+    }
+
+    if (isOwner || isDev) {
+      const maybePublic = parseMaybeBool(req.body?.isPublic);
+      if (typeof maybePublic === 'boolean') pl.isPublic = maybePublic;
+
+      const maybeEditors = parseMaybeJson(req.body?.allowedEditors);
+      if (Array.isArray(maybeEditors)) pl.allowedEditors = normalizeEditors(maybeEditors);
+
+      const maybeAllowAll = parseMaybeBool(req.body?.allowAnyoneToEdit);
+      if (typeof maybeAllowAll === 'boolean') pl.allowAnyoneToEdit = maybeAllowAll;
+    }
+
+    const maybeSemis = parseMaybeJson(req.body?.semiPlaylists);
+    const maybeTrackIds = parseMaybeJson(req.body?.trackIds);
+    if (maybeSemis !== undefined || maybeTrackIds !== undefined) {
+      const normalized = normalizePlaylistStructureServer(
+        maybeSemis !== undefined ? maybeSemis : pl.semiPlaylists,
+        maybeTrackIds !== undefined ? maybeTrackIds : pl.trackIds
+      );
+      pl.semiPlaylists = normalized.semiPlaylists;
+      pl.trackIds = normalized.trackIds;
+    }
+
+    pl.updatedAt = new Date().toISOString();
+    saveDb();
+    res.json({ playlist: serializePlaylist(pl) });
+  };
+
+  app.patch('/api/playlists/:id', upload.single('cover'), handleUpdatePlaylist);
+  app.put('/api/playlists/:id', upload.single('cover'), handleUpdatePlaylist);
+
+  app.post('/api/playlists/:id/tracks', (req, res) => {
+    const devCheck = checkDevHeader(req, res);
+    if (devCheck.handled) return;
+    const user = getSessionUser(req);
+    if (!devCheck.valid && !user) return res.status(401).json({ error: 'Please sign in.' });
+
     const pl = db.playlists.find((p) => p.id === req.params.id);
     if (!pl) return res.status(404).json({ error: 'Playlist not found.' });
-    if (pl.ownerId !== user.id) {
-      return res.status(403).json({ error: 'You can only edit your own playlists.' });
+    if (!devCheck.valid && !isUserPlaylistEditor(pl, user)) {
+      return res
+        .status(403)
+        .json({ error: 'You do not have permission to edit this playlist.' });
     }
+
     const incomingIds = Array.isArray(req.body?.trackIds)
       ? req.body.trackIds.map(String)
       : req.body?.trackId
       ? [String(req.body.trackId)]
       : [];
-    let changed = false;
-    for (const id of incomingIds) {
-      if (id && !pl.trackIds.includes(id)) {
-        pl.trackIds.push(id);
-        changed = true;
+    const semiPlaylistId = req.body?.semiPlaylistId ? String(req.body.semiPlaylistId) : null;
+
+    let nextSemis = (pl.semiPlaylists || []).map((sp) => ({
+      ...sp,
+      trackIds: [...(sp.trackIds || [])],
+    }));
+    let nextTracks = [...(pl.trackIds || [])];
+
+    if (semiPlaylistId) {
+      const foundSemi = nextSemis.find((sp) => sp.id === semiPlaylistId);
+      if (foundSemi) {
+        nextSemis = nextSemis.map((sp) =>
+          sp.id === semiPlaylistId
+            ? {
+                ...sp,
+                trackIds: Array.from(new Set([...sp.trackIds, ...incomingIds.filter(Boolean)])),
+              }
+            : {
+                ...sp,
+                trackIds: sp.trackIds.filter((id) => !incomingIds.includes(id)),
+              }
+        );
+      }
+    } else {
+      for (const id of incomingIds) {
+        if (id && !nextTracks.includes(id)) {
+          nextTracks.push(id);
+        }
       }
     }
-    if (changed) {
-      pl.updatedAt = new Date().toISOString();
-      saveDb();
-    }
-    res.json({ playlist: pl });
+
+    const normalized = normalizePlaylistStructureServer(nextSemis, nextTracks);
+    pl.semiPlaylists = normalized.semiPlaylists;
+    pl.trackIds = normalized.trackIds;
+    pl.updatedAt = new Date().toISOString();
+    saveDb();
+    res.json({ playlist: serializePlaylist(pl) });
   });
 
   app.put('/api/playlists/:id/tracks', (req, res) => {
+    const devCheck = checkDevHeader(req, res);
+    if (devCheck.handled) return;
     const user = getSessionUser(req);
-    if (!user) return res.status(401).json({ error: 'Please sign in.' });
+    if (!devCheck.valid && !user) return res.status(401).json({ error: 'Please sign in.' });
+
     const pl = db.playlists.find((p) => p.id === req.params.id);
     if (!pl) return res.status(404).json({ error: 'Playlist not found.' });
-    if (pl.ownerId !== user.id) {
-      return res.status(403).json({ error: 'You can only edit your own playlists.' });
+    if (!devCheck.valid && !isUserPlaylistEditor(pl, user)) {
+      return res
+        .status(403)
+        .json({ error: 'You do not have permission to edit this playlist.' });
     }
+
     if (Array.isArray(req.body?.trackIds)) {
-      pl.trackIds = req.body.trackIds.map(String);
+      const normalized = normalizePlaylistStructureServer(
+        pl.semiPlaylists,
+        req.body.trackIds.map(String)
+      );
+      pl.semiPlaylists = normalized.semiPlaylists;
+      pl.trackIds = normalized.trackIds;
       pl.updatedAt = new Date().toISOString();
       saveDb();
     }
-    res.json({ playlist: pl });
+    res.json({ playlist: serializePlaylist(pl) });
   });
 
   app.delete('/api/playlists/:id/tracks/:trackId', (req, res) => {
+    const devCheck = checkDevHeader(req, res);
+    if (devCheck.handled) return;
     const user = getSessionUser(req);
-    if (!user) return res.status(401).json({ error: 'Please sign in.' });
+    if (!devCheck.valid && !user) return res.status(401).json({ error: 'Please sign in.' });
+
     const pl = db.playlists.find((p) => p.id === req.params.id);
     if (!pl) return res.status(404).json({ error: 'Playlist not found.' });
-    if (pl.ownerId !== user.id) {
-      return res.status(403).json({ error: 'You can only edit your own playlists.' });
+    if (!devCheck.valid && !isUserPlaylistEditor(pl, user)) {
+      return res
+        .status(403)
+        .json({ error: 'You do not have permission to edit this playlist.' });
     }
-    pl.trackIds = pl.trackIds.filter((id) => id !== req.params.trackId);
+
+    const cleanedSemis = (pl.semiPlaylists || []).map((sp) => ({
+      ...sp,
+      trackIds: (sp.trackIds || []).filter((id) => id !== req.params.trackId),
+    }));
+    const cleanedTracks = (pl.trackIds || []).filter((id) => id !== req.params.trackId);
+    const normalized = normalizePlaylistStructureServer(cleanedSemis, cleanedTracks);
+    pl.semiPlaylists = normalized.semiPlaylists;
+    pl.trackIds = normalized.trackIds;
     pl.updatedAt = new Date().toISOString();
     saveDb();
-    res.json({ playlist: pl });
+    res.json({ playlist: serializePlaylist(pl) });
   });
 
   app.delete('/api/playlists/:id', (req, res) => {
@@ -654,14 +1061,10 @@ export function createMusicApiApp() {
     if (idx === -1) return res.status(404).json({ error: 'Playlist not found.' });
     const pl = db.playlists[idx];
 
-    const devHeader = req.headers['x-dev-passcode'];
-    let isDev = false;
-    if (devHeader) {
-      isDev = verifyDevPasscodeServer(String(devHeader));
-      if (!isDev) return res.status(403).json({ error: 'Invalid Developer Mode passcode.' });
-    }
+    const devCheck = checkDevHeader(req, res);
+    if (devCheck.handled) return;
 
-    if (!isDev) {
+    if (!devCheck.valid) {
       const user = getSessionUser(req);
       if (!user || user.id !== pl.ownerId) {
         return res.status(403).json({ error: 'You can only delete your own playlists.' });
@@ -669,6 +1072,212 @@ export function createMusicApiApp() {
     }
 
     db.playlists.splice(idx, 1);
+    if (pl.storedCoverFile) {
+      fs.unlink(path.join(UPLOADS_DIR, pl.storedCoverFile), () => {});
+    }
+    saveDb();
+    res.json({ ok: true });
+  });
+
+  // ================= COMMUNITY POSTS ROUTES =================
+  app.get('/api/posts', (req, res) => {
+    const user = getSessionUser(req);
+    const list = [...(db.posts || [])].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+    res.json({ posts: list.map((p) => serializePost(p, user?.id || null)) });
+  });
+
+  app.post('/api/posts', (req, res) => {
+    const user = getSessionUser(req);
+    if (!user) return res.status(401).json({ error: 'Please sign in to publish a post.' });
+    const body = String(req.body?.body || '').trim();
+    if (!body) return res.status(400).json({ error: 'Post message cannot be empty.' });
+    const post = {
+      id: `post-${crypto.randomBytes(10).toString('hex')}`,
+      title: String(req.body?.title || '').trim() || 'Cosmic Thought',
+      body,
+      category: String(req.body?.category || '').trim() || 'General',
+      attachedTrackId: req.body?.attachedTrackId ? String(req.body.attachedTrackId) : null,
+      authorId: user.id,
+      authorUsername: user.username,
+      seedLikes: 0,
+      likedBy: [],
+      comments: [],
+      createdAt: new Date().toISOString(),
+    };
+    db.posts = db.posts || [];
+    db.posts.push(post);
+    saveDb();
+    res.status(201).json({ post: serializePost(post, user.id) });
+  });
+
+  app.post('/api/posts/:id/like', (req, res) => {
+    const user = getSessionUser(req);
+    if (!user) return res.status(401).json({ error: 'Please sign in to like posts.' });
+    const post = (db.posts || []).find((p) => p.id === req.params.id);
+    if (!post) return res.status(404).json({ error: 'Post not found.' });
+    const set = new Set(post.likedBy || []);
+    if (set.has(user.id)) set.delete(user.id);
+    else set.add(user.id);
+    post.likedBy = Array.from(set);
+    saveDb();
+    res.json({ post: serializePost(post, user.id) });
+  });
+
+  app.post('/api/posts/:id/comments', (req, res) => {
+    const user = getSessionUser(req);
+    if (!user) return res.status(401).json({ error: 'Please sign in to comment.' });
+    const post = (db.posts || []).find((p) => p.id === req.params.id);
+    if (!post) return res.status(404).json({ error: 'Post not found.' });
+    const body = String(req.body?.body || '').trim();
+    if (!body) return res.status(400).json({ error: 'Comment cannot be empty.' });
+    post.comments = post.comments || [];
+    post.comments.push({
+      id: `cmt-${crypto.randomBytes(8).toString('hex')}`,
+      authorId: user.id,
+      authorUsername: user.username,
+      body,
+      createdAt: new Date().toISOString(),
+    });
+    saveDb();
+    res.json({ post: serializePost(post, user.id) });
+  });
+
+  app.delete('/api/posts/:id', (req, res) => {
+    const idx = (db.posts || []).findIndex((p) => p.id === req.params.id);
+    if (idx === -1) return res.status(404).json({ error: 'Post not found.' });
+    const post = db.posts[idx];
+
+    const devCheck = checkDevHeader(req, res);
+    if (devCheck.handled) return;
+
+    if (!devCheck.valid) {
+      const user = getSessionUser(req);
+      if (!user || user.id !== post.authorId) {
+        return res.status(403).json({ error: 'You can only delete your own posts.' });
+      }
+    }
+    db.posts.splice(idx, 1);
+    saveDb();
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/posts/:id/comments/:commentId', (req, res) => {
+    const post = (db.posts || []).find((p) => p.id === req.params.id);
+    if (!post) return res.status(404).json({ error: 'Post not found.' });
+    const target = (post.comments || []).find((c) => c.id === req.params.commentId);
+    if (!target) return res.status(404).json({ error: 'Comment not found.' });
+
+    const devCheck = checkDevHeader(req, res);
+    if (devCheck.handled) return;
+
+    const user = getSessionUser(req);
+    if (!devCheck.valid && (!user || user.id !== target.authorId)) {
+      return res.status(403).json({ error: 'You can only delete your own comments.' });
+    }
+    post.comments = post.comments.filter((c) => c.id !== req.params.commentId);
+    saveDb();
+    res.json({ post: serializePost(post, user?.id || null) });
+  });
+
+  // ================= MUSIC NEEDED / REQUESTS ROUTES =================
+  app.get('/api/requests', (req, res) => {
+    const user = getSessionUser(req);
+    const list = [...(db.requests || [])].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+    res.json({ requests: list.map((r) => serializeRequest(r, user?.id || null)) });
+  });
+
+  app.post('/api/requests', (req, res) => {
+    const user = getSessionUser(req);
+    if (!user) return res.status(401).json({ error: 'Please sign in to request music.' });
+    const title = String(req.body?.title || '').trim();
+    if (!title) return res.status(400).json({ error: 'Song or album title is required.' });
+    const rec = {
+      id: `req-${crypto.randomBytes(10).toString('hex')}`,
+      title,
+      artist: String(req.body?.artist || '').trim() || 'Unknown Artist',
+      genre: String(req.body?.genre || '').trim() || 'Cosmic',
+      notes: String(req.body?.notes || '').trim(),
+      requesterId: user.id,
+      requesterUsername: user.username,
+      seedUpvotes: 0,
+      upvotedBy: [user.id],
+      status: 'open',
+      fulfilledTrackId: null,
+      fulfilledByUsername: null,
+      createdAt: new Date().toISOString(),
+    };
+    db.requests = db.requests || [];
+    db.requests.push(rec);
+    saveDb();
+    res.status(201).json({ request: serializeRequest(rec, user.id) });
+  });
+
+  app.post('/api/requests/:id/upvote', (req, res) => {
+    const user = getSessionUser(req);
+    if (!user) return res.status(401).json({ error: 'Please sign in to upvote.' });
+    const rec = (db.requests || []).find((r) => r.id === req.params.id);
+    if (!rec) return res.status(404).json({ error: 'Request not found.' });
+    const set = new Set(rec.upvotedBy || []);
+    if (set.has(user.id)) set.delete(user.id);
+    else set.add(user.id);
+    rec.upvotedBy = Array.from(set);
+    saveDb();
+    res.json({ request: serializeRequest(rec, user.id) });
+  });
+
+  app.post('/api/requests/:id/fulfill', (req, res) => {
+    const rec = (db.requests || []).find((r) => r.id === req.params.id);
+    if (!rec) return res.status(404).json({ error: 'Request not found.' });
+
+    const devCheck = checkDevHeader(req, res);
+    if (devCheck.handled) return;
+    const user = getSessionUser(req);
+    if (!devCheck.valid && !user) {
+      return res.status(401).json({ error: 'Please sign in to mark music as added.' });
+    }
+
+    rec.status = 'added';
+    rec.fulfilledTrackId = req.body?.fulfilledTrackId ? String(req.body.fulfilledTrackId) : null;
+    rec.fulfilledByUsername = user?.username || 'Developer';
+    saveDb();
+    res.json({ request: serializeRequest(rec, user?.id || null) });
+  });
+
+  app.post('/api/requests/:id/reopen', (req, res) => {
+    const rec = (db.requests || []).find((r) => r.id === req.params.id);
+    if (!rec) return res.status(404).json({ error: 'Request not found.' });
+
+    const devCheck = checkDevHeader(req, res);
+    if (devCheck.handled) return;
+    const user = getSessionUser(req);
+    if (!devCheck.valid && (!user || user.id !== rec.requesterId)) {
+      return res.status(403).json({ error: 'Only the requester or Developer Mode can reopen.' });
+    }
+
+    rec.status = 'open';
+    rec.fulfilledTrackId = null;
+    rec.fulfilledByUsername = null;
+    saveDb();
+    res.json({ request: serializeRequest(rec, user?.id || null) });
+  });
+
+  app.delete('/api/requests/:id', (req, res) => {
+    const idx = (db.requests || []).findIndex((r) => r.id === req.params.id);
+    if (idx === -1) return res.status(404).json({ error: 'Request not found.' });
+    const rec = db.requests[idx];
+
+    const devCheck = checkDevHeader(req, res);
+    if (devCheck.handled) return;
+    const user = getSessionUser(req);
+    if (!devCheck.valid && (!user || user.id !== rec.requesterId)) {
+      return res.status(403).json({ error: 'You can only delete your own music requests.' });
+    }
+
+    db.requests.splice(idx, 1);
     saveDb();
     res.json({ ok: true });
   });

@@ -3,7 +3,9 @@ import {
   Compass,
   Disc3,
   ListMusic,
+  ListPlus,
   LogOut,
+  MessageSquare,
   Radio,
   Search,
   Shield,
@@ -11,13 +13,20 @@ import {
   Sparkles,
   Upload,
   User as UserIcon,
+  UserCheck,
   X,
 } from 'lucide-react';
 import { StorageMode, User } from '../types';
 import { getUserConstellationColor } from '../utils/galaxyArt';
 import { StreamMode } from './GalaxyStreamsView';
 
-export type ActiveTab = 'discover' | 'streams' | 'playlists' | 'my-uploads';
+export type ActiveTab =
+  | 'discover'
+  | 'streams'
+  | 'playlists'
+  | 'community'
+  | 'requests'
+  | 'my-uploads';
 
 interface NavbarProps {
   activeTab: ActiveTab;
@@ -28,6 +37,8 @@ interface NavbarProps {
   onOpenAuth: () => void;
   onLogout: () => void;
   onOpenUpload: () => void;
+  onOpenEditPermissions: () => void;
+  openRequestsCount: number;
   isDevMode: boolean;
   onOpenDevModal: () => void;
   storageMode: StorageMode;
@@ -43,6 +54,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenAuth,
   onLogout,
   onOpenUpload,
+  onOpenEditPermissions,
+  openRequestsCount,
   isDevMode,
   onOpenDevModal,
   storageMode,
@@ -54,7 +67,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   return (
     <header className="sticky top-0 z-30 border-b border-purple-400/15 bg-[#08061a]/85 backdrop-blur-xl">
-      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
+      <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
         {/* Brand Emblem */}
         <button
           type="button"
@@ -104,12 +117,12 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
         </button>
 
-        {/* Navigation Tabs (Mobile Horizontal Touch Scroll + Desktop Pill Bar) */}
-        <nav className="order-3 flex w-full items-center gap-1 overflow-x-auto rounded-2xl border border-purple-400/15 bg-[#120d30]/75 p-1 lg:order-2 lg:w-auto">
+        {/* Navigation Tabs */}
+        <nav className="order-3 flex w-full items-center gap-1 overflow-x-auto rounded-2xl border border-purple-400/15 bg-[#120d30]/75 p-1 xl:order-2 xl:w-auto">
           <button
             type="button"
             onClick={() => onTabChange('discover')}
-            className={`flex flex-1 shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium transition sm:px-3.5 sm:py-1.5 sm:text-sm lg:flex-initial ${
+            className={`flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition sm:text-sm ${
               activeTab === 'discover'
                 ? 'bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white shadow-sm shadow-purple-900/50'
                 : 'text-purple-200/75 hover:bg-purple-500/10 hover:text-white'
@@ -122,14 +135,14 @@ export const Navbar: React.FC<NavbarProps> = ({
           <button
             type="button"
             onClick={() => onTabChange('streams')}
-            className={`flex flex-1 shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium transition sm:px-3.5 sm:py-1.5 sm:text-sm lg:flex-initial ${
+            className={`flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition sm:text-sm ${
               activeTab === 'streams'
                 ? 'bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white shadow-sm shadow-purple-900/50'
                 : 'text-purple-200/75 hover:bg-purple-500/10 hover:text-white'
             }`}
           >
             <Radio className="h-4 w-4 shrink-0 text-sky-300" />
-            <span>Galaxy Streams</span>
+            <span>Streams</span>
             {streamMode !== 'none' && (
               <span className="h-2 w-2 rounded-full bg-sky-300" />
             )}
@@ -138,7 +151,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           <button
             type="button"
             onClick={() => onTabChange('playlists')}
-            className={`flex flex-1 shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium transition sm:px-3.5 sm:py-1.5 sm:text-sm lg:flex-initial ${
+            className={`flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition sm:text-sm ${
               activeTab === 'playlists'
                 ? 'bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white shadow-sm shadow-purple-900/50'
                 : 'text-purple-200/75 hover:bg-purple-500/10 hover:text-white'
@@ -148,12 +161,43 @@ export const Navbar: React.FC<NavbarProps> = ({
             <span>Playlists</span>
           </button>
 
+          <button
+            type="button"
+            onClick={() => onTabChange('community')}
+            className={`flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition sm:text-sm ${
+              activeTab === 'community'
+                ? 'bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white shadow-sm shadow-purple-900/50'
+                : 'text-purple-200/75 hover:bg-purple-500/10 hover:text-white'
+            }`}
+          >
+            <MessageSquare className="h-4 w-4 shrink-0 text-indigo-300" />
+            <span>Community</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onTabChange('requests')}
+            className={`flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition sm:text-sm ${
+              activeTab === 'requests'
+                ? 'bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white shadow-sm shadow-purple-900/50'
+                : 'text-purple-200/75 hover:bg-purple-500/10 hover:text-white'
+            }`}
+          >
+            <ListPlus className="h-4 w-4 shrink-0 text-amber-300" />
+            <span>Music Needed</span>
+            {openRequestsCount > 0 && (
+              <span className="rounded-full bg-amber-400/25 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
+                {openRequestsCount}
+              </span>
+            )}
+          </button>
+
           {currentUser && (
             <button
               type="button"
               onClick={() => onTabChange('my-uploads')}
-              className={`flex flex-1 shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium transition sm:px-3.5 sm:py-1.5 sm:text-sm lg:flex-initial ${
-                activeTab === 'my-uploads'
+              className={`flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition sm:text-sm ${
+              activeTab === 'my-uploads'
                   ? 'bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white shadow-sm shadow-purple-900/50'
                   : 'text-purple-200/75 hover:bg-purple-500/10 hover:text-white'
               }`}
@@ -165,16 +209,16 @@ export const Navbar: React.FC<NavbarProps> = ({
         </nav>
 
         {/* Search + Actions */}
-        <div className="order-2 flex items-center gap-1.5 sm:gap-2.5 lg:order-3">
-          <div className="relative hidden xl:block">
+        <div className="order-2 flex items-center gap-1.5 sm:gap-2 xl:order-3">
+          <div className="relative hidden 2xl:block">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-purple-300/60" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Search tracks, @uploaders..."
+              placeholder="Search songs, @uploaders..."
               aria-label="Search music tracks"
-              className="w-52 rounded-xl border border-purple-400/20 bg-[#120d31]/80 py-1.5 pl-8 pr-7 text-xs text-purple-50 placeholder-purple-300/45 focus:border-sky-400/60 focus:outline-none"
+              className="w-48 rounded-xl border border-purple-400/20 bg-[#120d31]/80 py-1.5 pl-8 pr-7 text-xs text-purple-50 placeholder-purple-300/45 focus:border-sky-400/60 focus:outline-none"
             />
             {searchQuery && (
               <button
@@ -197,6 +241,19 @@ export const Navbar: React.FC<NavbarProps> = ({
             <Upload className="h-4 w-4" />
             <span className="hidden sm:inline">Upload</span>
           </button>
+
+          {currentUser && (
+            <button
+              type="button"
+              onClick={onOpenEditPermissions}
+              title="Configure who can edit your music uploads"
+              aria-label="Configure edit permissions"
+              className="flex min-h-9 items-center gap-1 rounded-xl border border-purple-400/25 bg-[#130e33]/80 px-2.5 py-2 text-xs font-medium text-purple-200 transition hover:border-sky-400/50 hover:text-white"
+            >
+              <UserCheck className="h-4 w-4 text-sky-300" />
+              <span className="hidden lg:inline">Permissions</span>
+            </button>
+          )}
 
           {/* Developer Mode Button */}
           <button
@@ -264,38 +321,12 @@ export const Navbar: React.FC<NavbarProps> = ({
         </div>
       </div>
 
-      {/* Mobile & Tablet Search Bar */}
-      {(activeTab === 'discover' || activeTab === 'my-uploads') && (
-        <div className="border-t border-purple-400/10 px-3 py-2 sm:px-6 xl:hidden">
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-purple-300/60" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Search song titles, artists, genres, or @uploaders..."
-              aria-label="Search music tracks mobile"
-              className="w-full rounded-xl border border-purple-400/20 bg-[#120d31]/80 py-2 pl-8 pr-8 text-base text-purple-50 placeholder-purple-300/45 focus:border-sky-400/60 focus:outline-none sm:text-xs"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => onSearchChange('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-purple-300/60 hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
       {/* Developer Mode Banner Strip */}
       {isDevMode && (
         <div className="border-t border-sky-400/25 bg-gradient-to-r from-sky-950/80 via-indigo-950/85 to-purple-950/80 px-3 py-1.5 text-center text-[11px] text-sky-200 sm:text-xs">
           <span className="inline-flex items-center gap-1.5 font-medium">
             <Sparkles className="h-3.5 w-3.5 shrink-0 text-sky-300" />
-            Developer Mode Unlocked — Free editing & deletion enabled on all tracks.
+            Developer Mode Unlocked — Free editing & moderation enabled across tracks, playlists, posts & requests.
           </span>
         </div>
       )}

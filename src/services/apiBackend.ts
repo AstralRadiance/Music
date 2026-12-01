@@ -1,9 +1,14 @@
 import {
   AuthSession,
+  CommunityPost,
+  CreateCommunityPostInput,
+  CreateMusicRequestInput,
   CreatePlaylistInput,
   MusicBackend,
+  MusicRequest,
   Playlist,
   Track,
+  UpdatePlaylistInput,
   UpdateTrackInput,
   UploadTrackInput,
   VoteValue,
@@ -96,6 +101,8 @@ export class ApiBackend implements MusicBackend {
     form.append('genre', input.genre);
     form.append('description', input.description);
     form.append('duration', String(input.duration || 0));
+    form.append('allowedEditors', JSON.stringify(input.allowedEditors || []));
+    form.append('allowAnyoneToEdit', String(Boolean(input.allowAnyoneToEdit)));
     form.append('audio', input.audioFile);
     if (input.coverFile) {
       form.append('cover', input.coverFile);
@@ -117,22 +124,55 @@ export class ApiBackend implements MusicBackend {
     if (options?.devPasscode) {
       headers['X-Dev-Passcode'] = options.devPasscode;
     }
+
+    let body: BodyInit;
+    if (input.coverFile) {
+      const form = new FormData();
+      form.append('title', input.title);
+      form.append('artist', input.artist);
+      form.append('genre', input.genre);
+      if (typeof input.description === 'string') {
+        form.append('description', input.description);
+      }
+      if (Array.isArray(input.allowedEditors)) {
+        form.append('allowedEditors', JSON.stringify(input.allowedEditors));
+      }
+      if (typeof input.allowAnyoneToEdit === 'boolean') {
+        form.append('allowAnyoneToEdit', String(input.allowAnyoneToEdit));
+      }
+      form.append('cover', input.coverFile);
+      body = form;
+    } else {
+      body = JSON.stringify({
+        title: input.title,
+        artist: input.artist,
+        genre: input.genre,
+        description: input.description,
+        removeCover: input.removeCover,
+        allowedEditors: input.allowedEditors,
+        allowAnyoneToEdit: input.allowAnyoneToEdit,
+      });
+    }
+
     const res = await this.request<{ track: Track }>(
       `/tracks/${encodeURIComponent(trackId)}`,
       {
         method: 'PATCH',
         headers,
-        body: JSON.stringify(input),
+        body,
       }
     );
     return res.track;
   }
 
   async voteTrack(trackId: string, vote: VoteValue): Promise<Track> {
-    const res = await this.request<{ track: Track }>(`/tracks/${encodeURIComponent(trackId)}/vote`, {
-      method: 'POST',
-      body: JSON.stringify({ vote }),
-    });
+    const res = await this.request<{ track: Track }>(
+      `/tracks/${encodeURIComponent(trackId)}/vote`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ vote }),
+      }
+    );
     return res.track;
   }
 
@@ -153,23 +193,119 @@ export class ApiBackend implements MusicBackend {
   }
 
   async createPlaylist(input: CreatePlaylistInput): Promise<Playlist> {
+    let body: BodyInit;
+    if (input.coverFile) {
+      const form = new FormData();
+      form.append('name', input.name);
+      form.append('description', input.description);
+      form.append('isPublic', String(input.isPublic));
+      if (input.initialTrackId) form.append('initialTrackId', input.initialTrackId);
+      if (input.initialTrackIds) {
+        form.append('initialTrackIds', JSON.stringify(input.initialTrackIds));
+      }
+      if (input.allowedEditors) {
+        form.append('allowedEditors', JSON.stringify(input.allowedEditors));
+      }
+      if (typeof input.allowAnyoneToEdit === 'boolean') {
+        form.append('allowAnyoneToEdit', String(input.allowAnyoneToEdit));
+      }
+      if (input.semiPlaylists) {
+        form.append('semiPlaylists', JSON.stringify(input.semiPlaylists));
+      }
+      form.append('cover', input.coverFile);
+      body = form;
+    } else {
+      body = JSON.stringify({
+        name: input.name,
+        description: input.description,
+        isPublic: input.isPublic,
+        allowedEditors: input.allowedEditors,
+        allowAnyoneToEdit: input.allowAnyoneToEdit,
+        semiPlaylists: input.semiPlaylists,
+        initialTrackId: input.initialTrackId,
+        initialTrackIds: input.initialTrackIds,
+      });
+    }
+
     const res = await this.request<{ playlist: Playlist }>('/playlists', {
       method: 'POST',
-      body: JSON.stringify(input),
+      body,
     });
     return res.playlist;
   }
 
-  async addTrackToPlaylist(playlistId: string, trackId: string): Promise<Playlist> {
-    return this.addTracksToPlaylist(playlistId, [trackId]);
+  async updatePlaylist(
+    playlistId: string,
+    input: UpdatePlaylistInput,
+    options?: { devPasscode?: string }
+  ): Promise<Playlist> {
+    const headers: Record<string, string> = {};
+    if (options?.devPasscode) {
+      headers['X-Dev-Passcode'] = options.devPasscode;
+    }
+
+    let body: BodyInit;
+    if (input.coverFile) {
+      const form = new FormData();
+      if (typeof input.name === 'string') form.append('name', input.name);
+      if (typeof input.description === 'string') form.append('description', input.description);
+      if (typeof input.isPublic === 'boolean') form.append('isPublic', String(input.isPublic));
+      if (Array.isArray(input.allowedEditors)) {
+        form.append('allowedEditors', JSON.stringify(input.allowedEditors));
+      }
+      if (typeof input.allowAnyoneToEdit === 'boolean') {
+        form.append('allowAnyoneToEdit', String(input.allowAnyoneToEdit));
+      }
+      if (input.semiPlaylists !== undefined) {
+        form.append('semiPlaylists', JSON.stringify(input.semiPlaylists));
+      }
+      if (input.trackIds !== undefined) {
+        form.append('trackIds', JSON.stringify(input.trackIds));
+      }
+      form.append('cover', input.coverFile);
+      body = form;
+    } else {
+      body = JSON.stringify({
+        name: input.name,
+        description: input.description,
+        isPublic: input.isPublic,
+        removeCover: input.removeCover,
+        allowedEditors: input.allowedEditors,
+        allowAnyoneToEdit: input.allowAnyoneToEdit,
+        semiPlaylists: input.semiPlaylists,
+        trackIds: input.trackIds,
+      });
+    }
+
+    const res = await this.request<{ playlist: Playlist }>(
+      `/playlists/${encodeURIComponent(playlistId)}`,
+      {
+        method: 'PATCH',
+        headers,
+        body,
+      }
+    );
+    return res.playlist;
   }
 
-  async addTracksToPlaylist(playlistId: string, trackIds: string[]): Promise<Playlist> {
+  async addTrackToPlaylist(
+    playlistId: string,
+    trackId: string,
+    semiPlaylistId?: string | null
+  ): Promise<Playlist> {
+    return this.addTracksToPlaylist(playlistId, [trackId], semiPlaylistId);
+  }
+
+  async addTracksToPlaylist(
+    playlistId: string,
+    trackIds: string[],
+    semiPlaylistId?: string | null
+  ): Promise<Playlist> {
     const res = await this.request<{ playlist: Playlist }>(
       `/playlists/${encodeURIComponent(playlistId)}/tracks`,
       {
         method: 'POST',
-        body: JSON.stringify({ trackIds }),
+        body: JSON.stringify({ trackIds, semiPlaylistId: semiPlaylistId || null }),
       }
     );
     return res.playlist;
@@ -202,6 +338,130 @@ export class ApiBackend implements MusicBackend {
       headers['X-Dev-Passcode'] = options.devPasscode;
     }
     await this.request(`/playlists/${encodeURIComponent(playlistId)}`, {
+      method: 'DELETE',
+      headers,
+    });
+  }
+
+  // Community Posts
+  async listCommunityPosts(): Promise<CommunityPost[]> {
+    const res = await this.request<{ posts: CommunityPost[] }>('/posts');
+    return res.posts;
+  }
+
+  async createCommunityPost(input: CreateCommunityPostInput): Promise<CommunityPost> {
+    const res = await this.request<{ post: CommunityPost }>('/posts', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return res.post;
+  }
+
+  async toggleLikeCommunityPost(postId: string): Promise<CommunityPost> {
+    const res = await this.request<{ post: CommunityPost }>(
+      `/posts/${encodeURIComponent(postId)}/like`,
+      { method: 'POST' }
+    );
+    return res.post;
+  }
+
+  async addCommunityComment(postId: string, body: string): Promise<CommunityPost> {
+    const res = await this.request<{ post: CommunityPost }>(
+      `/posts/${encodeURIComponent(postId)}/comments`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ body }),
+      }
+    );
+    return res.post;
+  }
+
+  async deleteCommunityPost(
+    postId: string,
+    options?: { devPasscode?: string }
+  ): Promise<void> {
+    const headers: Record<string, string> = {};
+    if (options?.devPasscode) headers['X-Dev-Passcode'] = options.devPasscode;
+    await this.request(`/posts/${encodeURIComponent(postId)}`, {
+      method: 'DELETE',
+      headers,
+    });
+  }
+
+  async deleteCommunityComment(
+    postId: string,
+    commentId: string,
+    options?: { devPasscode?: string }
+  ): Promise<CommunityPost> {
+    const headers: Record<string, string> = {};
+    if (options?.devPasscode) headers['X-Dev-Passcode'] = options.devPasscode;
+    const res = await this.request<{ post: CommunityPost }>(
+      `/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`,
+      { method: 'DELETE', headers }
+    );
+    return res.post;
+  }
+
+  // Music Requests / Needed Music
+  async listMusicRequests(): Promise<MusicRequest[]> {
+    const res = await this.request<{ requests: MusicRequest[] }>('/requests');
+    return res.requests;
+  }
+
+  async createMusicRequest(input: CreateMusicRequestInput): Promise<MusicRequest> {
+    const res = await this.request<{ request: MusicRequest }>('/requests', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return res.request;
+  }
+
+  async toggleUpvoteMusicRequest(requestId: string): Promise<MusicRequest> {
+    const res = await this.request<{ request: MusicRequest }>(
+      `/requests/${encodeURIComponent(requestId)}/upvote`,
+      { method: 'POST' }
+    );
+    return res.request;
+  }
+
+  async fulfillMusicRequest(
+    requestId: string,
+    fulfilledTrackId?: string | null,
+    options?: { devPasscode?: string }
+  ): Promise<MusicRequest> {
+    const headers: Record<string, string> = {};
+    if (options?.devPasscode) headers['X-Dev-Passcode'] = options.devPasscode;
+    const res = await this.request<{ request: MusicRequest }>(
+      `/requests/${encodeURIComponent(requestId)}/fulfill`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ fulfilledTrackId: fulfilledTrackId || null }),
+      }
+    );
+    return res.request;
+  }
+
+  async reopenMusicRequest(
+    requestId: string,
+    options?: { devPasscode?: string }
+  ): Promise<MusicRequest> {
+    const headers: Record<string, string> = {};
+    if (options?.devPasscode) headers['X-Dev-Passcode'] = options.devPasscode;
+    const res = await this.request<{ request: MusicRequest }>(
+      `/requests/${encodeURIComponent(requestId)}/reopen`,
+      { method: 'POST', headers }
+    );
+    return res.request;
+  }
+
+  async deleteMusicRequest(
+    requestId: string,
+    options?: { devPasscode?: string }
+  ): Promise<void> {
+    const headers: Record<string, string> = {};
+    if (options?.devPasscode) headers['X-Dev-Passcode'] = options.devPasscode;
+    await this.request(`/requests/${encodeURIComponent(requestId)}`, {
       method: 'DELETE',
       headers,
     });
