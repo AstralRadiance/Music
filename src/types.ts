@@ -43,6 +43,13 @@ export interface UploadTrackInput {
   duration: number;
 }
 
+export interface UpdateTrackInput {
+  title: string;
+  artist: string;
+  genre: string;
+  description?: string;
+}
+
 export interface Playlist {
   id: string;
   name: string;
@@ -77,6 +84,11 @@ export interface MusicBackend {
 
   listTracks(): Promise<Track[]>;
   uploadTrack(input: UploadTrackInput): Promise<Track>;
+  updateTrack(
+    trackId: string,
+    input: UpdateTrackInput,
+    options?: { devPasscode?: string }
+  ): Promise<Track>;
   voteTrack(trackId: string, vote: VoteValue): Promise<Track>;
   deleteTrack(trackId: string, options?: { devPasscode?: string }): Promise<void>;
 

@@ -4,6 +4,7 @@ import {
   MusicBackend,
   Playlist,
   Track,
+  UpdateTrackInput,
   UploadTrackInput,
   User,
   VoteValue,
@@ -377,6 +378,59 @@ export class IndexedDbBackend implements MusicBackend {
     });
 
     return this.hydrateTrack(rec, session.user.id);
+  }
+
+  async updateTrack(
+    trackId: string,
+    input: UpdateTrackInput,
+    options?: { devPasscode?: string }
+  ): Promise<Track> {
+    const session = await this.getCurrentSession();
+    let isDevAuthorized = false;
+
+    if (options?.devPasscode) {
+      isDevAuthorized = await verifyDeveloperPasscode(options.devPasscode);
+      if (!isDevAuthorized) {
+        throw new Error('Invalid Developer Mode passcode.');
+      }
+    }
+
+    const cleanTitle = input.title.trim();
+    if (!cleanTitle) {
+      throw new Error('Track title cannot be empty.');
+    }
+
+    const db = await this.openDb();
+    const updatedRec = await new Promise<StoredTrack>((resolve, reject) => {
+      const tx = db.transaction('tracks', 'readwrite');
+      const store = tx.objectStore('tracks');
+      const req = store.get(trackId);
+      req.onsuccess = () => {
+        const rec = req.result as StoredTrack | undefined;
+        if (!rec) {
+          reject(new Error('Track not found.'));
+          return;
+        }
+        if (!isDevAuthorized) {
+          if (!session || session.user.id !== rec.uploaderId) {
+            reject(new Error('You can only edit music files that you uploaded.'));
+            return;
+          }
+        }
+        rec.title = cleanTitle;
+        rec.artist = input.artist.trim() || rec.uploaderUsername;
+        rec.genre = input.genre.trim() || 'Cosmic';
+        if (typeof input.description === 'string') {
+          rec.description = input.description.trim();
+        }
+        store.put(rec);
+        tx.oncomplete = () => resolve(rec);
+      };
+      req.onerror = () => reject(req.error);
+      tx.onerror = () => reject(tx.error || new Error('Update failed.'));
+    });
+
+    return this.hydrateTrack(updatedRec, session?.user.id ?? null);
   }
 
   async voteTrack(trackId: string, vote: VoteValue): Promise<Track> {

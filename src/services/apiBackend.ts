@@ -4,6 +4,7 @@ import {
   MusicBackend,
   Playlist,
   Track,
+  UpdateTrackInput,
   UploadTrackInput,
   VoteValue,
 } from '../types';
@@ -104,6 +105,26 @@ export class ApiBackend implements MusicBackend {
       method: 'POST',
       body: form,
     });
+    return res.track;
+  }
+
+  async updateTrack(
+    trackId: string,
+    input: UpdateTrackInput,
+    options?: { devPasscode?: string }
+  ): Promise<Track> {
+    const headers: Record<string, string> = {};
+    if (options?.devPasscode) {
+      headers['X-Dev-Passcode'] = options.devPasscode;
+    }
+    const res = await this.request<{ track: Track }>(
+      `/tracks/${encodeURIComponent(trackId)}`,
+      {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify(input),
+      }
+    );
     return res.track;
   }
 
