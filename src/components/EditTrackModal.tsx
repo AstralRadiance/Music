@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CheckCircle2,
   Image as ImageIcon,
   Pencil,
   Plus,
@@ -8,13 +9,20 @@ import {
   Sparkles,
   UserCheck,
   X,
+  Zap,
 } from 'lucide-react';
 import { Track, UpdateTrackInput, User } from '../types';
 import {
   canUserEditTrack,
   normalizeEditorUsernames,
 } from '../utils/clientFavourites';
-import { generateGalaxyCoverSvg } from '../utils/galaxyArt';
+import { formatFileSize, generateGalaxyCoverSvg } from '../utils/galaxyArt';
+import {
+  AudioCompressionPreset,
+  compressCoverImageFile,
+  evaluateLowerRatePresetsForTrack,
+  recompressExistingTrackAudio,
+} from '../utils/audioCompressor';
 
 interface EditTrackModalProps {
   track: Track | null;
@@ -25,8 +33,9 @@ interface EditTrackModalProps {
   onSave: (
     trackId: string,
     input: UpdateTrackInput,
-    asDevMode: boolean
-  ) => Promise<void>;
+    asDevMode: boolean,
+    customToast?: string
+  ) => Promise<Track>;
 }
 
 const GENRE_PRESETS = [
@@ -65,11 +74,23 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
   const [allowAnyoneToEdit, setAllowAnyoneToEdit] = useState(false);
   const [editorInput, setEditorInput] = useState('');
 
+  // Lower-rate audio recompression state
+  const [selectedCompression, setSelectedCompression] = useState<
+    'keep' | AudioCompressionPreset
+  >('keep');
+  const [compressingAudio, setCompressingAudio] = useState(false);
+  const [compressionProgress, setCompressionProgress] = useState(0);
+  const [compressionStatus, setCompressionStatus] = useState<{
+    tone: 'success' | 'info';
+    text: string;
+  } | null>(null);
+
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const coverInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Populate form when opening modal for a track
   useEffect(() => {
     if (track) {
       setTitle(track.title);
@@ -85,9 +106,14 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
         if (prev) URL.revokeObjectURL(prev);
         return null;
       });
+      setSelectedCompression('keep');
+      setCompressingAudio(false);
+      setCompressionProgress(0);
+      setCompressionStatus(null);
       setError(null);
     }
-  }, [track]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [track?.id]);
 
   useEffect(() => {
     return () => {
@@ -95,13 +121,24 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
     };
   }, [coverPreview]);
 
+  const rateAnalysis = useMemo(() => {
+    if (!track) {
+      return {
+        currentKbps: null,
+        alreadyAtMinimumRate: false,
+        options: [],
+      };
+    }
+    return evaluateLowerRatePresetsForTrack(track.fileSize, track.duration);
+  }, [track]);
+
   if (!track) return null;
 
   const perms = canUserEditTrack(track, currentUser, isDevMode);
   const canConfigurePerms = perms.canConfigurePermissions || asDevMode;
   const isOwner = Boolean(currentUser && currentUser.id === track.uploaderId);
 
-  const applyCoverFile = (file: File | undefined | null) => {
+  const applyCoverFile = async (file: File | undefined | null) => {
     if (!file) return;
     if (
       !file.type.startsWith('image/') &&
@@ -110,9 +147,10 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
       setError('Song profile picture must be an image file (PNG, JPG, WebP, GIF).');
       return;
     }
+    const optimized = await compressCoverImageFile(file);
     if (coverPreview) URL.revokeObjectURL(coverPreview);
-    setCoverFile(file);
-    setCoverPreview(URL.createObjectURL(file));
+    setCoverFile(optimized);
+    setCoverPreview(URL.createObjectURL(optimized));
     setRemoveCover(false);
     setError(null);
   };
@@ -129,9 +167,95 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
   const effectiveCoverSrc = coverPreview
     ? coverPreview
     : removeCover
-    ? autoGalaxyFallback
-    : track.coverUrl || autoGalaxyFallback;
+      ? autoGalaxyFallback
+      : track.coverUrl || autoGalaxyFallback;
   const hasCustomCover = Boolean(coverPreview || (!removeCover && track.coverUrl));
+
+  const buildMetadataPayload = (): UpdateTrackInput => {
+    const finalEditors = editorInput.trim()
+      ? normalizeEditorUsernames([...allowedEditors, editorInput])
+      : allowedEditors;
+
+    return {
+      title: title.trim() || track.title,
+      artist: artist.trim(),
+      genre: genre.trim() || 'Cosmic',
+      description: description.trim(),
+      coverFile,
+      removeCover,
+      ...(canConfigurePerms
+        ? {
+            allowedEditors: finalEditors,
+            allowAnyoneToEdit,
+          }
+        : {}),
+    };
+  };
+
+  const handleCompressAudioNow = async () => {
+    if (selectedCompression === 'keep') return;
+    if (!title.trim()) {
+      setError('Song title cannot be empty.');
+      return;
+    }
+
+    setCompressingAudio(true);
+    setCompressionProgress(0.02);
+    setCompressionStatus(null);
+    setError(null);
+
+    try {
+      const result = await recompressExistingTrackAudio(
+        track,
+        selectedCompression,
+        (fraction) => setCompressionProgress(fraction)
+      );
+
+      const isSmaller =
+        result.wasCompressed &&
+        (track.fileSize === 0 || result.finalBytes < track.fileSize);
+
+      if (!isSmaller) {
+        setSelectedCompression('keep');
+        setCompressionStatus({
+          tone: 'info',
+          text: `Already compact (${result.summaryNote}) — kept existing audio untouched.`,
+        });
+        return;
+      }
+
+      const savedLabel = `${formatFileSize(result.originalBytes)} → ${formatFileSize(
+        result.finalBytes
+      )} (-${result.savedPercent}%)`;
+
+      const payload = buildMetadataPayload();
+      await onSave(
+        track.id,
+        {
+          ...payload,
+          audioFile: result.file,
+          duration: result.durationSec || track.duration,
+        },
+        asDevMode || perms.asDevOnly,
+        `Compressed "${payload.title}" (${savedLabel} saved)!`
+      );
+
+      setCoverFile(null);
+      setRemoveCover(false);
+      setSelectedCompression('keep');
+      setCompressionStatus({
+        tone: 'success',
+        text: `Compressed & saved! ${savedLabel} (${result.summaryNote})`,
+      });
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Could not compress track audio.'
+      );
+    } finally {
+      setCompressingAudio(false);
+      setCompressionProgress(0);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -140,38 +264,54 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
       return;
     }
 
-    const finalEditors = editorInput.trim()
-      ? normalizeEditorUsernames([...allowedEditors, editorInput])
-      : allowedEditors;
-
     setSaving(true);
     setError(null);
     try {
+      const payload = buildMetadataPayload();
+      let customToast: string | undefined;
+
+      if (selectedCompression !== 'keep') {
+        setCompressingAudio(true);
+        setCompressionProgress(0.02);
+        const result = await recompressExistingTrackAudio(
+          track,
+          selectedCompression,
+          (fraction) => setCompressionProgress(fraction)
+        );
+        setCompressingAudio(false);
+
+        const isSmaller =
+          result.wasCompressed &&
+          (track.fileSize === 0 || result.finalBytes < track.fileSize);
+
+        if (isSmaller) {
+          payload.audioFile = result.file;
+          payload.duration = result.durationSec || track.duration;
+          customToast = `Updated & compressed "${payload.title}" (${formatFileSize(
+            result.originalBytes
+          )} → ${formatFileSize(result.finalBytes)}, -${result.savedPercent}%)!`;
+        } else {
+          customToast = `Updated "${payload.title}" (audio already optimal: ${result.summaryNote}).`;
+        }
+      }
+
       await onSave(
         track.id,
-        {
-          title: title.trim(),
-          artist: artist.trim(),
-          genre: genre.trim() || 'Cosmic',
-          description: description.trim(),
-          coverFile,
-          removeCover,
-          ...(canConfigurePerms
-            ? {
-                allowedEditors: finalEditors,
-                allowAnyoneToEdit,
-              }
-            : {}),
-        },
-        asDevMode || perms.asDevOnly
+        payload,
+        asDevMode || perms.asDevOnly,
+        customToast
       );
       onClose();
     } catch (err) {
+      setCompressingAudio(false);
       setError(err instanceof Error ? err.message : 'Could not update track.');
     } finally {
       setSaving(false);
+      setCompressionProgress(0);
     }
   };
+
+  const isBusy = saving || compressingAudio;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[#04030d]/85 p-3 sm:p-4 backdrop-blur-md">
@@ -179,8 +319,9 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
         <button
           type="button"
           onClick={onClose}
+          disabled={isBusy}
           aria-label="Close edit track modal"
-          className="absolute right-4 top-4 rounded-xl p-1.5 text-purple-300/70 hover:bg-purple-500/20 hover:text-white"
+          className="absolute right-4 top-4 rounded-xl p-1.5 text-purple-300/70 hover:bg-purple-500/20 hover:text-white disabled:opacity-40"
         >
           <X className="h-5 w-5" />
         </button>
@@ -204,8 +345,8 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
               {asDevMode
                 ? 'Developer Free Edit Track'
                 : isOwner
-                ? 'Edit Your Music Track'
-                : 'Collaborator Edit Track'}
+                  ? 'Edit Your Music Track'
+                  : 'Collaborator Edit Track'}
             </h2>
             <p className="text-xs text-purple-200/75">
               Uploaded by{' '}
@@ -215,8 +356,8 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
               {asDevMode
                 ? ' · Developer Mode'
                 : !isOwner
-                ? ' · Shared Edit Access'
-                : ''}
+                  ? ' · Shared Edit Access'
+                  : ''}
             </p>
           </div>
         </div>
@@ -249,16 +390,17 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
                   {coverFile
                     ? `New image selected: ${coverFile.name}`
                     : hasCustomCover
-                    ? 'Using custom uploaded song picture'
-                    : 'Using procedural cosmic galaxy artwork'}
+                      ? 'Using custom uploaded song picture'
+                      : 'Using procedural cosmic galaxy artwork'}
                 </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  disabled={isBusy}
                   onClick={() => coverInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/45 bg-sky-500/20 px-3 py-1.5 text-xs font-semibold text-sky-100 hover:bg-sky-500/30"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/45 bg-sky-500/20 px-3 py-1.5 text-xs font-semibold text-sky-100 hover:bg-sky-500/30 disabled:opacity-40"
                 >
                   <ImageIcon className="h-3.5 w-3.5 text-sky-300" />
                   <span>Change Picture</span>
@@ -267,13 +409,14 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
                 {hasCustomCover && (
                   <button
                     type="button"
+                    disabled={isBusy}
                     onClick={() => {
                       if (coverPreview) URL.revokeObjectURL(coverPreview);
                       setCoverPreview(null);
                       setCoverFile(null);
                       setRemoveCover(true);
                     }}
-                    className="inline-flex items-center gap-1 rounded-xl border border-purple-400/30 bg-purple-500/10 px-2.5 py-1.5 text-xs font-medium text-purple-200 hover:bg-purple-500/20"
+                    className="inline-flex items-center gap-1 rounded-xl border border-purple-400/30 bg-purple-500/10 px-2.5 py-1.5 text-xs font-medium text-purple-200 hover:bg-purple-500/20 disabled:opacity-40"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
                     <span>Reset to Galaxy Art</span>
@@ -281,6 +424,138 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
                 )}
               </div>
             </div>
+          </div>
+
+          {/* Compress Audio to Lower Rate Panel */}
+          <div className="space-y-2.5 rounded-2xl border border-sky-400/25 bg-[#0b0722]/90 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
+                <Zap className="h-3.5 w-3.5 text-sky-300" />
+                Compress Audio to Lower Rate
+              </span>
+
+              <span className="rounded-full border border-purple-400/30 bg-purple-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-purple-100">
+                {track.fileSize > 0 ? formatFileSize(track.fileSize) : 'Built-in Synth'}
+                {rateAnalysis.currentKbps !== null
+                  ? ` · ~${rateAnalysis.currentKbps} kbps`
+                  : ''}
+              </span>
+            </div>
+
+            {rateAnalysis.alreadyAtMinimumRate ? (
+              <div className="flex items-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-200">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-300" />
+                <span>
+                  This track is already at the lowest ~64 kbps rate (
+                  {formatFileSize(track.fileSize)}) — no further bitrate reduction needed.
+                </span>
+              </div>
+            ) : (
+              <p className="text-[11px] leading-relaxed text-purple-200/80">
+                Shrinks this track only if it isn’t already at or below the selected bitrate, replacing the stored file to free backend space.
+              </p>
+            )}
+
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => setSelectedCompression('keep')}
+                className={`flex flex-col items-start rounded-xl border px-3 py-2 text-left transition ${
+                  selectedCompression === 'keep'
+                    ? 'border-sky-400/60 bg-sky-500/20 text-white'
+                    : 'border-purple-400/20 bg-[#0c0824]/75 text-purple-200/80 hover:border-purple-300/40'
+                }`}
+              >
+                <span className="text-[11px] font-bold">Keep Current Audio</span>
+                <span className="text-[10px] text-purple-300/75">
+                  No recompression
+                </span>
+              </button>
+
+              {rateAnalysis.options.map((opt) => {
+                const disabled = isBusy || !opt.isLowerThanCurrent;
+                const active = selectedCompression === opt.preset.id;
+                const shortLabel =
+                  opt.preset.kbps !== null
+                    ? `${opt.preset.kbps} kbps MP3`
+                    : 'Strip ID3 Bloat Only';
+
+                return (
+                  <button
+                    key={opt.preset.id}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => setSelectedCompression(opt.preset.id)}
+                    className={`flex flex-col items-start rounded-xl border px-3 py-2 text-left transition ${
+                      active
+                        ? 'border-sky-400/60 bg-sky-500/20 text-white'
+                        : !opt.isLowerThanCurrent
+                          ? 'cursor-not-allowed border-purple-400/10 bg-[#08051a]/60 text-purple-400/45'
+                          : 'border-purple-400/20 bg-[#0c0824]/75 text-purple-200/85 hover:border-purple-300/40'
+                    }`}
+                  >
+                    <span className="text-[11px] font-bold">{shortLabel}</span>
+                    <span className="text-[10px] text-purple-300/75">
+                      {!opt.isLowerThanCurrent
+                        ? opt.disabledReason
+                        : opt.estimatedTargetBytes &&
+                            track.fileSize > opt.estimatedTargetBytes
+                          ? `Est. ~${formatFileSize(opt.estimatedTargetBytes)}`
+                          : opt.preset.kbps === null
+                            ? 'Lossless tag cleanup'
+                            : opt.preset.approxMbPerMin}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {compressingAudio && (
+              <div className="space-y-1 pt-1">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-sky-200">
+                  <span>Compressing & verifying audio playback...</span>
+                  <span>{Math.round(compressionProgress * 100)}%</span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-[#08051a]">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-purple-500 via-indigo-500 to-sky-400 transition-all duration-150"
+                    style={{
+                      width: `${Math.max(4, Math.round(compressionProgress * 100))}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {compressionStatus && (
+              <div
+                className={`rounded-xl border px-3 py-2 text-[11px] font-medium ${
+                  compressionStatus.tone === 'success'
+                    ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
+                    : 'border-sky-400/35 bg-sky-500/15 text-sky-200'
+                }`}
+              >
+                {compressionStatus.text}
+              </div>
+            )}
+
+            {selectedCompression !== 'keep' && !compressingAudio && (
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <span className="text-[10px] text-sky-200/80">
+                  Will also apply if you click Save Changes below.
+                </span>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={handleCompressAudioNow}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-sky-400/50 bg-sky-500/25 px-3 py-1.5 text-xs font-bold text-sky-100 hover:bg-sky-500/35 disabled:opacity-50"
+                >
+                  <Zap className="h-3.5 w-3.5 text-sky-300" />
+                  <span>Compress Audio Now</span>
+                </button>
+              </div>
+            )}
           </div>
 
           <div>
@@ -354,7 +629,7 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
 
           {/* Edit Permissions Config (Owner or Dev Mode) */}
           {canConfigurePerms && (
-            <div className="rounded-2xl border border-purple-400/25 bg-[#0b0722]/85 p-3.5 space-y-2.5">
+            <div className="space-y-2.5 rounded-2xl border border-purple-400/25 bg-[#0b0722]/85 p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-purple-100">
                   <UserCheck className="h-3.5 w-3.5 text-sky-300" />
@@ -389,7 +664,7 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
                 <button
                   type="button"
                   onClick={addEditor}
-                  disabled={!editorInput.trim()}
+                  disabled={!editorInput.trim() || isBusy}
                   className="inline-flex items-center gap-1 rounded-xl border border-sky-400/40 bg-sky-500/20 px-3 py-1.5 text-xs font-semibold text-sky-100 hover:bg-sky-500/30 disabled:opacity-40"
                 >
                   <Plus className="h-3.5 w-3.5" />
@@ -409,7 +684,9 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
                         type="button"
                         onClick={() =>
                           setAllowedEditors((prev) =>
-                            prev.filter((item) => item.toLowerCase() !== u.toLowerCase())
+                            prev.filter(
+                              (item) => item.toLowerCase() !== u.toLowerCase()
+                            )
                           )
                         }
                         className="text-sky-200/75 hover:text-white"
@@ -433,17 +710,26 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl border border-purple-400/25 px-4 py-2.5 text-xs font-semibold text-purple-200 hover:bg-purple-500/15 sm:text-sm"
+              disabled={isBusy}
+              className="rounded-xl border border-purple-400/25 px-4 py-2.5 text-xs font-semibold text-purple-200 hover:bg-purple-500/15 disabled:opacity-40 sm:text-sm"
             >
               Cancel
             </button>
             <button
               type="submit"
-              disabled={saving}
+              disabled={isBusy}
               className="galaxy-btn-primary inline-flex items-center gap-1.5 rounded-xl px-5 py-2.5 text-xs font-bold text-white disabled:opacity-50 sm:text-sm"
             >
               <Sparkles className="h-4 w-4" />
-              <span>{saving ? 'Saving...' : 'Save Changes'}</span>
+              <span>
+                {compressingAudio
+                  ? 'Compressing Audio...'
+                  : saving
+                    ? 'Saving...'
+                    : selectedCompression !== 'keep'
+                      ? 'Compress & Save Changes'
+                      : 'Save Changes'}
+              </span>
             </button>
           </div>
         </form>

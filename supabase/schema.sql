@@ -324,6 +324,8 @@ begin
 end;
 $$;
 
+drop function if exists public.update_track_authorized(uuid, text, text, text, text, text, text, boolean, text[], boolean, text, text);
+
 create or replace function public.update_track_authorized(
   p_track_id uuid,
   p_title text,
@@ -336,7 +338,13 @@ create or replace function public.update_track_authorized(
   p_allowed_editors text[] default null,
   p_allow_anyone_to_edit boolean default null,
   p_token text default null,
-  p_dev_passcode text default null
+  p_dev_passcode text default null,
+  p_audio_url text default null,
+  p_audio_storage_path text default null,
+  p_file_name text default null,
+  p_mime_type text default null,
+  p_file_size bigint default null,
+  p_duration double precision default null
 )
 returns public.tracks
 language plpgsql
@@ -386,11 +394,24 @@ begin
     raise exception 'You do not have permission to edit this music file';
   end if;
 
+  if p_file_size is not null and v_track.file_size > 0 and p_file_size >= v_track.file_size then
+    raise exception 'Compressed audio is not smaller than the current track file';
+  end if;
+
   update public.tracks
   set title = btrim(p_title),
       artist = coalesce(nullif(btrim(p_artist), ''), v_track.uploader_username),
       genre = coalesce(nullif(btrim(p_genre), ''), 'Cosmic'),
       description = coalesce(p_description, v_track.description),
+      audio_url = coalesce(p_audio_url, v_track.audio_url),
+      audio_storage_path = coalesce(p_audio_storage_path, v_track.audio_storage_path),
+      file_name = coalesce(p_file_name, v_track.file_name),
+      mime_type = coalesce(p_mime_type, v_track.mime_type),
+      file_size = coalesce(p_file_size, v_track.file_size),
+      duration = case
+        when p_duration is not null and p_duration > 0 then p_duration
+        else v_track.duration
+      end,
       cover_url = case
         when p_cover_url is not null then p_cover_url
         when coalesce(p_remove_cover, false) then null

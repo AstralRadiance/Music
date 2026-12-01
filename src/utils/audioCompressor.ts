@@ -967,3 +967,144 @@ export async function compressCoverImageFile(
     img.src = objectUrl;
   });
 }
+
+export interface LowerRatePresetOption {
+  preset: CompressionPresetInfo;
+  isLowerThanCurrent: boolean;
+  estimatedTargetBytes: number | null;
+  disabledReason?: string;
+}
+
+/**
+ * Estimates a track's current effective bitrate in kbps from stored byte size and duration.
+ */
+export function estimateTrackEffectiveKbps(
+  fileSizeBytes: number,
+  durationSec: number
+): number | null {
+  if (!Number.isFinite(fileSizeBytes) || fileSizeBytes <= 0) return null;
+  if (!Number.isFinite(durationSec) || durationSec <= 0.5) return null;
+  return Math.round((fileSizeBytes * 8) / durationSec / 1000);
+}
+
+/**
+ * Evaluates which compression presets are strictly lower than a track's current
+ * bitrate so the Edit Track menu only re-encodes downward when savings exist.
+ */
+export function evaluateLowerRatePresetsForTrack(
+  fileSizeBytes: number,
+  durationSec: number
+): {
+  currentKbps: number | null;
+  alreadyAtMinimumRate: boolean;
+  options: LowerRatePresetOption[];
+} {
+  const currentKbps = estimateTrackEffectiveKbps(fileSizeBytes, durationSec);
+
+  const orderedIds: AudioCompressionPreset[] = [
+    'high-128',
+    'compact-96',
+    'ultra-64',
+    'strip-tags-only',
+  ];
+
+  const options: LowerRatePresetOption[] = orderedIds.map((id) => {
+    const preset =
+      AUDIO_COMPRESSION_PRESETS.find((p) => p.id === id) ||
+      AUDIO_COMPRESSION_PRESETS[1];
+
+    if (preset.kbps === null) {
+      return {
+        preset,
+        isLowerThanCurrent: true,
+        estimatedTargetBytes: null,
+      };
+    }
+
+    // If duration is known, only enable lossy presets strictly below current effective kbps
+    if (currentKbps !== null && currentKbps <= Math.round(preset.kbps * 1.06)) {
+      return {
+        preset,
+        isLowerThanCurrent: false,
+        estimatedTargetBytes: null,
+        disabledReason: `Already ≤${preset.kbps} kbps (~${currentKbps} kbps)`,
+      };
+    }
+
+    const estimatedTargetBytes =
+      durationSec > 0.5
+        ? Math.round((preset.kbps * 1000 * durationSec) / 8)
+        : null;
+
+    return {
+      preset,
+      isLowerThanCurrent: true,
+      estimatedTargetBytes,
+    };
+  });
+
+  const alreadyAtMinimumRate =
+    currentKbps !== null && currentKbps <= Math.round(64 * 1.06);
+
+  return {
+    currentKbps,
+    alreadyAtMinimumRate,
+    options,
+  };
+}
+
+/**
+ * Downloads an existing track's audio stream and compresses it to a strictly lower
+ * bitrate (or strips ID3 metadata bloat) if it isn't already at or below that rate.
+ */
+export async function recompressExistingTrackAudio(
+  track: {
+    audioUrl: string;
+    fileName: string;
+    mimeType: string;
+    fileSize: number;
+    duration: number;
+  },
+  targetPreset: AudioCompressionPreset,
+  onProgress?: (fraction: number) => void
+): Promise<AudioCompressionResult> {
+  const presetInfo =
+    AUDIO_COMPRESSION_PRESETS.find((p) => p.id === targetPreset) ||
+    AUDIO_COMPRESSION_PRESETS[1];
+
+  const knownKbps = estimateTrackEffectiveKbps(track.fileSize, track.duration);
+  if (
+    presetInfo.kbps !== null &&
+    knownKbps !== null &&
+    knownKbps <= Math.round(presetInfo.kbps * 1.06)
+  ) {
+    throw new Error(
+      `This track is already ~${knownKbps} kbps (at or below ${presetInfo.kbps} kbps). Choose a lower rate or keep the current audio.`
+    );
+  }
+
+  onProgress?.(0.05);
+  const response = await fetch(track.audioUrl);
+  if (!response.ok) {
+    throw new Error(
+      `Could not fetch track audio for compression (HTTP ${response.status}).`
+    );
+  }
+
+  const blob = await response.blob();
+  const sourceFile = new File(
+    [blob],
+    track.fileName || 'track.mp3',
+    { type: blob.type || track.mimeType || 'audio/mpeg' }
+  );
+
+  const result = await compressAudioFileForUpload(
+    sourceFile,
+    targetPreset,
+    track.duration || 0,
+    (p) => onProgress?.(0.08 + p * 0.92)
+  );
+
+  return result;
+}
+

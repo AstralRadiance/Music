@@ -52,6 +52,8 @@ export interface UpdateTrackInput {
   artist: string;
   genre: string;
   description?: string;
+  audioFile?: File | null;
+  duration?: number;
   coverFile?: File | null;
   removeCover?: boolean;
   allowedEditors?: string[];

@@ -585,6 +585,12 @@ export class IndexedDbBackend implements MusicBackend {
     const cleanTitle = input.title.trim();
     if (!cleanTitle) throw new Error('Track title cannot be empty.');
 
+    const incomingAudioBlob = input.audioFile
+      ? new Blob([await input.audioFile.arrayBuffer()], {
+          type: input.audioFile.type || 'audio/mpeg',
+        })
+      : undefined;
+
     const incomingCoverBlob = input.coverFile
       ? new Blob([await input.coverFile.arrayBuffer()], {
           type: input.coverFile.type || 'image/png',
@@ -592,6 +598,7 @@ export class IndexedDbBackend implements MusicBackend {
       : undefined;
 
     const db = await this.openDb();
+    let audioChanged = false;
     let coverChanged = false;
     const updatedRec = await new Promise<StoredTrack>((resolve, reject) => {
       const tx = db.transaction('tracks', 'readwrite');
@@ -617,11 +624,33 @@ export class IndexedDbBackend implements MusicBackend {
           return;
         }
 
+        if (
+          incomingAudioBlob &&
+          input.audioFile &&
+          rec.fileSize > 0 &&
+          input.audioFile.size >= rec.fileSize
+        ) {
+          reject(
+            new Error('Compressed audio is not smaller than the current track file.')
+          );
+          return;
+        }
+
         rec.title = cleanTitle;
         rec.artist = input.artist.trim() || rec.uploaderUsername;
         rec.genre = input.genre.trim() || 'Cosmic';
         if (typeof input.description === 'string') {
           rec.description = input.description.trim();
+        }
+        if (incomingAudioBlob && input.audioFile) {
+          rec.audioBlob = incomingAudioBlob;
+          rec.fileName = input.audioFile.name;
+          rec.mimeType = input.audioFile.type || 'audio/mpeg';
+          rec.fileSize = input.audioFile.size;
+          if (typeof input.duration === 'number' && input.duration > 0) {
+            rec.duration = input.duration;
+          }
+          audioChanged = true;
         }
         if (incomingCoverBlob) {
           rec.coverBlob = incomingCoverBlob;
@@ -645,15 +674,20 @@ export class IndexedDbBackend implements MusicBackend {
       tx.onerror = () => reject(tx.error || new Error('Update failed.'));
     });
 
-    if (coverChanged) {
+    if (audioChanged || coverChanged) {
       const cached = this.objectUrlCache.get(trackId);
       if (cached) {
-        if (cached.coverUrl) URL.revokeObjectURL(cached.coverUrl);
+        if (audioChanged) URL.revokeObjectURL(cached.audioUrl);
+        if (coverChanged && cached.coverUrl) URL.revokeObjectURL(cached.coverUrl);
         this.objectUrlCache.set(trackId, {
-          audioUrl: cached.audioUrl,
-          coverUrl: updatedRec.coverBlob
-            ? URL.createObjectURL(updatedRec.coverBlob)
-            : undefined,
+          audioUrl: audioChanged
+            ? URL.createObjectURL(updatedRec.audioBlob)
+            : cached.audioUrl,
+          coverUrl: coverChanged
+            ? updatedRec.coverBlob
+              ? URL.createObjectURL(updatedRec.coverBlob)
+              : undefined
+            : cached.coverUrl,
         });
       }
     }
