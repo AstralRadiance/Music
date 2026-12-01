@@ -389,26 +389,171 @@ test('Astral Radiance Music API — accounts, uploads, cover art, edit permissio
   assert.ok(storageStats.coverBytes > 0, 'Should count stored playlist cover bytes');
   assert.ok(storageStats.estimatedSongsRemaining >= 0);
 
-  // 11. MP3 encoder shrinks raw stereo PCM dramatically (>85% smaller than 16-bit WAV)
+  // 11. MP3 compression playability & audible-signal regression tests across all presets/rates
   const { Mp3Encoder } = await import('@breezystack/lamejs');
-  const sampleRate = 44100;
-  const durationSec = 2;
-  const leftPcm = new Int16Array(sampleRate * durationSec);
-  const rightPcm = new Int16Array(sampleRate * durationSec);
-  for (let i = 0; i < leftPcm.length; i++) {
-    leftPcm[i] = Math.round(Math.sin(i * 0.04) * 18000);
-    rightPcm[i] = Math.round(Math.cos(i * 0.04) * 18000);
+  const {
+    pickEncoderSampleRate,
+    validateEncodedMp3Bitstream,
+    detectAudioContainer,
+    stripMp3MetadataBloat,
+  } = await import('../src/utils/audioCompressor.ts');
+
+  // 11a. Regression guard: prove validator catches @breezystack/lamejs's broken internal
+  // resampler when 44.1kHz stereo is passed at 96 kbps without pre-resampling to 32kHz
+  {
+    const brokenEnc = new Mp3Encoder(2, 44100, 96);
+    const len = 44100 * 2;
+    const l = new Int16Array(len);
+    const r = new Int16Array(len);
+    for (let i = 0; i < len; i++) {
+      l[i] = Math.round(Math.sin((2 * Math.PI * 440 * i) / 44100) * 22000);
+      r[i] = Math.round(Math.cos((2 * Math.PI * 554 * i) / 44100) * 22000);
+    }
+    const rawA = new Uint8Array(brokenEnc.encodeBuffer(l, r));
+    const rawB = new Uint8Array(brokenEnc.flush());
+    const mergedBroken = new Uint8Array(rawA.byteLength + rawB.byteLength);
+    mergedBroken.set(rawA, 0);
+    mergedBroken.set(rawB, rawA.byteLength);
+    const brokenCheck = validateEncodedMp3Bitstream(mergedBroken, undefined, true);
+    assert.equal(
+      brokenCheck.valid,
+      false,
+      'Validator must reject silent MP3 frames produced by lamejs internal resampler bug'
+    );
   }
-  const rawWavSizeBytes = 44 + leftPcm.byteLength + rightPcm.byteLength;
-  const mp3Encoder = new Mp3Encoder(2, sampleRate, 96);
-  const partA = mp3Encoder.encodeBuffer(leftPcm, rightPcm);
-  const partB = mp3Encoder.flush();
-  const compressedMp3Bytes = partA.length + partB.length;
-  assert.ok(compressedMp3Bytes > 0, 'Encoded MP3 should be non-empty');
-  assert.ok(
-    compressedMp3Bytes < rawWavSizeBytes * 0.2,
-    `96 kbps MP3 (${compressedMp3Bytes}B) should be >80% smaller than raw stereo WAV (${rawWavSizeBytes}B)`
-  );
+
+  // 11b. Verify pickEncoderSampleRate + multi-chunk encoding produces intact, audible MP3s
+  // across ALL presets (64, 96, 128 kbps), stereo & mono, and 48kHz/44.1kHz/32kHz/22.05kHz inputs
+  for (const [channels, inputRate, kbps] of [
+    [2, 48000, 64],
+    [2, 44100, 64],
+    [2, 48000, 96],
+    [2, 44100, 96],
+    [2, 32000, 96],
+    [2, 48000, 128],
+    [2, 44100, 128],
+    [2, 22050, 96],
+    [1, 48000, 96],
+    [1, 44100, 64],
+    [1, 44100, 128],
+  ]) {
+    const targetRate = pickEncoderSampleRate(inputRate, channels, kbps);
+    const durationSec = 3;
+    const totalSamples = targetRate * durationSec;
+    const leftPcm = new Int16Array(totalSamples);
+    const rightPcm = new Int16Array(totalSamples);
+    for (let i = 0; i < totalSamples; i++) {
+      const t = i / targetRate;
+      leftPcm[i] = Math.round(
+        (Math.sin(2 * Math.PI * 261.63 * t) * 0.45 +
+          Math.sin(2 * Math.PI * 440 * t) * 0.4) *
+          24000
+      );
+      rightPcm[i] = Math.round(
+        (Math.sin(2 * Math.PI * 329.63 * t) * 0.45 +
+          Math.sin(2 * Math.PI * 554.37 * t) * 0.4) *
+          24000
+      );
+    }
+
+    const enc = new Mp3Encoder(channels, targetRate, kbps);
+    const parts = [];
+    let byteCount = 0;
+    const chunk = 1152 * 16;
+    for (let off = 0; off < totalSamples; off += chunk) {
+      const n = Math.min(chunk, totalSamples - off);
+      const out =
+        channels === 2
+          ? enc.encodeBuffer(
+              leftPcm.subarray(off, off + n),
+              rightPcm.subarray(off, off + n)
+            )
+          : enc.encodeBuffer(leftPcm.subarray(off, off + n));
+      if (out.length > 0) {
+        const copy = new Uint8Array(out);
+        parts.push(copy);
+        byteCount += copy.byteLength;
+      }
+    }
+    const tail = enc.flush();
+    if (tail.length > 0) {
+      const copy = new Uint8Array(tail);
+      parts.push(copy);
+      byteCount += copy.byteLength;
+    }
+
+    const merged = new Uint8Array(byteCount);
+    let cursor = 0;
+    for (const p of parts) {
+      merged.set(p, cursor);
+      cursor += p.byteLength;
+    }
+
+    const check = validateEncodedMp3Bitstream(merged, targetRate, true);
+    assert.equal(
+      check.valid,
+      true,
+      `Preset (${channels}ch, ${inputRate}->${targetRate}Hz, ${kbps}kbps) failed validation: ${check.reason}`
+    );
+    assert.equal(check.sampleRate, targetRate);
+    assert.equal(check.hasAudiblePayload, true);
+
+    if (channels === 2 && kbps === 96) {
+      const rawWavSizeBytes = 44 + totalSamples * 4;
+      assert.ok(
+        merged.byteLength < rawWavSizeBytes * 0.25,
+        `96 kbps stereo MP3 (${merged.byteLength}B) should shrink WAV (${rawWavSizeBytes}B) >75%`
+      );
+    }
+
+    // Also verify detectAudioContainer + stripMp3MetadataBloat preserve valid MP3 frames
+    // when wrapped in an ID3v2 header + zero padding + ID3v1 TAG trailer
+    const fakeId3BodySize = 512;
+    const id3Header = new Uint8Array(10 + fakeId3BodySize);
+    id3Header.set([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00], 0);
+    const zeroPad = new Uint8Array(64); // post-ID3 zero padding before first MPEG frame
+    const id3v1Trailer = new Uint8Array(128);
+    id3v1Trailer.set([0x54, 0x41, 0x47], 0); // "TAG"
+
+    const bloated = new Uint8Array(
+      id3Header.byteLength + zeroPad.byteLength + merged.byteLength + id3v1Trailer.byteLength
+    );
+    bloated.set(id3Header, 0);
+    bloated.set(zeroPad, id3Header.byteLength);
+    bloated.set(merged, id3Header.byteLength + zeroPad.byteLength);
+    bloated.set(id3v1Trailer, id3Header.byteLength + zeroPad.byteLength + merged.byteLength);
+
+    const container = detectAudioContainer(bloated, { name: 'song.mp3', type: 'audio/mpeg' });
+    assert.equal(container.isGenuineMp3, true);
+
+    const stripped = stripMp3MetadataBloat(bloated);
+    assert.equal(stripped.byteLength, merged.byteLength);
+    const strippedCheck = validateEncodedMp3Bitstream(stripped, targetRate, true);
+    assert.equal(strippedCheck.valid, true);
+  }
+
+  // 11c. Verify misnamed converter files (.m4a and .webm named .mp3) are NOT treated as raw MP3s
+  const fakeM4aAsMp3 = new Uint8Array([
+    0x00, 0x00, 0x00, 0x20, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41, 0x20, 0xff, 0xfb, 0x90, 0x04,
+  ]);
+  const m4aDetected = detectAudioContainer(fakeM4aAsMp3, {
+    name: 'youtube_rip.mp3',
+    type: 'audio/mpeg',
+  });
+  assert.equal(m4aDetected.isGenuineMp3, false);
+  assert.equal(m4aDetected.mime, 'audio/mp4');
+  assert.equal(m4aDetected.ext, 'm4a');
+
+  const fakeWebmAsMp3 = new Uint8Array([
+    0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0xff, 0xfb, 0x90, 0x04,
+  ]);
+  const webmDetected = detectAudioContainer(fakeWebmAsMp3, {
+    name: 'converter_download.mp3',
+    type: 'audio/mpeg',
+  });
+  assert.equal(webmDetected.isGenuineMp3, false);
+  assert.equal(webmDetected.mime, 'audio/webm');
+  assert.equal(webmDetected.ext, 'webm');
 
   // 12. Developer passcode cryptographic verifier works accurately
   const testSalt = 'unit-test-salt';
