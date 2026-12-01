@@ -11,6 +11,7 @@ import {
   UpdatePlaylistInput,
   UpdateTrackInput,
   UploadTrackInput,
+  User,
   VoteValue,
 } from '../types';
 
@@ -465,5 +466,14 @@ export class ApiBackend implements MusicBackend {
       method: 'DELETE',
       headers,
     });
+  }
+
+  async listRegisteredUsers(devPasscode: string): Promise<User[]> {
+    const res = await this.request<{ users: User[] }>('/dev/users', {
+      headers: {
+        'X-Dev-Passcode': devPasscode,
+      },
+    });
+    return res.users;
   }
 }

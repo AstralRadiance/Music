@@ -13,8 +13,10 @@ const DATA_DIR = process.env.ASTRAL_DATA_DIR
 const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 const DB_PATH = path.join(DATA_DIR, 'db.json');
 
-const DEV_PASSCODE_SALT = '04803f7afd880d2c9b708b9bd831e00a';
+const DEV_PASSCODE_SALT =
+  process.env.ASTRAL_DEV_SALT || '04803f7afd880d2c9b708b9bd831e00a';
 const DEV_PASSCODE_HASH =
+  process.env.ASTRAL_DEV_HASH ||
   'dac49a7ec9daec469e5a5a9c23a4d78e49edc42eb375356ef3a3e78b6346d9d0';
 
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
@@ -1280,6 +1282,27 @@ export function createMusicApiApp() {
     db.requests.splice(idx, 1);
     saveDb();
     res.json({ ok: true });
+  });
+
+  // ================= DEVELOPER MODERATION ROUTES =================
+  app.get('/api/dev/users', (req, res) => {
+    const devCheck = checkDevHeader(req, res);
+    if (devCheck.handled) return;
+    if (!devCheck.valid) {
+      return res.status(403).json({ error: 'Developer Mode passcode required.' });
+    }
+
+    const sorted = [...(db.users || [])].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+
+    res.json({
+      users: sorted.map((u) => ({
+        id: u.id,
+        username: u.username,
+        createdAt: u.createdAt,
+      })),
+    });
   });
 
   return app;

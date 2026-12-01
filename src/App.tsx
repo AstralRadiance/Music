@@ -148,6 +148,8 @@ export const App: React.FC = () => {
     sessionStorage.getItem('astral_dev_passcode_session')
   );
   const isDevMode = Boolean(devPasscode);
+  const [registeredUsers, setRegisteredUsers] = useState<User[]>([]);
+  const [loadingUsers, setLoadingUsers] = useState(false);
 
   // Galaxy Streams & Player state
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
@@ -492,13 +494,31 @@ export const App: React.FC = () => {
     }
   };
 
-  // Developer Mode unlock / lock
+  // Developer Mode unlock / lock / registered users list
+  const handleRefreshRegisteredUsers = useCallback(
+    async (overridePasscode?: string) => {
+      const code = overridePasscode ?? devPasscode;
+      if (!backend || !code) return;
+      setLoadingUsers(true);
+      try {
+        const list = await backend.listRegisteredUsers(code);
+        setRegisteredUsers(list);
+      } catch {
+        // ignore if locked/invalid
+      } finally {
+        setLoadingUsers(false);
+      }
+    },
+    [backend, devPasscode]
+  );
+
   const handleUnlockDevMode = async (passcode: string): Promise<boolean> => {
     const ok = await verifyDeveloperPasscode(passcode);
     if (ok) {
       const trimmed = passcode.trim();
       setDevPasscode(trimmed);
       sessionStorage.setItem('astral_dev_passcode_session', trimmed);
+      handleRefreshRegisteredUsers(trimmed).catch(() => {});
       pushToast('Developer Moderation Mode unlocked!');
       return true;
     }
@@ -507,6 +527,7 @@ export const App: React.FC = () => {
 
   const handleLockDevMode = () => {
     setDevPasscode(null);
+    setRegisteredUsers([]);
     sessionStorage.removeItem('astral_dev_passcode_session');
     pushToast('Developer Mode locked.');
   };
@@ -1678,7 +1699,18 @@ export const App: React.FC = () => {
         isOpen={devModalOpen}
         isDevMode={isDevMode}
         storageMode={backend?.mode || 'local'}
+        currentUser={currentUser}
         tracks={tracks}
+        playlists={playlists}
+        posts={posts}
+        requests={requests}
+        registeredUsers={registeredUsers}
+        loadingUsers={loadingUsers}
+        onRefreshUsers={handleRefreshRegisteredUsers}
+        onFilterByUploader={(u) => {
+          setActiveTab('discover');
+          setUploaderFilter(u);
+        }}
         onClose={() => setDevModalOpen(false)}
         onUnlockDevMode={handleUnlockDevMode}
         onLockDevMode={handleLockDevMode}
