@@ -161,6 +161,21 @@ export interface CloudConfig {
   supabaseAnonKey: string;
 }
 
+export interface BackendStorageStats {
+  mode: StorageMode;
+  totalUsedBytes: number;
+  totalQuotaBytes: number;
+  remainingBytes: number;
+  usedPercent: number;
+  audioBytes: number;
+  coverBytes: number;
+  databaseBytes: number | null;
+  databaseQuotaBytes: number | null;
+  trackCount: number;
+  estimatedSongsRemaining: number;
+  quotaLabel: string;
+}
+
 export interface MusicBackend {
   readonly mode: StorageMode;
   getCurrentSession(): Promise<AuthSession | null>;
@@ -228,5 +243,6 @@ export interface MusicBackend {
   ): Promise<void>;
 
   listRegisteredUsers(devPasscode: string): Promise<User[]>;
+  getStorageStats(devPasscode: string): Promise<BackendStorageStats>;
 }
 

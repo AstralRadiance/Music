@@ -14,6 +14,7 @@ import {
   UserCheck,
   Volume2,
   X,
+  Zap,
 } from 'lucide-react';
 import { MusicRequest, UploadTrackInput, User } from '../types';
 import { extractAudioDuration, parseFilenameMetadata } from '../utils/cosmicAudio';
@@ -27,6 +28,14 @@ import {
   loadDefaultEditPermissions,
   normalizeEditorUsernames,
 } from '../utils/clientFavourites';
+import {
+  AUDIO_COMPRESSION_PRESETS,
+  AudioCompressionPreset,
+  compressAudioFileForUpload,
+  compressCoverImageFile,
+  loadSavedCompressionPreset,
+  saveCompressionPreset,
+} from '../utils/audioCompressor';
 
 export interface QueuedAudioItem {
   localId: string;
@@ -39,6 +48,7 @@ export interface QueuedAudioItem {
 export interface BatchUploadOptions {
   createPlaylistName?: string;
   fulfillRequestId?: string;
+  savedBytesTotal?: number;
 }
 
 interface UploadModalProps {
@@ -91,6 +101,8 @@ export const UploadModal: React.FC<UploadModalProps> = ({
 
   const [autoCreatePlaylist, setAutoCreatePlaylist] = useState(false);
   const [playlistName, setPlaylistName] = useState('');
+  const [compressionPreset, setCompressionPreset] =
+    useState<AudioCompressionPreset>(() => loadSavedCompressionPreset());
 
   // Pre-upload audio preview player state
   const [previewItemId, setPreviewItemId] = useState<string | null>(null);
@@ -108,6 +120,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
     done: number;
     total: number;
     currentTitle: string;
+    stageLabel?: string;
   } | null>(null);
 
   const audioInputRef = useRef<HTMLInputElement | null>(null);
@@ -374,36 +387,79 @@ export const UploadModal: React.FC<UploadModalProps> = ({
       : allowedEditors;
 
     const fallbackArtist = defaultArtist.trim() || currentUser?.username || 'Unknown Stargazer';
-    const inputs: UploadTrackInput[] = queuedItems.map((item) => ({
-      title: item.title.trim() || item.file.name.replace(/\.[^/.]+$/, ''),
-      artist: item.artist.trim() || fallbackArtist,
-      genre: genre.trim() || 'Cosmic',
-      description: description.trim(),
-      audioFile: item.file,
-      coverFile,
-      duration: item.duration,
-      allowedEditors: finalEditors,
-      allowAnyoneToEdit,
-    }));
 
     setUploading(true);
     setError(null);
     setUploadProgress({
       done: 0,
-      total: inputs.length,
-      currentTitle: inputs[0].title,
+      total: queuedItems.length,
+      currentTitle: queuedItems[0].title,
+      stageLabel: 'Compressing audio to save backend space',
     });
 
     try {
+      const optimizedCover = coverFile
+        ? await compressCoverImageFile(coverFile)
+        : null;
+
+      let totalSavedBytes =
+        coverFile && optimizedCover
+          ? Math.max(0, coverFile.size - optimizedCover.size)
+          : 0;
+
+      const inputs: UploadTrackInput[] = [];
+      for (let i = 0; i < queuedItems.length; i++) {
+        const item = queuedItems[i];
+        const cleanTitle =
+          item.title.trim() || item.file.name.replace(/\.[^/.]+$/, '');
+
+        const compResult = await compressAudioFileForUpload(
+          item.file,
+          compressionPreset,
+          item.duration,
+          (frac) => {
+            setUploadProgress({
+              done: i + frac * 0.5,
+              total: queuedItems.length,
+              currentTitle: cleanTitle,
+              stageLabel:
+                compressionPreset === 'strip-tags-only'
+                  ? 'Optimizing MP3 tags'
+                  : 'Compressing MP3',
+            });
+          }
+        );
+
+        totalSavedBytes += compResult.savedBytes;
+
+        inputs.push({
+          title: cleanTitle,
+          artist: item.artist.trim() || fallbackArtist,
+          genre: genre.trim() || 'Cosmic',
+          description: description.trim(),
+          audioFile: compResult.file,
+          coverFile: optimizedCover,
+          duration: compResult.durationSec || item.duration,
+          allowedEditors: finalEditors,
+          allowAnyoneToEdit,
+        });
+      }
+
       await onUploadBatch(
         inputs,
         {
           createPlaylistName:
             autoCreatePlaylist && playlistName.trim() ? playlistName.trim() : undefined,
           fulfillRequestId: prefillRequest?.id,
+          savedBytesTotal: totalSavedBytes,
         },
         (done, total, currentTitle) => {
-          setUploadProgress({ done, total, currentTitle });
+          setUploadProgress({
+            done,
+            total,
+            currentTitle,
+            stageLabel: 'Uploading compressed MP3',
+          });
         }
       );
       resetForm();
@@ -422,6 +478,14 @@ export const UploadModal: React.FC<UploadModalProps> = ({
   const effectivePreviewDuration =
     previewDuration || activePreviewItem?.duration || 0;
   const totalSize = queuedItems.reduce((sum, it) => sum + it.file.size, 0);
+  const totalDurationSec = queuedItems.reduce((sum, it) => sum + (it.duration || 0), 0);
+  const activePresetInfo =
+    AUDIO_COMPRESSION_PRESETS.find((p) => p.id === compressionPreset) ||
+    AUDIO_COMPRESSION_PRESETS[1];
+  const estimatedCompressedBytes =
+    activePresetInfo.kbps && totalDurationSec > 0
+      ? Math.min(totalSize, Math.round((totalDurationSec * activePresetInfo.kbps * 1000) / 8))
+      : totalSize;
   const previewArtwork =
     coverPreview ||
     generateGalaxyCoverSvg(
@@ -976,13 +1040,59 @@ export const UploadModal: React.FC<UploadModalProps> = ({
             )}
           </div>
 
+          {/* Automatic MP3 Space-Saver Compression Setting */}
+          <div className="rounded-2xl border border-emerald-400/25 bg-emerald-950/20 p-3.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-100">
+                <Zap className="h-3.5 w-3.5 text-emerald-300" />
+                Automatic MP3 Space-Saver Compression
+              </span>
+
+              <select
+                value={compressionPreset}
+                onChange={(e) => {
+                  const next = e.target.value as AudioCompressionPreset;
+                  setCompressionPreset(next);
+                  saveCompressionPreset(next);
+                }}
+                aria-label="MP3 upload compression level"
+                className="rounded-xl border border-emerald-400/30 bg-[#0c0824] px-2.5 py-1 text-xs font-semibold text-emerald-100 focus:border-emerald-300 focus:outline-none"
+              >
+                {AUDIO_COMPRESSION_PRESETS.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <p className="text-[11px] leading-relaxed text-emerald-200/80">
+              {activePresetInfo.description}{' '}
+              <span className="font-semibold text-emerald-200">
+                ({activePresetInfo.approxMbPerMin} · {activePresetInfo.songsPerGbEstimate})
+              </span>
+            </p>
+
+            {queuedItems.length > 0 &&
+              activePresetInfo.kbps !== null &&
+              totalDurationSec > 0 &&
+              estimatedCompressedBytes < totalSize * 0.95 && (
+                <div className="rounded-xl border border-emerald-400/25 bg-emerald-500/10 px-3 py-1.5 text-[11px] font-medium text-emerald-100">
+                  Original size: <strong>{formatFileSize(totalSize)}</strong> → Est. compressed MP3:{' '}
+                  <strong>~{formatFileSize(estimatedCompressedBytes)}</strong> (saves ~
+                  {Math.round(((totalSize - estimatedCompressedBytes) / totalSize) * 100)}% backend storage!)
+                </div>
+              )}
+          </div>
+
           {/* Live Batch Progress Bar */}
           {uploadProgress && (
             <div className="space-y-1.5 rounded-2xl border border-sky-400/30 bg-sky-950/40 p-3">
               <div className="flex items-center justify-between text-xs text-sky-100">
                 <span className="truncate font-semibold">
-                  Uploading {uploadProgress.done + 1} of {uploadProgress.total}: &ldquo;
-                  {uploadProgress.currentTitle}&rdquo;
+                  {uploadProgress.stageLabel || 'Uploading'}{' '}
+                  {Math.min(uploadProgress.total, Math.floor(uploadProgress.done) + 1)} of{' '}
+                  {uploadProgress.total}: &ldquo;{uploadProgress.currentTitle}&rdquo;
                 </span>
                 <span className="tabular-nums">
                   {Math.round((uploadProgress.done / uploadProgress.total) * 100)}%

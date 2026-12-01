@@ -1,5 +1,6 @@
 import {
   AuthSession,
+  BackendStorageStats,
   CommunityPost,
   CreateCommunityPostInput,
   CreateMusicRequestInput,
@@ -475,5 +476,14 @@ export class ApiBackend implements MusicBackend {
       },
     });
     return res.users;
+  }
+
+  async getStorageStats(devPasscode: string): Promise<BackendStorageStats> {
+    const res = await this.request<{ stats: BackendStorageStats }>('/dev/storage', {
+      headers: {
+        'X-Dev-Passcode': devPasscode,
+      },
+    });
+    return res.stats;
   }
 }

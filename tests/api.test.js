@@ -374,7 +374,43 @@ test('Astral Radiance Music API — accounts, uploads, cover art, edit permissio
   const updatedBobPl = plCheck.playlists.find((p) => p.id === bobPlaylist.id);
   assert.deepEqual(updatedBobPl.trackIds, [seedIds[2], seedIds[1], seedIds[0]]);
 
-  // 10. Developer passcode cryptographic verifier works accurately
+  // 10. Developer panel Backend Storage Space Left endpoint (/api/dev/storage)
+  const unauthStorageRes = await fetch(`${baseUrl}/api/dev/storage`);
+  assert.equal(unauthStorageRes.status, 403);
+
+  const devStorageRes = await fetch(`${baseUrl}/api/dev/storage`, {
+    headers: { 'X-Dev-Passcode': unitTestDevSecret },
+  });
+  assert.equal(devStorageRes.status, 200);
+  const { stats: storageStats } = await devStorageRes.json();
+  assert.equal(storageStats.mode, 'server');
+  assert.ok(storageStats.remainingBytes > 0, 'Should report positive remaining space');
+  assert.ok(storageStats.audioBytes > 0, 'Should count stored audio bytes');
+  assert.ok(storageStats.coverBytes > 0, 'Should count stored playlist cover bytes');
+  assert.ok(storageStats.estimatedSongsRemaining >= 0);
+
+  // 11. MP3 encoder shrinks raw stereo PCM dramatically (>85% smaller than 16-bit WAV)
+  const { Mp3Encoder } = await import('@breezystack/lamejs');
+  const sampleRate = 44100;
+  const durationSec = 2;
+  const leftPcm = new Int16Array(sampleRate * durationSec);
+  const rightPcm = new Int16Array(sampleRate * durationSec);
+  for (let i = 0; i < leftPcm.length; i++) {
+    leftPcm[i] = Math.round(Math.sin(i * 0.04) * 18000);
+    rightPcm[i] = Math.round(Math.cos(i * 0.04) * 18000);
+  }
+  const rawWavSizeBytes = 44 + leftPcm.byteLength + rightPcm.byteLength;
+  const mp3Encoder = new Mp3Encoder(2, sampleRate, 96);
+  const partA = mp3Encoder.encodeBuffer(leftPcm, rightPcm);
+  const partB = mp3Encoder.flush();
+  const compressedMp3Bytes = partA.length + partB.length;
+  assert.ok(compressedMp3Bytes > 0, 'Encoded MP3 should be non-empty');
+  assert.ok(
+    compressedMp3Bytes < rawWavSizeBytes * 0.2,
+    `96 kbps MP3 (${compressedMp3Bytes}B) should be >80% smaller than raw stereo WAV (${rawWavSizeBytes}B)`
+  );
+
+  // 12. Developer passcode cryptographic verifier works accurately
   const testSalt = 'unit-test-salt';
   const testSecret = 'test-cosmic-secret-123';
   const testHash = crypto

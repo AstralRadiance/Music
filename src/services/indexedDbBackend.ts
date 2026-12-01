@@ -1,5 +1,6 @@
 import {
   AuthSession,
+  BackendStorageStats,
   CommunityComment,
   CommunityPost,
   CreateCommunityPostInput,
@@ -1544,5 +1545,75 @@ export class IndexedDbBackend implements MusicBackend {
         (a, b) =>
           new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
       );
+  }
+
+  async getStorageStats(devPasscode: string): Promise<BackendStorageStats> {
+    const valid = await verifyDeveloperPasscode(devPasscode);
+    if (!valid) {
+      throw new Error('Invalid Developer Mode passcode.');
+    }
+
+    const db = await this.openDb();
+    const [rawTracks, rawPlaylists] = await Promise.all([
+      new Promise<StoredTrack[]>((resolve, reject) => {
+        const tx = db.transaction('tracks', 'readonly');
+        const req = tx.objectStore('tracks').getAll();
+        req.onsuccess = () => resolve((req.result || []) as StoredTrack[]);
+        req.onerror = () => reject(req.error);
+      }),
+      new Promise<StoredPlaylist[]>((resolve, reject) => {
+        const tx = db.transaction('playlists', 'readonly');
+        const req = tx.objectStore('playlists').getAll();
+        req.onsuccess = () => resolve((req.result || []) as StoredPlaylist[]);
+        req.onerror = () => reject(req.error);
+      }),
+    ]);
+
+    let audioBytes = 0;
+    let coverBytes = 0;
+    for (const tr of rawTracks) {
+      audioBytes += tr.audioBlob?.size || tr.fileSize || 0;
+      coverBytes += tr.coverBlob?.size || 0;
+    }
+    for (const pl of rawPlaylists) {
+      coverBytes += pl.coverBlob?.size || 0;
+    }
+
+    let totalUsedBytes = audioBytes + coverBytes;
+    let totalQuotaBytes = 1073741824; // 1 GB fallback if StorageManager unsupported
+    if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+      try {
+        const est = await navigator.storage.estimate();
+        if (est.usage && est.usage > totalUsedBytes) {
+          totalUsedBytes = est.usage;
+        }
+        if (est.quota && est.quota > 0) {
+          totalQuotaBytes = est.quota;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    const remainingBytes = Math.max(0, totalQuotaBytes - totalUsedBytes);
+    const usedPercent =
+      totalQuotaBytes > 0
+        ? Math.round((totalUsedBytes / totalQuotaBytes) * 10000) / 100
+        : 0;
+
+    return {
+      mode: 'local',
+      totalUsedBytes,
+      totalQuotaBytes,
+      remainingBytes,
+      usedPercent,
+      audioBytes,
+      coverBytes,
+      databaseBytes: null,
+      databaseQuotaBytes: null,
+      trackCount: rawTracks.length,
+      estimatedSongsRemaining: Math.floor(remainingBytes / (2.2 * 1024 * 1024)),
+      quotaLabel: 'Browser Local IndexedDB Quota',
+    };
   }
 }

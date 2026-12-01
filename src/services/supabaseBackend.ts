@@ -1,6 +1,7 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import {
   AuthSession,
+  BackendStorageStats,
   CloudConfig,
   CommunityComment,
   CommunityPost,
@@ -23,9 +24,24 @@ import {
   normalizeEditorUsernames,
   normalizePlaylistStructure,
 } from '../utils/clientFavourites';
+import { compressCoverImageFile } from '../utils/audioCompressor';
+import { createCosmicWavBlob, STARTER_COSMIC_SPECS } from '../utils/cosmicAudio';
 
 const SUPABASE_SESSION_KEY = 'astral_supabase_session_v1';
 const BUCKET_NAME = 'music-files';
+const synthUrlCache = new Map<string, string>();
+
+function resolveSupabaseAudioUrl(rawUrl: string): string {
+  if (!rawUrl.startsWith('cosmic-synth:')) return rawUrl;
+  const cached = synthUrlCache.get(rawUrl);
+  if (cached) return cached;
+  const specId = rawUrl.slice('cosmic-synth:'.length);
+  const spec =
+    STARTER_COSMIC_SPECS.find((s) => s.id === specId) || STARTER_COSMIC_SPECS[0];
+  const blobUrl = URL.createObjectURL(createCosmicWavBlob(spec));
+  synthUrlCache.set(rawUrl, blobUrl);
+  return blobUrl;
+}
 
 interface DbTrackRow {
   id: string;
@@ -120,14 +136,15 @@ export class SupabaseBackend implements MusicBackend {
     coverFile: File,
     folder: 'covers' | 'playlist-covers'
   ): Promise<{ coverUrl: string; coverPath: string }> {
+    const compactCover = await compressCoverImageFile(coverFile);
     const saved = this.getStoredSession();
     const ownerSeg = saved?.user.id || 'shared';
-    const coverExt = (coverFile.name.split('.').pop() || 'png').replace(/[^a-z0-9]/gi, '');
+    const coverExt = (compactCover.name.split('.').pop() || 'webp').replace(/[^a-z0-9]/gi, '');
     const coverPath = `${folder}/${ownerSeg}/${Date.now()}-${generateRandomHex(6)}.${coverExt}`;
     const { error: covErr } = await this.client.storage
       .from(BUCKET_NAME)
-      .upload(coverPath, coverFile, {
-        contentType: coverFile.type || 'image/png',
+      .upload(coverPath, compactCover, {
+        contentType: compactCover.type || 'image/webp',
         upsert: false,
       });
     if (covErr) {
@@ -231,7 +248,7 @@ export class SupabaseBackend implements MusicBackend {
         uploaderUsername: row.uploader_username,
         allowedEditors: row.allowed_editors || [],
         allowAnyoneToEdit: Boolean(row.allow_anyone_to_edit),
-        audioUrl: row.audio_url,
+        audioUrl: resolveSupabaseAudioUrl(row.audio_url),
         coverUrl: row.cover_url || undefined,
         fileName: row.file_name,
         mimeType: row.mime_type,
@@ -805,5 +822,13 @@ export class SupabaseBackend implements MusicBackend {
     });
     if (error) throw new Error(error.message);
     return Array.isArray(data) ? (data as User[]) : [];
+  }
+
+  async getStorageStats(devPasscode: string): Promise<BackendStorageStats> {
+    const { data, error } = await this.client.rpc('get_backend_storage_stats_as_dev', {
+      p_dev_passcode: devPasscode,
+    });
+    if (error) throw new Error(error.message);
+    return data as BackendStorageStats;
   }
 }

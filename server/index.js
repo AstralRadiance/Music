@@ -1305,6 +1305,72 @@ export function createMusicApiApp() {
     });
   });
 
+  app.get('/api/dev/storage', (req, res) => {
+    const devCheck = checkDevHeader(req, res);
+    if (devCheck.handled) return;
+    if (!devCheck.valid) {
+      return res.status(403).json({ error: 'Developer Mode passcode required.' });
+    }
+
+    let audioBytes = 0;
+    let coverBytes = 0;
+    try {
+      const files = fs.readdirSync(UPLOADS_DIR);
+      for (const fname of files) {
+        const st = fs.statSync(path.join(UPLOADS_DIR, fname));
+        if (!st.isFile()) continue;
+        if (/\.(png|jpe?g|webp|gif|svg|avif)$/i.test(fname)) {
+          coverBytes += st.size;
+        } else {
+          audioBytes += st.size;
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    let databaseBytes = 0;
+    try {
+      databaseBytes = fs.statSync(DB_PATH).size;
+    } catch {
+      databaseBytes = 0;
+    }
+
+    const totalUsedBytes = audioBytes + coverBytes + databaseBytes;
+    let remainingBytes = Math.max(0, 1073741824 - totalUsedBytes);
+    let totalQuotaBytes = totalUsedBytes + remainingBytes;
+
+    try {
+      const fsStats = fs.statfsSync(DATA_DIR);
+      remainingBytes = Number(fsStats.bavail) * Number(fsStats.bsize);
+      totalQuotaBytes = totalUsedBytes + remainingBytes;
+    } catch {
+      // fallback to 1 GB cap if statfs unavailable
+    }
+
+    const usedPercent =
+      totalQuotaBytes > 0
+        ? Math.round((totalUsedBytes / totalQuotaBytes) * 10000) / 100
+        : 0;
+
+    res.json({
+      stats: {
+        mode: 'server',
+        totalUsedBytes,
+        totalQuotaBytes,
+        remainingBytes,
+        usedPercent,
+        audioBytes,
+        coverBytes,
+        databaseBytes,
+        databaseQuotaBytes: null,
+        trackCount: (db.tracks || []).length,
+        estimatedSongsRemaining: Math.floor(remainingBytes / (2.2 * 1024 * 1024)),
+        quotaLabel: 'Server Disk Storage',
+      },
+    });
+  });
+
   return app;
 }
 
