@@ -342,6 +342,47 @@ export class SupabaseBackend implements MusicBackend {
     options?: { devPasscode?: string }
   ): Promise<Track> {
     const session = this.getStoredSession();
+
+    let prevRow: {
+      audio_storage_path?: string | null;
+      cover_storage_path?: string | null;
+      uploader_id?: string | null;
+    } | null = null;
+
+    if (input.audioFile || input.coverFile || input.removeCover) {
+      const { data: existing } = await this.client
+        .from('tracks')
+        .select('audio_storage_path, cover_storage_path, uploader_id')
+        .eq('id', trackId)
+        .maybeSingle();
+      prevRow = existing;
+    }
+
+    let newAudioUrl: string | null = null;
+    let newAudioPath: string | null = null;
+    if (input.audioFile) {
+      const safeExt = (input.audioFile.name.split('.').pop() || 'mp3').replace(
+        /[^a-z0-9]/gi,
+        ''
+      );
+      const ownerSegment = prevRow?.uploader_id || session?.user.id || 'recompressed';
+      newAudioPath = `audio/${ownerSegment}/${Date.now()}-${generateRandomHex(6)}.${safeExt}`;
+
+      const { error: audioUpErr } = await this.client.storage
+        .from(BUCKET_NAME)
+        .upload(newAudioPath, input.audioFile, {
+          contentType: input.audioFile.type || 'audio/mpeg',
+          upsert: false,
+        });
+      if (audioUpErr) {
+        throw new Error(`Compressed audio upload failed: ${audioUpErr.message}`);
+      }
+      const { data: pubAudio } = this.client.storage
+        .from(BUCKET_NAME)
+        .getPublicUrl(newAudioPath);
+      newAudioUrl = pubAudio.publicUrl;
+    }
+
     let newCoverUrl: string | null = null;
     let newCoverPath: string | null = null;
     if (input.coverFile) {
@@ -366,8 +407,45 @@ export class SupabaseBackend implements MusicBackend {
         typeof input.allowAnyoneToEdit === 'boolean' ? input.allowAnyoneToEdit : null,
       p_token: session?.token ?? null,
       p_dev_passcode: options?.devPasscode ?? null,
+      p_audio_url: newAudioUrl,
+      p_audio_storage_path: newAudioPath,
+      p_file_name: input.audioFile ? input.audioFile.name : null,
+      p_mime_type: input.audioFile ? input.audioFile.type || 'audio/mpeg' : null,
+      p_file_size: input.audioFile ? input.audioFile.size : null,
+      p_duration:
+        typeof input.duration === 'number' && input.duration > 0
+          ? input.duration
+          : null,
     });
-    if (error) throw new Error(error.message);
+
+    if (error) {
+      const rollbackPaths: string[] = [];
+      if (newAudioPath) rollbackPaths.push(newAudioPath);
+      if (newCoverPath) rollbackPaths.push(newCoverPath);
+      if (rollbackPaths.length > 0) {
+        await this.client.storage.from(BUCKET_NAME).remove(rollbackPaths).catch(() => {});
+      }
+      throw new Error(error.message);
+    }
+
+    const obsoletePaths: string[] = [];
+    if (
+      newAudioPath &&
+      prevRow?.audio_storage_path &&
+      prevRow.audio_storage_path !== newAudioPath
+    ) {
+      obsoletePaths.push(prevRow.audio_storage_path);
+    }
+    if (
+      (newCoverPath || input.removeCover) &&
+      prevRow?.cover_storage_path &&
+      prevRow.cover_storage_path !== newCoverPath
+    ) {
+      obsoletePaths.push(prevRow.cover_storage_path);
+    }
+    if (obsoletePaths.length > 0) {
+      await this.client.storage.from(BUCKET_NAME).remove(obsoletePaths).catch(() => {});
+    }
 
     const tracks = await this.listTracks();
     const found = tracks.find((t) => t.id === trackId);

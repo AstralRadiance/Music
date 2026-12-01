@@ -128,7 +128,7 @@ export class ApiBackend implements MusicBackend {
     }
 
     let body: BodyInit;
-    if (input.coverFile) {
+    if (input.coverFile || input.audioFile) {
       const form = new FormData();
       form.append('title', input.title);
       form.append('artist', input.artist);
@@ -136,13 +136,24 @@ export class ApiBackend implements MusicBackend {
       if (typeof input.description === 'string') {
         form.append('description', input.description);
       }
+      if (typeof input.removeCover === 'boolean') {
+        form.append('removeCover', String(input.removeCover));
+      }
+      if (typeof input.duration === 'number' && input.duration > 0) {
+        form.append('duration', String(input.duration));
+      }
       if (Array.isArray(input.allowedEditors)) {
         form.append('allowedEditors', JSON.stringify(input.allowedEditors));
       }
       if (typeof input.allowAnyoneToEdit === 'boolean') {
         form.append('allowAnyoneToEdit', String(input.allowAnyoneToEdit));
       }
-      form.append('cover', input.coverFile);
+      if (input.audioFile) {
+        form.append('audio', input.audioFile);
+      }
+      if (input.coverFile) {
+        form.append('cover', input.coverFile);
+      }
       body = form;
     } else {
       body = JSON.stringify({

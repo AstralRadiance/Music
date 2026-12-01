@@ -402,20 +402,29 @@ export const App: React.FC = () => {
   const handleSaveTrackEdit = async (
     trackId: string,
     input: UpdateTrackInput,
-    asDevMode: boolean
-  ) => {
-    if (!backend) return;
+    asDevMode: boolean,
+    customToast?: string
+  ): Promise<Track> => {
+    if (!backend) throw new Error('Backend not ready.');
     const updated = await backend.updateTrack(
       trackId,
       input,
       asDevMode && devPasscode ? { devPasscode } : undefined
     );
     setTracks((prev) => prev.map((t) => (t.id === trackId ? updated : t)));
-    pushToast(
-      asDevMode
-        ? `Developer Mode: Updated "${updated.title}"`
-        : `Updated "${updated.title}"!`
+    setEditingTarget((prev) =>
+      prev && prev.track.id === trackId ? { ...prev, track: updated } : prev
     );
+    if (input.audioFile || input.coverFile || input.removeCover) {
+      handleRefreshStorageStats().catch(() => {});
+    }
+    pushToast(
+      customToast ||
+        (asDevMode
+          ? `Developer Mode: Updated "${updated.title}"`
+          : `Updated "${updated.title}"!`)
+    );
+    return updated;
   };
 
   // Apply default edit permissions across all existing uploads by current user

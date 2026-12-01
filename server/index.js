@@ -691,15 +691,21 @@ export function createMusicApiApp() {
 
   const handleUpdateTrack = (req, res) => {
     const rec = db.tracks.find((t) => t.id === req.params.id);
-    const uploadedCover = req.file || null;
-    if (!rec) {
+    const uploadedCover = req.files?.cover?.[0] || req.file || null;
+    const uploadedAudio = req.files?.audio?.[0] || null;
+    const cleanupUploaded = () => {
       if (uploadedCover) fs.unlink(uploadedCover.path, () => {});
+      if (uploadedAudio) fs.unlink(uploadedAudio.path, () => {});
+    };
+
+    if (!rec) {
+      cleanupUploaded();
       return res.status(404).json({ error: 'Track not found.' });
     }
 
     const devCheck = checkDevHeader(req, res);
     if (devCheck.handled) {
-      if (uploadedCover) fs.unlink(uploadedCover.path, () => {});
+      cleanupUploaded();
       return;
     }
     const isDev = devCheck.valid;
@@ -715,7 +721,7 @@ export function createMusicApiApp() {
     );
 
     if (!isDev && !isOwner && !isGrantedEditor) {
-      if (uploadedCover) fs.unlink(uploadedCover.path, () => {});
+      cleanupUploaded();
       return res
         .status(403)
         .json({ error: 'You do not have permission to edit this music file.' });
@@ -723,8 +729,15 @@ export function createMusicApiApp() {
 
     const cleanTitle = String(req.body?.title ?? '').trim();
     if (!cleanTitle) {
-      if (uploadedCover) fs.unlink(uploadedCover.path, () => {});
+      cleanupUploaded();
       return res.status(400).json({ error: 'Track title cannot be empty.' });
+    }
+
+    if (uploadedAudio && rec.fileSize > 0 && uploadedAudio.size >= rec.fileSize) {
+      cleanupUploaded();
+      return res.status(400).json({
+        error: 'Compressed audio is not smaller than the current track file.',
+      });
     }
 
     rec.title = cleanTitle;
@@ -732,6 +745,20 @@ export function createMusicApiApp() {
     rec.genre = String(req.body?.genre ?? '').trim() || 'Cosmic';
     if (typeof req.body?.description === 'string') {
       rec.description = req.body.description.trim();
+    }
+
+    if (uploadedAudio) {
+      if (rec.storedAudioFile) {
+        fs.unlink(path.join(UPLOADS_DIR, rec.storedAudioFile), () => {});
+      }
+      rec.storedAudioFile = uploadedAudio.filename;
+      rec.fileName = uploadedAudio.originalname || rec.fileName;
+      rec.mimeType = uploadedAudio.mimetype || 'audio/mpeg';
+      rec.fileSize = uploadedAudio.size;
+      const incomingDur = Number(req.body?.duration);
+      if (Number.isFinite(incomingDur) && incomingDur > 0) {
+        rec.duration = incomingDur;
+      }
     }
 
     if (uploadedCover) {
@@ -761,8 +788,12 @@ export function createMusicApiApp() {
     res.json({ track: serializeTrack(rec, user?.id || null) });
   };
 
-  app.patch('/api/tracks/:id', upload.single('cover'), handleUpdateTrack);
-  app.put('/api/tracks/:id', upload.single('cover'), handleUpdateTrack);
+  const trackEditUpload = upload.fields([
+    { name: 'cover', maxCount: 1 },
+    { name: 'audio', maxCount: 1 },
+  ]);
+  app.patch('/api/tracks/:id', trackEditUpload, handleUpdateTrack);
+  app.put('/api/tracks/:id', trackEditUpload, handleUpdateTrack);
 
   app.delete('/api/tracks/:id', (req, res) => {
     const recIdx = db.tracks.findIndex((t) => t.id === req.params.id);

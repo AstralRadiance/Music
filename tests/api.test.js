@@ -466,6 +466,66 @@ test('Astral Radiance Music API — accounts, uploads, cover art, edit permissio
     body: JSON.stringify({ username: 'charlie_temp', password: 'password456' }),
   });
   assert.equal(charlieReReg.status, 201);
+  const charlie2 = await charlieReReg.json();
+
+  // 10c. Edit Track lower-rate audio recompression replacement & never-larger guard
+  const uncompressedForm = new FormData();
+  uncompressedForm.append('title', 'High Bitrate Nebula');
+  uncompressedForm.append('artist', 'Charlie');
+  uncompressedForm.append('genre', 'Cosmic Synthwave');
+  uncompressedForm.append('duration', '180');
+  uncompressedForm.append(
+    'audio',
+    new Blob([new Uint8Array(8192)], { type: 'audio/mpeg' }),
+    'high_rate.mp3'
+  );
+  const highTrackRes = await fetch(`${baseUrl}/api/tracks`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${charlie2.token}` },
+    body: uncompressedForm,
+  });
+  assert.equal(highTrackRes.status, 201);
+  const { track: highTrack } = await highTrackRes.json();
+  assert.equal(highTrack.fileSize, 8192);
+
+  // Attempting to replace with an equal/larger file is rejected (400)
+  const largerEditForm = new FormData();
+  largerEditForm.append('title', 'High Bitrate Nebula');
+  largerEditForm.append('artist', 'Charlie');
+  largerEditForm.append('genre', 'Cosmic Synthwave');
+  largerEditForm.append(
+    'audio',
+    new Blob([new Uint8Array(9000)], { type: 'audio/mpeg' }),
+    'bigger.mp3'
+  );
+  const rejectLargerRes = await fetch(`${baseUrl}/api/tracks/${highTrack.id}`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${charlie2.token}` },
+    body: largerEditForm,
+  });
+  assert.equal(rejectLargerRes.status, 400);
+
+  // Replacing via Edit menu with a smaller compressed MP3 succeeds and updates fileSize
+  const smallerEditForm = new FormData();
+  smallerEditForm.append('title', 'Compact Bitrate Nebula');
+  smallerEditForm.append('artist', 'Charlie');
+  smallerEditForm.append('genre', 'Cosmic Synthwave');
+  smallerEditForm.append('duration', '180');
+  smallerEditForm.append(
+    'audio',
+    new Blob([new Uint8Array(2048)], { type: 'audio/mpeg' }),
+    'compact_96.mp3'
+  );
+  const okRecompressRes = await fetch(`${baseUrl}/api/tracks/${highTrack.id}`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${charlie2.token}` },
+    body: smallerEditForm,
+  });
+  assert.equal(okRecompressRes.status, 200);
+  const { track: shrunkTrack } = await okRecompressRes.json();
+  assert.equal(shrunkTrack.title, 'Compact Bitrate Nebula');
+  assert.equal(shrunkTrack.fileSize, 2048);
+  assert.notEqual(shrunkTrack.audioUrl, highTrack.audioUrl);
 
   // 11. MP3 compression playability & audible-signal regression tests across all presets/rates
   const { Mp3Encoder } = await import('@breezystack/lamejs');
@@ -474,7 +534,51 @@ test('Astral Radiance Music API — accounts, uploads, cover art, edit permissio
     validateEncodedMp3Bitstream,
     detectAudioContainer,
     stripMp3MetadataBloat,
+    evaluateLowerRatePresetsForTrack,
   } = await import('../src/utils/audioCompressor.ts');
+
+  // Verify evaluateLowerRatePresetsForTrack only enables strictly lower lossy bitrates
+  {
+    const at320 = evaluateLowerRatePresetsForTrack(7_200_000, 180); // ~320 kbps
+    assert.equal(at320.currentKbps, 320);
+    assert.equal(at320.alreadyAtMinimumRate, false);
+    assert.equal(
+      at320.options.find((o) => o.preset.id === 'high-128').isLowerThanCurrent,
+      true
+    );
+    assert.equal(
+      at320.options.find((o) => o.preset.id === 'compact-96').isLowerThanCurrent,
+      true
+    );
+    assert.equal(
+      at320.options.find((o) => o.preset.id === 'ultra-64').isLowerThanCurrent,
+      true
+    );
+
+    const at96 = evaluateLowerRatePresetsForTrack(2_160_000, 180); // ~96 kbps
+    assert.equal(at96.currentKbps, 96);
+    assert.equal(at96.alreadyAtMinimumRate, false);
+    assert.equal(
+      at96.options.find((o) => o.preset.id === 'high-128').isLowerThanCurrent,
+      false
+    );
+    assert.equal(
+      at96.options.find((o) => o.preset.id === 'compact-96').isLowerThanCurrent,
+      false
+    );
+    assert.equal(
+      at96.options.find((o) => o.preset.id === 'ultra-64').isLowerThanCurrent,
+      true
+    );
+
+    const at64 = evaluateLowerRatePresetsForTrack(1_440_000, 180); // ~64 kbps
+    assert.equal(at64.currentKbps, 64);
+    assert.equal(at64.alreadyAtMinimumRate, true);
+    assert.equal(
+      at64.options.find((o) => o.preset.id === 'ultra-64').isLowerThanCurrent,
+      false
+    );
+  }
 
   // 11a. Regression guard: prove validator catches @breezystack/lamejs's broken internal
   // resampler when 44.1kHz stereo is passed at 96 kbps without pre-resampling to 32kHz
