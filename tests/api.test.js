@@ -137,7 +137,63 @@ test('Astral Radiance Music API — accounts, uploads, votes, playlists, owner &
     seedIds[2],
   ]);
 
-  // 6. Strict ownership: Bob CANNOT delete Alice's uploaded track
+  // 6. Track metadata editing: Uploader can edit own title/artist/genre; non-owner blocked
+  const forbiddenEdit = await fetch(`${baseUrl}/api/tracks/${aliceTrack.id}`, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${bob.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      title: 'Hacked Title',
+      artist: 'Bob',
+      genre: 'Rock',
+    }),
+  });
+  assert.equal(forbiddenEdit.status, 403);
+
+  const badDevEdit = await fetch(`${baseUrl}/api/tracks/${aliceTrack.id}`, {
+    method: 'PATCH',
+    headers: {
+      'X-Dev-Passcode': 'wrong-passcode',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      title: 'Hacked Title',
+      artist: 'Bob',
+      genre: 'Rock',
+    }),
+  });
+  assert.equal(badDevEdit.status, 403);
+
+  const ownerEdit = await fetch(`${baseUrl}/api/tracks/${aliceTrack.id}`, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${alice.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      title: 'Violet Supernova Waltz (Extended Celestial Edition)',
+      artist: 'Alice Star Orchestra',
+      genre: 'Celestial Ambient',
+    }),
+  });
+  assert.equal(ownerEdit.status, 200);
+  const { track: editedAliceTrack } = await ownerEdit.json();
+  assert.equal(
+    editedAliceTrack.title,
+    'Violet Supernova Waltz (Extended Celestial Edition)'
+  );
+  assert.equal(editedAliceTrack.artist, 'Alice Star Orchestra');
+  assert.equal(editedAliceTrack.genre, 'Celestial Ambient');
+
+  // Synced stream clock endpoint returns serverNowMs
+  const syncRes = await fetch(`${baseUrl}/api/stream/sync`);
+  assert.equal(syncRes.status, 200);
+  const syncBody = await syncRes.json();
+  assert.equal(typeof syncBody.serverNowMs, 'number');
+
+  // 7. Strict ownership: Bob CANNOT delete Alice's uploaded track
   const forbiddenDel = await fetch(`${baseUrl}/api/tracks/${aliceTrack.id}`, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${bob.token}` },

@@ -44,8 +44,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#04030d]/80 p-4 backdrop-blur-md">
-      <div className="galaxy-glass relative w-full max-w-md rounded-3xl p-6 sm:p-7">
+    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[#04030d]/85 p-3 sm:p-4 backdrop-blur-md">
+      <div className="galaxy-glass relative my-auto max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-3xl p-5 sm:p-7">
         <button
           type="button"
           onClick={onClose}
@@ -116,7 +116,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder="Choose any username (e.g. StarryKnight, luna_99)"
-              className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824]/90 px-3.5 py-2.5 text-sm text-white placeholder-purple-300/40 focus:border-sky-400 focus:outline-none"
+              className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824]/90 px-3.5 py-2.5 text-base text-white placeholder-purple-300/40 focus:border-sky-400 focus:outline-none sm:text-sm"
             />
           </div>
 
@@ -131,7 +131,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Choose any password you want"
-                className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824]/90 py-2.5 pl-3.5 pr-10 text-sm text-white placeholder-purple-300/40 focus:border-sky-400 focus:outline-none"
+                className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824]/90 py-2.5 pl-3.5 pr-10 text-base text-white placeholder-purple-300/40 focus:border-sky-400 focus:outline-none sm:text-sm"
               />
               <button
                 type="button"

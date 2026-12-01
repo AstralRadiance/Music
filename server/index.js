@@ -294,7 +294,11 @@ export function createMusicApiApp() {
   }
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, mode: 'server' });
+    res.json({ ok: true, mode: 'server', serverNowMs: Date.now() });
+  });
+
+  app.get('/api/stream/sync', (_req, res) => {
+    res.json({ serverNowMs: Date.now() });
   });
 
   app.get('/api/auth/me', (req, res) => {
@@ -460,6 +464,48 @@ export function createMusicApiApp() {
     saveDb();
     res.json({ track: serializeTrack(rec, user.id) });
   });
+
+  const handleUpdateTrack = (req, res) => {
+    const rec = db.tracks.find((t) => t.id === req.params.id);
+    if (!rec) {
+      return res.status(404).json({ error: 'Track not found.' });
+    }
+    const devHeader = req.headers['x-dev-passcode'];
+    let isDev = false;
+    if (devHeader) {
+      isDev = verifyDevPasscodeServer(String(devHeader));
+      if (!isDev) {
+        return res.status(403).json({ error: 'Invalid Developer Mode passcode.' });
+      }
+    }
+
+    const user = getSessionUser(req);
+    if (!isDev) {
+      if (!user || user.id !== rec.uploaderId) {
+        return res
+          .status(403)
+          .json({ error: 'You can only edit music files that you uploaded.' });
+      }
+    }
+
+    const cleanTitle = String(req.body?.title ?? '').trim();
+    if (!cleanTitle) {
+      return res.status(400).json({ error: 'Track title cannot be empty.' });
+    }
+
+    rec.title = cleanTitle;
+    rec.artist = String(req.body?.artist ?? '').trim() || rec.uploaderUsername;
+    rec.genre = String(req.body?.genre ?? '').trim() || 'Cosmic';
+    if (typeof req.body?.description === 'string') {
+      rec.description = req.body.description.trim();
+    }
+    saveDb();
+
+    res.json({ track: serializeTrack(rec, user?.id || null) });
+  };
+
+  app.patch('/api/tracks/:id', handleUpdateTrack);
+  app.put('/api/tracks/:id', handleUpdateTrack);
 
   app.delete('/api/tracks/:id', (req, res) => {
     const recIdx = db.tracks.findIndex((t) => t.id === req.params.id);

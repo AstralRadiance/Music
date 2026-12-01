@@ -6,6 +6,7 @@ import {
   MusicBackend,
   Playlist,
   Track,
+  UpdateTrackInput,
   UploadTrackInput,
   User,
   VoteValue,
@@ -249,6 +250,29 @@ export class SupabaseBackend implements MusicBackend {
       userVote: null,
       createdAt: row.created_at,
     };
+  }
+
+  async updateTrack(
+    trackId: string,
+    input: UpdateTrackInput,
+    options?: { devPasscode?: string }
+  ): Promise<Track> {
+    const session = this.getStoredSession();
+    const { error } = await this.client.rpc('update_track_authorized', {
+      p_track_id: trackId,
+      p_title: input.title,
+      p_artist: input.artist,
+      p_genre: input.genre,
+      p_description: input.description ?? null,
+      p_token: session?.token ?? null,
+      p_dev_passcode: options?.devPasscode ?? null,
+    });
+    if (error) throw new Error(error.message);
+
+    const tracks = await this.listTracks();
+    const found = tracks.find((t) => t.id === trackId);
+    if (!found) throw new Error('Track not found.');
+    return found;
   }
 
   async voteTrack(trackId: string, vote: VoteValue): Promise<Track> {

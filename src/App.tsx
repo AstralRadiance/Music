@@ -15,6 +15,7 @@ import {
   MusicBackend,
   Playlist,
   Track,
+  UpdateTrackInput,
   UploadTrackInput,
   User,
   VoteValue,
@@ -22,14 +23,23 @@ import {
 import { verifyDeveloperPasscode } from './config/security';
 import { initializeBackend, saveCloudConfig } from './services/storageAdapter';
 import { IndexedDbBackend } from './services/indexedDbBackend';
+import {
+  buildRandomizedTrackIds,
+  calibrateServerClockOffsetMs,
+  computeGlobalSyncedStreamState,
+  loadPersonalStreamPrefs,
+  savePersonalStreamPrefs,
+} from './utils/galaxyStreamSync';
 import { StarfieldCanvas } from './components/StarfieldCanvas';
 import { ActiveTab, Navbar } from './components/Navbar';
 import { HeroBanner } from './components/HeroBanner';
 import { TrackCard } from './components/TrackCard';
 import { AuthModal } from './components/AuthModal';
 import { BatchUploadOptions, UploadModal } from './components/UploadModal';
+import { EditTrackModal } from './components/EditTrackModal';
 import { BulkPlaylistModal } from './components/BulkPlaylistModal';
 import { PlaylistView } from './components/PlaylistView';
+import { GalaxyStreamsView, StreamMode } from './components/GalaxyStreamsView';
 import { DevModeModal } from './components/DevModeModal';
 import { GalaxyPlayer, RepeatMode } from './components/GalaxyPlayer';
 
@@ -61,10 +71,14 @@ export const App: React.FC = () => {
   const [selectedTrackIds, setSelectedTrackIds] = useState<Set<string>>(new Set());
   const [bulkPlaylistModalOpen, setBulkPlaylistModalOpen] = useState(false);
 
-  // Modals
+  // Modals & Edit state
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [devModalOpen, setDevModalOpen] = useState(false);
+  const [editingTarget, setEditingTarget] = useState<{
+    track: Track;
+    asDevMode: boolean;
+  } | null>(null);
 
   // Developer Mode state (kept in memory/sessionStorage only while tab is open)
   const [devPasscode, setDevPasscode] = useState<string | null>(() =>
@@ -72,7 +86,14 @@ export const App: React.FC = () => {
   );
   const isDevMode = Boolean(devPasscode);
 
-  // Player & Queue state
+  // Galaxy Streams & Player state
+  const [clockOffsetMs, setClockOffsetMs] = useState(0);
+  const [streamMode, setStreamMode] = useState<StreamMode>('none');
+  const [disabledTrackIds, setDisabledTrackIds] = useState<Set<string>>(new Set());
+  const [forcedSeek, setForcedSeek] = useState<{ sec: number; token: number } | null>(
+    null
+  );
+
   const [queueIds, setQueueIds] = useState<string[]>([]);
   const [currentTrackId, setCurrentTrackId] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -96,9 +117,14 @@ export const App: React.FC = () => {
       activeBackend.listTracks(),
       activeBackend.listPlaylists(),
     ]);
-    setCurrentUser(session?.user ?? null);
+    const user = session?.user ?? null;
+    setCurrentUser(user);
     setTracks(loadedTracks);
     setPlaylists(loadedPlaylists);
+
+    const prefs = loadPersonalStreamPrefs(user?.id ?? null);
+    setDisabledTrackIds(new Set(prefs.disabledTrackIds));
+
     setSelectedTrackIds((prev) => {
       if (prev.size === 0) return prev;
       const validSet = new Set(loadedTracks.map((t) => t.id));
@@ -108,6 +134,7 @@ export const App: React.FC = () => {
       });
       return next;
     });
+
     setQueueIds((prev) =>
       prev.length > 0
         ? prev.filter((id) => loadedTracks.some((t) => t.id === id))
@@ -128,8 +155,11 @@ export const App: React.FC = () => {
           }
         }
 
-        const { backend: initialized, localHelper: helper } = await initializeBackend();
+        const [{ backend: initialized, localHelper: helper }, offset] =
+          await Promise.all([initializeBackend(), calibrateServerClockOffsetMs()]);
+
         if (!mounted) return;
+        setClockOffsetMs(offset);
         setBackend(initialized);
         setLocalHelper(helper);
         await refreshAllData(initialized);
@@ -149,6 +179,23 @@ export const App: React.FC = () => {
       mounted = false;
     };
   }, [pushToast, refreshAllData]);
+
+  // Keep Global Synced Galaxy Stream locked in step across track boundaries for all tuned-in users
+  useEffect(() => {
+    if (streamMode !== 'global-synced' || !isPlaying || tracks.length === 0) return;
+
+    const syncTick = () => {
+      const snap = computeGlobalSyncedStreamState(tracks, Date.now() + clockOffsetMs);
+      if (!snap) return;
+      if (snap.currentTrack.id !== currentTrackId) {
+        setCurrentTrackId(snap.currentTrack.id);
+        setForcedSeek({ sec: snap.offsetSec, token: Date.now() });
+      }
+    };
+
+    const interval = window.setInterval(syncTick, 400);
+    return () => window.clearInterval(interval);
+  }, [streamMode, isPlaying, tracks, clockOffsetMs, currentTrackId]);
 
   // Auth handlers
   const handleRegister = async (username: string, password: string) => {
@@ -208,6 +255,7 @@ export const App: React.FC = () => {
     setPlaylists(nextPlaylists);
 
     const newIds = uploadedTracks.map((t) => t.id);
+    setStreamMode('none');
     setQueueIds([...newIds, ...nextTracks.map((t) => t.id).filter((id) => !newIds.includes(id))]);
     setCurrentTrackId(uploadedTracks[0].id);
     setIsPlaying(true);
@@ -221,6 +269,26 @@ export const App: React.FC = () => {
     } else {
       pushToast(`Uploaded all ${uploadedTracks.length} music tracks!`);
     }
+  };
+
+  // Edit Track handler (Owner edit OR Developer Mode free edit)
+  const handleSaveTrackEdit = async (
+    trackId: string,
+    input: UpdateTrackInput,
+    asDevMode: boolean
+  ) => {
+    if (!backend) return;
+    const updated = await backend.updateTrack(
+      trackId,
+      input,
+      asDevMode && devPasscode ? { devPasscode } : undefined
+    );
+    setTracks((prev) => prev.map((t) => (t.id === trackId ? updated : t)));
+    pushToast(
+      asDevMode
+        ? `Developer Mode: Updated "${updated.title}"`
+        : `Updated "${updated.title}"!`
+    );
   };
 
   // Vote handler
@@ -319,6 +387,89 @@ export const App: React.FC = () => {
     setBackend(reinitialized);
     setLocalHelper(helper);
     await refreshAllData(reinitialized);
+  };
+
+  // ================= GALAXY STREAMS HANDLERS =================
+  const handleTuneInGlobalStream = useCallback(() => {
+    if (tracks.length === 0) return;
+    const snap = computeGlobalSyncedStreamState(tracks, Date.now() + clockOffsetMs);
+    if (!snap) return;
+    setStreamMode('global-synced');
+    setShuffle(false);
+    setCurrentTrackId(snap.currentTrack.id);
+    setForcedSeek({ sec: snap.offsetSec, token: Date.now() });
+    setIsPlaying(true);
+    pushToast(`Tuned in live: "${snap.currentTrack.title}" (synced for all listeners)`);
+  }, [tracks, clockOffsetMs, pushToast]);
+
+  const persistDisabledSet = (nextDisabled: Set<string>) => {
+    setDisabledTrackIds(nextDisabled);
+    savePersonalStreamPrefs(currentUser?.id ?? null, {
+      disabledTrackIds: Array.from(nextDisabled),
+    });
+    if (streamMode === 'personal-random') {
+      const activeTracks = tracks.filter((t) => !nextDisabled.has(t.id));
+      if (activeTracks.length === 0) {
+        setIsPlaying(false);
+        setQueueIds([]);
+      } else {
+        const randomized = buildRandomizedTrackIds(activeTracks, currentTrackId);
+        setQueueIds(randomized);
+        if (currentTrackId && nextDisabled.has(currentTrackId)) {
+          setCurrentTrackId(randomized[0]);
+        }
+      }
+    }
+  };
+
+  const handleToggleTrackEnabled = (trackId: string) => {
+    const next = new Set(disabledTrackIds);
+    if (next.has(trackId)) next.delete(trackId);
+    else next.add(trackId);
+    persistDisabledSet(next);
+  };
+
+  const handleTogglePlaylistEnabled = (playlist: Playlist, enable: boolean) => {
+    const next = new Set(disabledTrackIds);
+    for (const id of playlist.trackIds) {
+      if (enable) next.delete(id);
+      else next.add(id);
+    }
+    persistDisabledSet(next);
+    pushToast(
+      enable
+        ? `Enabled playlist "${playlist.name}" in your Personal Stream`
+        : `Disabled playlist "${playlist.name}" in your Personal Stream`
+    );
+  };
+
+  const handleSetAllTracksEnabled = (enable: boolean) => {
+    const next = enable ? new Set<string>() : new Set(tracks.map((t) => t.id));
+    persistDisabledSet(next);
+  };
+
+  const launchPersonalStream = (isReshuffle = false) => {
+    const active = tracks.filter((t) => !disabledTrackIds.has(t.id));
+    if (active.length === 0) {
+      pushToast('Enable at least one track or playlist to start your Personal Stream!', 'error');
+      return;
+    }
+    const randomized = buildRandomizedTrackIds(
+      active,
+      isReshuffle ? currentTrackId : null
+    );
+    setStreamMode('personal-random');
+    setShuffle(false);
+    setRepeatMode('all');
+    setQueueIds(randomized);
+    setCurrentTrackId(randomized[0]);
+    setForcedSeek({ sec: 0, token: Date.now() });
+    setIsPlaying(true);
+    pushToast(
+      isReshuffle
+        ? `Reshuffled ${active.length} active tracks in your Personal Stream!`
+        : `Started Personal Galaxy Stream (${active.length} tracks randomized)`
+    );
   };
 
   // Playlist & Multi-Select handlers
@@ -428,6 +579,7 @@ export const App: React.FC = () => {
         [ordered[i], ordered[j]] = [ordered[j], ordered[i]];
       }
     }
+    setStreamMode('none');
     setShuffle(shuffleOrder);
     setQueueIds(ordered);
     setCurrentTrackId(startTrackId && ordered.includes(startTrackId) ? startTrackId : ordered[0]);
@@ -483,9 +635,10 @@ export const App: React.FC = () => {
   );
 
   const handlePlayToggleTrack = (track: Track) => {
-    if (currentTrackId === track.id) {
+    if (currentTrackId === track.id && streamMode === 'none') {
       setIsPlaying((p) => !p);
     } else {
+      setStreamMode('none');
       const contextIds = visibleTracks.some((t) => t.id === track.id)
         ? visibleTracks.map((t) => t.id)
         : tracks.map((t) => t.id);
@@ -496,6 +649,33 @@ export const App: React.FC = () => {
   };
 
   const stepTrack = (direction: 1 | -1, endedNaturally = false) => {
+    if (streamMode === 'global-synced') {
+      handleTuneInGlobalStream();
+      return;
+    }
+
+    if (streamMode === 'personal-random') {
+      const enabledPool = tracks.filter((t) => !disabledTrackIds.has(t.id));
+      if (enabledPool.length === 0) {
+        setIsPlaying(false);
+        return;
+      }
+      const validQueue = queueIds.filter((id) => !disabledTrackIds.has(id));
+      const idx = currentTrackId ? validQueue.indexOf(currentTrackId) : -1;
+      const nextIdx = idx + direction;
+      if (nextIdx >= 0 && nextIdx < validQueue.length) {
+        setCurrentTrackId(validQueue[nextIdx]);
+        setIsPlaying(true);
+      } else {
+        // Finished personal shuffle cycle -> generate fresh non-repeating randomized order
+        const reshuffled = buildRandomizedTrackIds(enabledPool, currentTrackId);
+        setQueueIds(reshuffled);
+        setCurrentTrackId(reshuffled[0]);
+        setIsPlaying(true);
+      }
+      return;
+    }
+
     const activePool = queueIds.length > 0 ? queueIds : tracks.map((t) => t.id);
     if (activePool.length === 0) return;
 
@@ -531,7 +711,7 @@ export const App: React.FC = () => {
   );
 
   return (
-    <div className="relative min-h-screen pb-44 text-purple-50">
+    <div className="relative min-h-screen pb-48 text-purple-50">
       <StarfieldCanvas />
 
       <div className="relative z-10">
@@ -557,9 +737,10 @@ export const App: React.FC = () => {
           isDevMode={isDevMode}
           onOpenDevModal={() => setDevModalOpen(true)}
           storageMode={backend?.mode || 'local'}
+          streamMode={isPlaying ? streamMode : 'none'}
         />
 
-        <main className="mx-auto max-w-7xl space-y-7 px-4 py-6 sm:px-6 sm:py-8">
+        <main className="mx-auto max-w-7xl space-y-6 px-3 py-5 sm:space-y-7 sm:px-6 sm:py-8">
           {activeTab === 'discover' && (
             <HeroBanner
               currentUser={currentUser}
@@ -574,14 +755,14 @@ export const App: React.FC = () => {
                 }
               }}
               onOpenAuth={() => setAuthModalOpen(true)}
-              onPlayAll={() => {
-                if (tracks.length === 0) return;
-                const ids = tracks.map((t) => t.id);
-                setQueueIds(ids);
-                setCurrentTrackId(ids[0]);
-                setIsPlaying(true);
+              onTuneInGlobalStream={() => {
+                setActiveTab('streams');
+                handleTuneInGlobalStream();
               }}
-              onOpenPlaylists={() => setActiveTab('playlists')}
+              onOpenPersonalStream={() => {
+                setActiveTab('streams');
+                launchPersonalStream(false);
+              }}
             />
           )}
 
@@ -592,6 +773,26 @@ export const App: React.FC = () => {
                 Charting the musical cosmos...
               </p>
             </div>
+          ) : activeTab === 'streams' ? (
+            <GalaxyStreamsView
+              tracks={tracks}
+              playlists={playlists}
+              clockOffsetMs={clockOffsetMs}
+              streamMode={streamMode}
+              isPlaying={isPlaying}
+              currentTrackId={currentTrackId}
+              disabledTrackIds={disabledTrackIds}
+              onTuneInGlobalStream={handleTuneInGlobalStream}
+              onStopStream={() => {
+                setIsPlaying(false);
+                setStreamMode('none');
+              }}
+              onStartPersonalStream={() => launchPersonalStream(false)}
+              onReshufflePersonalStream={() => launchPersonalStream(true)}
+              onToggleTrackEnabled={handleToggleTrackEnabled}
+              onTogglePlaylistEnabled={handleTogglePlaylistEnabled}
+              onSetAllTracksEnabled={handleSetAllTracksEnabled}
+            />
           ) : activeTab === 'playlists' ? (
             <PlaylistView
               playlists={playlists}
@@ -639,7 +840,7 @@ export const App: React.FC = () => {
                   <h2 className="font-heading text-xl font-bold text-white sm:text-2xl">
                     {activeTab === 'my-uploads'
                       ? `My Uploaded Music (@${currentUser?.username})`
-                      : 'Cosmic Music Stream'}
+                      : 'Cosmic Music Feed'}
                   </h2>
 
                   {uploaderFilter && (
@@ -668,7 +869,7 @@ export const App: React.FC = () => {
                             return !prev;
                           });
                         }}
-                        className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                        className={`inline-flex min-h-9 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
                           selectionMode || selectedTrackIds.size > 0
                             ? 'border-sky-400/60 bg-sky-500/25 text-sky-100'
                             : 'border-purple-400/25 bg-[#120d31]/85 text-purple-100 hover:border-sky-400/45'
@@ -688,7 +889,7 @@ export const App: React.FC = () => {
                               new Set(visibleTracks.map((t) => t.id))
                             )
                           }
-                          className="rounded-xl border border-purple-400/25 bg-[#120d31]/85 px-2.5 py-1.5 text-xs font-medium text-sky-200 hover:border-sky-400/50"
+                          className="min-h-9 rounded-xl border border-purple-400/25 bg-[#120d31]/85 px-2.5 py-1.5 text-xs font-medium text-sky-200 hover:border-sky-400/50"
                         >
                           Select All ({visibleTracks.length})
                         </button>
@@ -702,7 +903,7 @@ export const App: React.FC = () => {
                       value={sortBy}
                       onChange={(e) => setSortBy(e.target.value as SortOption)}
                       aria-label="Sort tracks"
-                      className="rounded-xl border border-purple-400/25 bg-[#120d31]/85 px-3 py-1.5 text-xs font-medium text-purple-100 focus:border-sky-400 focus:outline-none"
+                      className="min-h-9 rounded-xl border border-purple-400/25 bg-[#120d31]/85 px-3 py-1.5 text-xs font-medium text-purple-100 focus:border-sky-400 focus:outline-none"
                     >
                       <option value="newest">Newest First</option>
                       <option value="most-liked">Most Liked</option>
@@ -714,13 +915,13 @@ export const App: React.FC = () => {
 
               {/* Genre Filter Pills */}
               {genres.length > 2 && (
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex gap-1.5 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible">
                   {genres.map((g) => (
                     <button
                       key={g}
                       type="button"
                       onClick={() => setSelectedGenre(g)}
-                      className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
+                      className={`shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition ${
                         selectedGenre === g
                           ? 'border-sky-400/60 bg-gradient-to-r from-purple-600/80 to-indigo-600/80 text-white shadow-sm'
                           : 'border-purple-400/20 bg-[#120d31]/65 text-purple-200/75 hover:border-purple-300/40 hover:text-white'
@@ -732,9 +933,9 @@ export const App: React.FC = () => {
                 </div>
               )}
 
-              {/* Track Cards Grid */}
+              {/* Spacious 2-Column Track Cards Grid for Full Song Titles */}
               {visibleTracks.length === 0 ? (
-                <div className="galaxy-card rounded-3xl p-12 text-center">
+                <div className="galaxy-card rounded-3xl p-10 text-center sm:p-12">
                   <Music className="mx-auto mb-3 h-11 w-11 text-purple-300/60" />
                   <h3 className="font-heading text-lg font-bold text-white">
                     {activeTab === 'my-uploads'
@@ -743,7 +944,7 @@ export const App: React.FC = () => {
                   </h3>
                   <p className="mx-auto mt-1 max-w-md text-xs text-purple-200/70">
                     {activeTab === 'my-uploads'
-                      ? 'Upload individual audio files or an entire music folder — you can manage or delete your own uploads anytime.'
+                      ? 'Upload individual audio files or an entire music folder — you can edit or delete your own uploads anytime.'
                       : 'Try clearing your search filter or upload new music tracks to the galaxy!'}
                   </p>
                   <button
@@ -759,7 +960,7 @@ export const App: React.FC = () => {
                   </button>
                 </div>
               ) : (
-                <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+                <div className="grid gap-4 lg:grid-cols-2">
                   {visibleTracks.map((track) => (
                     <TrackCard
                       key={track.id}
@@ -774,6 +975,9 @@ export const App: React.FC = () => {
                       onToggleSelect={handleToggleSelectTrack}
                       onPlayToggle={handlePlayToggleTrack}
                       onVote={handleVote}
+                      onEditTrack={(targetTrack, devEdit) =>
+                        setEditingTarget({ track: targetTrack, asDevMode: devEdit })
+                      }
                       onDeleteOwn={handleDeleteOwnTrack}
                       onDeleteAsDev={handleDeleteAsDeveloper}
                       onToggleTrackInPlaylist={handleToggleTrackInPlaylist}
@@ -798,12 +1002,12 @@ export const App: React.FC = () => {
       {/* Floating Multi-Select Constellation Bar */}
       {selectedTrackIds.size > 0 && (
         <div
-          className={`fixed left-1/2 z-40 w-[calc(100%-1.5rem)] max-w-2xl -translate-x-1/2 transition-all ${
-            currentTrack ? 'bottom-28 sm:bottom-24' : 'bottom-5'
+          className={`fixed left-1/2 z-40 w-[calc(100%-1.25rem)] max-w-2xl -translate-x-1/2 transition-all ${
+            currentTrack ? 'bottom-32 sm:bottom-24' : 'bottom-5'
           }`}
         >
-          <div className="galaxy-glass flex flex-wrap items-center justify-between gap-3 rounded-2xl border-sky-400/45 px-4 py-3 shadow-2xl">
-            <div className="flex items-center gap-2.5">
+          <div className="galaxy-glass flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border-sky-400/45 px-3.5 py-2.5 shadow-2xl sm:px-4 sm:py-3">
+            <div className="flex items-center gap-2">
               <span className="flex h-7 min-w-7 items-center justify-center rounded-xl bg-gradient-to-br from-purple-500 to-sky-400 px-2 text-xs font-bold text-white">
                 {selectedTrackIds.size}
               </span>
@@ -812,7 +1016,7 @@ export const App: React.FC = () => {
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={() => {
@@ -823,7 +1027,7 @@ export const App: React.FC = () => {
                   }
                   setBulkPlaylistModalOpen(true);
                 }}
-                className="galaxy-btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold text-white sm:text-sm"
+                className="galaxy-btn-primary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold text-white sm:px-3.5 sm:text-sm"
               >
                 <ListPlus className="h-4 w-4" />
                 <span>Add to Playlist</span>
@@ -834,14 +1038,15 @@ export const App: React.FC = () => {
                 onClick={() => {
                   const ids = selectedTracksList.map((t) => t.id);
                   if (ids.length === 0) return;
+                  setStreamMode('none');
                   setQueueIds(ids);
                   setCurrentTrackId(ids[0]);
                   setIsPlaying(true);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-purple-300/35 bg-purple-500/15 px-3 py-2 text-xs font-semibold text-purple-100 hover:bg-purple-500/25"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-purple-300/35 bg-purple-500/15 px-2.5 py-2 text-xs font-semibold text-purple-100 hover:bg-purple-500/25 sm:px-3"
               >
                 <Play className="h-3.5 w-3.5 fill-current text-sky-300" />
-                <span>Play Selected</span>
+                <span>Play</span>
               </button>
 
               <button
@@ -866,6 +1071,9 @@ export const App: React.FC = () => {
         isPlaying={isPlaying}
         shuffle={shuffle}
         repeatMode={repeatMode}
+        streamMode={streamMode}
+        forcedSeek={forcedSeek}
+        onResyncGlobalStream={handleTuneInGlobalStream}
         onPlayPause={() => setIsPlaying((p) => !p)}
         onNext={() => stepTrack(1, false)}
         onPrevious={() => stepTrack(-1, false)}
@@ -889,7 +1097,15 @@ export const App: React.FC = () => {
         isOpen={uploadModalOpen}
         currentUser={currentUser}
         onClose={() => setUploadModalOpen(false)}
+        onPauseBackgroundPlayer={() => setIsPlaying(false)}
         onUploadBatch={handleUploadBatch}
+      />
+
+      <EditTrackModal
+        track={editingTarget?.track ?? null}
+        asDevMode={editingTarget?.asDevMode ?? false}
+        onClose={() => setEditingTarget(null)}
+        onSave={handleSaveTrackEdit}
       />
 
       <BulkPlaylistModal
@@ -909,13 +1125,14 @@ export const App: React.FC = () => {
         onClose={() => setDevModalOpen(false)}
         onUnlockDevMode={handleUnlockDevMode}
         onLockDevMode={handleLockDevMode}
+        onEditTrackAsDev={(track) => setEditingTarget({ track, asDevMode: true })}
         onDeleteTrackAsDev={handleDeleteAsDeveloper}
         onRestoreStarterTracks={handleRestoreStarterTracks}
         onApplyCloudConfig={handleApplyCloudConfig}
       />
 
       {/* Toast Stack */}
-      <div className="pointer-events-none fixed right-4 top-20 z-50 flex flex-col gap-2">
+      <div className="pointer-events-none fixed right-3 top-16 z-50 flex max-w-[calc(100vw-1.5rem)] flex-col gap-2 sm:right-4 sm:top-20">
         {toasts.map((toast) => (
           <div
             key={toast.id}

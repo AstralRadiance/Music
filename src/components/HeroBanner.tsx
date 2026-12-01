@@ -1,5 +1,5 @@
 import React from 'react';
-import { ListPlus, Play, Sparkles, Upload, UserPlus } from 'lucide-react';
+import { Radio, Sliders, Sparkles, Upload, UserPlus } from 'lucide-react';
 import { User } from '../types';
 
 interface HeroBannerProps {
@@ -9,8 +9,8 @@ interface HeroBannerProps {
   totalLikes: number;
   onOpenUpload: () => void;
   onOpenAuth: () => void;
-  onPlayAll: () => void;
-  onOpenPlaylists: () => void;
+  onTuneInGlobalStream: () => void;
+  onOpenPersonalStream: () => void;
 }
 
 export const HeroBanner: React.FC<HeroBannerProps> = ({
@@ -20,79 +20,78 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   totalLikes,
   onOpenUpload,
   onOpenAuth,
-  onPlayAll,
-  onOpenPlaylists,
+  onTuneInGlobalStream,
+  onOpenPersonalStream,
 }) => {
   return (
-    <section className="relative overflow-hidden rounded-3xl border border-purple-400/25 bg-gradient-to-br from-[#1b1046]/85 via-[#13123a]/85 to-[#0c1d47]/85 p-6 shadow-2xl sm:p-8">
+    <section className="relative overflow-hidden rounded-3xl border border-purple-400/25 bg-gradient-to-br from-[#1b1046]/85 via-[#13123a]/85 to-[#0c1d47]/85 p-5 shadow-2xl sm:p-8">
       {/* Decorative glowing orbs */}
       <div className="pointer-events-none absolute -right-16 -top-16 h-64 w-64 rounded-full bg-purple-500/20 blur-3xl" />
       <div className="pointer-events-none absolute -bottom-20 left-1/3 h-64 w-64 rounded-full bg-sky-500/15 blur-3xl" />
 
       <div className="relative z-10 flex flex-col items-start justify-between gap-6 lg:flex-row lg:items-center">
         <div className="max-w-2xl space-y-3">
-          <div className="inline-flex items-center gap-2 rounded-full border border-purple-300/25 bg-purple-500/15 px-3 py-1 text-xs font-medium text-purple-200">
-            <Sparkles className="h-3.5 w-3.5 text-sky-300" />
-            <span>Open Cosmic Music Community · Choose Any Username & Password</span>
+          <div className="inline-flex items-center gap-2 rounded-full border border-purple-300/25 bg-purple-500/15 px-3 py-1 text-[11px] font-medium text-purple-200 sm:text-xs">
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+            <span>Open Cosmic Music Sanctuary · Synced Live & Custom Galaxy Streams</span>
           </div>
 
           <h1 className="font-heading text-2xl font-bold leading-tight tracking-tight text-white sm:text-4xl">
-            Share Your Sound Across the{' '}
+            Share & Stream Music Across the{' '}
             <span className="bg-gradient-to-r from-purple-300 via-fuchsia-200 to-sky-300 bg-clip-text text-transparent">
               Violet & Sapphire Cosmos
             </span>
           </h1>
 
-          <p className="text-sm leading-relaxed text-purple-200/80 sm:text-base">
-            Upload your favorite audio tracks, explore what fellow stargazers are spinning,
-            rate songs with likes & dislikes, and weave constellations of custom playlists.
+          <p className="text-xs leading-relaxed text-purple-200/80 sm:text-base">
+            Upload individual tracks or whole music folders, tune in together on the global synchronized Galaxy Stream, or customize your own personal randomized stream.
           </p>
 
-          <div className="flex flex-wrap items-center gap-3 pt-1">
+          <div className="flex flex-wrap items-center gap-2.5 pt-1 sm:gap-3">
             {trackCount > 0 && (
               <button
                 type="button"
-                onClick={onPlayAll}
-                className="galaxy-btn-primary inline-flex items-center gap-2 rounded-2xl px-5 py-2.5 text-sm font-semibold text-white"
+                onClick={onTuneInGlobalStream}
+                className="galaxy-btn-primary inline-flex items-center gap-2 rounded-2xl px-4 py-2.5 text-xs font-semibold text-white sm:px-5 sm:text-sm"
               >
-                <Play className="h-4 w-4 fill-current" />
-                <span>Play Galaxy Stream</span>
+                <Radio className="h-4 w-4" />
+                <span>Tune In: Live Galaxy Stream</span>
               </button>
             )}
 
             <button
               type="button"
-              onClick={onOpenUpload}
-              className="inline-flex items-center gap-2 rounded-2xl border border-purple-300/30 bg-purple-500/15 px-4 py-2.5 text-sm font-semibold text-purple-100 transition hover:border-sky-300/50 hover:bg-purple-500/25"
+              onClick={onOpenPersonalStream}
+              className="inline-flex items-center gap-2 rounded-2xl border border-sky-300/35 bg-sky-500/15 px-4 py-2.5 text-xs font-semibold text-sky-100 transition hover:border-sky-300/60 hover:bg-sky-500/25 sm:text-sm"
             >
-              <Upload className="h-4 w-4 text-sky-300" />
-              <span>Upload Track</span>
+              <Sliders className="h-4 w-4 text-sky-300" />
+              <span>My Personal Stream</span>
             </button>
 
             <button
               type="button"
-              onClick={onOpenPlaylists}
-              className="inline-flex items-center gap-2 rounded-2xl border border-indigo-300/25 bg-indigo-500/10 px-4 py-2.5 text-sm font-medium text-indigo-100 transition hover:border-indigo-300/45 hover:bg-indigo-500/20"
+              onClick={onOpenUpload}
+              className="inline-flex items-center gap-2 rounded-2xl border border-purple-300/30 bg-purple-500/15 px-4 py-2.5 text-xs font-semibold text-purple-100 transition hover:border-sky-300/50 hover:bg-purple-500/25 sm:text-sm"
             >
-              <ListPlus className="h-4 w-4 text-purple-300" />
-              <span>Playlists ({playlistCount})</span>
+              <Upload className="h-4 w-4 text-purple-200" />
+              <span>Upload Music</span>
             </button>
 
             {!currentUser && (
               <button
                 type="button"
                 onClick={onOpenAuth}
-                className="inline-flex items-center gap-2 rounded-2xl border border-sky-300/25 bg-sky-500/10 px-4 py-2.5 text-sm font-medium text-sky-100 transition hover:border-sky-300/50 hover:bg-sky-500/20"
+                className="inline-flex items-center gap-2 rounded-2xl border border-indigo-300/25 bg-indigo-500/10 px-4 py-2.5 text-xs font-medium text-indigo-100 transition hover:border-indigo-300/50 hover:bg-indigo-500/20 sm:text-sm"
               >
                 <UserPlus className="h-4 w-4 text-sky-300" />
-                <span>Create Free Account</span>
+                <span>Create Account</span>
               </button>
             )}
           </div>
         </div>
 
         {/* Whimsical Floating Planet Illustration + Live Stats */}
-        <div className="flex w-full items-center justify-between gap-5 rounded-2xl border border-purple-300/15 bg-[#0b0822]/65 p-4 backdrop-blur-md sm:w-auto sm:justify-start">
+        <div className="flex w-full items-center justify-between gap-4 rounded-2xl border border-purple-300/15 bg-[#0b0822]/65 p-3.5 backdrop-blur-md sm:w-auto sm:justify-start sm:p-4">
           <div className="animate-float-slow hidden sm:block">
             <svg viewBox="0 0 110 110" className="h-24 w-24">
               <defs>
@@ -132,22 +131,26 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
             </svg>
           </div>
 
-          <div className="grid flex-1 grid-cols-3 gap-3 text-center sm:flex-initial sm:gap-4">
-            <div className="rounded-xl border border-purple-400/15 bg-purple-500/10 px-3 py-2">
-              <div className="font-heading text-xl font-bold text-white">{trackCount}</div>
-              <div className="text-[11px] text-purple-200/70">Tracks</div>
+          <div className="grid flex-1 grid-cols-3 gap-2 text-center sm:flex-initial sm:gap-4">
+            <div className="rounded-xl border border-purple-400/15 bg-purple-500/10 px-2.5 py-2 sm:px-3">
+              <div className="font-heading text-lg font-bold text-white sm:text-xl">
+                {trackCount}
+              </div>
+              <div className="text-[10px] text-purple-200/70 sm:text-[11px]">Tracks</div>
             </div>
-            <div className="rounded-xl border border-indigo-400/15 bg-indigo-500/10 px-3 py-2">
-              <div className="font-heading text-xl font-bold text-sky-200">
+            <div className="rounded-xl border border-indigo-400/15 bg-indigo-500/10 px-2.5 py-2 sm:px-3">
+              <div className="font-heading text-lg font-bold text-sky-200 sm:text-xl">
                 {playlistCount}
               </div>
-              <div className="text-[11px] text-purple-200/70">Playlists</div>
+              <div className="text-[10px] text-purple-200/70 sm:text-[11px]">
+                Playlists
+              </div>
             </div>
-            <div className="rounded-xl border border-sky-400/15 bg-sky-500/10 px-3 py-2">
-              <div className="font-heading text-xl font-bold text-purple-200">
+            <div className="rounded-xl border border-sky-400/15 bg-sky-500/10 px-2.5 py-2 sm:px-3">
+              <div className="font-heading text-lg font-bold text-purple-200 sm:text-xl">
                 {totalLikes}
               </div>
-              <div className="text-[11px] text-purple-200/70">Starlight Likes</div>
+              <div className="text-[10px] text-purple-200/70 sm:text-[11px]">Likes</div>
             </div>
           </div>
         </div>

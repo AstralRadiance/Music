@@ -71,8 +71,8 @@ export const BulkPlaylistModal: React.FC<BulkPlaylistModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[#04030d]/85 p-4 backdrop-blur-md">
-      <div className="galaxy-glass relative my-8 w-full max-w-lg rounded-3xl p-6 sm:p-7">
+    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[#04030d]/85 p-3 sm:p-4 backdrop-blur-md">
+      <div className="galaxy-glass relative my-auto max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-3xl p-5 sm:p-7">
         <button
           type="button"
           onClick={onClose}

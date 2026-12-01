@@ -4,6 +4,7 @@ import {
   Disc3,
   ListMusic,
   LogOut,
+  Radio,
   Search,
   Shield,
   ShieldCheck,
@@ -14,8 +15,9 @@ import {
 } from 'lucide-react';
 import { StorageMode, User } from '../types';
 import { getUserConstellationColor } from '../utils/galaxyArt';
+import { StreamMode } from './GalaxyStreamsView';
 
-export type ActiveTab = 'discover' | 'playlists' | 'my-uploads';
+export type ActiveTab = 'discover' | 'streams' | 'playlists' | 'my-uploads';
 
 interface NavbarProps {
   activeTab: ActiveTab;
@@ -29,6 +31,7 @@ interface NavbarProps {
   isDevMode: boolean;
   onOpenDevModal: () => void;
   storageMode: StorageMode;
+  streamMode: StreamMode;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -43,22 +46,23 @@ export const Navbar: React.FC<NavbarProps> = ({
   isDevMode,
   onOpenDevModal,
   storageMode,
+  streamMode,
 }) => {
   const userColors = currentUser
     ? getUserConstellationColor(currentUser.username)
     : null;
 
   return (
-    <header className="sticky top-0 z-30 border-b border-purple-400/15 bg-[#08061a]/80 backdrop-blur-xl">
-      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+    <header className="sticky top-0 z-30 border-b border-purple-400/15 bg-[#08061a]/85 backdrop-blur-xl">
+      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
         {/* Brand Emblem */}
         <button
           type="button"
           onClick={() => onTabChange('discover')}
-          className="group flex items-center gap-3 text-left focus:outline-none"
+          className="group flex min-w-0 items-center gap-2.5 text-left focus:outline-none sm:gap-3"
         >
-          <div className="relative flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-purple-500/30 via-indigo-500/30 to-sky-500/30 p-1.5 ring-1 ring-purple-300/30 transition group-hover:ring-sky-300/60">
-            <svg viewBox="0 0 64 64" className="h-8 w-8">
+          <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-purple-500/30 via-indigo-500/30 to-sky-500/30 p-1.5 ring-1 ring-purple-300/30 transition group-hover:ring-sky-300/60 sm:h-10 sm:w-10">
+            <svg viewBox="0 0 64 64" className="h-7 w-7 sm:h-8 sm:w-8">
               <defs>
                 <radialGradient id="navPlanet" cx="35%" cy="30%" r="70%">
                   <stop offset="0%" stopColor="#f5d0fe" />
@@ -83,9 +87,9 @@ export const Navbar: React.FC<NavbarProps> = ({
               />
             </svg>
           </div>
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="font-galaxy-brand bg-gradient-to-r from-purple-200 via-indigo-200 to-sky-200 bg-clip-text text-lg font-bold tracking-wide text-transparent sm:text-xl">
+              <span className="font-galaxy-brand truncate bg-gradient-to-r from-purple-200 via-indigo-200 to-sky-200 bg-clip-text text-base font-bold tracking-wide text-transparent sm:text-xl">
                 Astral Radiance
               </span>
               {storageMode === 'supabase' && (
@@ -94,37 +98,53 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </span>
               )}
             </div>
-            <p className="text-[11px] tracking-wider text-purple-300/70">
+            <p className="hidden text-[11px] tracking-wider text-purple-300/70 sm:block">
               Whimsical Galaxy Music Sanctuary
             </p>
           </div>
         </button>
 
-        {/* Navigation Tabs */}
-        <nav className="order-3 flex w-full items-center justify-center gap-1 rounded-2xl border border-purple-400/15 bg-[#120d30]/75 p-1 md:order-2 md:w-auto">
+        {/* Navigation Tabs (Mobile Horizontal Touch Scroll + Desktop Pill Bar) */}
+        <nav className="order-3 flex w-full items-center gap-1 overflow-x-auto rounded-2xl border border-purple-400/15 bg-[#120d30]/75 p-1 lg:order-2 lg:w-auto">
           <button
             type="button"
             onClick={() => onTabChange('discover')}
-            className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-medium transition sm:text-sm md:flex-initial ${
+            className={`flex flex-1 shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium transition sm:px-3.5 sm:py-1.5 sm:text-sm lg:flex-initial ${
               activeTab === 'discover'
-                ? 'bg-gradient-to-r from-purple-600/80 to-indigo-600/80 text-white shadow-sm shadow-purple-900/50'
+                ? 'bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white shadow-sm shadow-purple-900/50'
                 : 'text-purple-200/75 hover:bg-purple-500/10 hover:text-white'
             }`}
           >
-            <Compass className="h-4 w-4 text-sky-300" />
-            <span>Galaxy Feed</span>
+            <Compass className="h-4 w-4 shrink-0 text-sky-300" />
+            <span>Feed</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onTabChange('streams')}
+            className={`flex flex-1 shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium transition sm:px-3.5 sm:py-1.5 sm:text-sm lg:flex-initial ${
+              activeTab === 'streams'
+                ? 'bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white shadow-sm shadow-purple-900/50'
+                : 'text-purple-200/75 hover:bg-purple-500/10 hover:text-white'
+            }`}
+          >
+            <Radio className="h-4 w-4 shrink-0 text-sky-300" />
+            <span>Galaxy Streams</span>
+            {streamMode !== 'none' && (
+              <span className="h-2 w-2 rounded-full bg-sky-300" />
+            )}
           </button>
 
           <button
             type="button"
             onClick={() => onTabChange('playlists')}
-            className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-medium transition sm:text-sm md:flex-initial ${
+            className={`flex flex-1 shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium transition sm:px-3.5 sm:py-1.5 sm:text-sm lg:flex-initial ${
               activeTab === 'playlists'
-                ? 'bg-gradient-to-r from-purple-600/80 to-indigo-600/80 text-white shadow-sm shadow-purple-900/50'
+                ? 'bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white shadow-sm shadow-purple-900/50'
                 : 'text-purple-200/75 hover:bg-purple-500/10 hover:text-white'
             }`}
           >
-            <ListMusic className="h-4 w-4 text-purple-300" />
+            <ListMusic className="h-4 w-4 shrink-0 text-purple-300" />
             <span>Playlists</span>
           </button>
 
@@ -132,21 +152,21 @@ export const Navbar: React.FC<NavbarProps> = ({
             <button
               type="button"
               onClick={() => onTabChange('my-uploads')}
-              className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-medium transition sm:text-sm md:flex-initial ${
+              className={`flex flex-1 shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium transition sm:px-3.5 sm:py-1.5 sm:text-sm lg:flex-initial ${
                 activeTab === 'my-uploads'
-                  ? 'bg-gradient-to-r from-purple-600/80 to-indigo-600/80 text-white shadow-sm shadow-purple-900/50'
+                  ? 'bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white shadow-sm shadow-purple-900/50'
                   : 'text-purple-200/75 hover:bg-purple-500/10 hover:text-white'
               }`}
             >
-              <Disc3 className="h-4 w-4 text-pink-300" />
+              <Disc3 className="h-4 w-4 shrink-0 text-pink-300" />
               <span>My Uploads</span>
             </button>
           )}
         </nav>
 
         {/* Search + Actions */}
-        <div className="order-2 flex items-center gap-2 sm:gap-2.5 md:order-3">
-          <div className="relative hidden lg:block">
+        <div className="order-2 flex items-center gap-1.5 sm:gap-2.5 lg:order-3">
+          <div className="relative hidden xl:block">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-purple-300/60" />
             <input
               type="text"
@@ -154,7 +174,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder="Search tracks, @uploaders..."
               aria-label="Search music tracks"
-              className="w-52 rounded-xl border border-purple-400/20 bg-[#120d31]/80 py-1.5 pl-8 pr-7 text-xs text-purple-50 placeholder-purple-300/45 focus:border-sky-400/60 focus:outline-none xl:w-64"
+              className="w-52 rounded-xl border border-purple-400/20 bg-[#120d31]/80 py-1.5 pl-8 pr-7 text-xs text-purple-50 placeholder-purple-300/45 focus:border-sky-400/60 focus:outline-none"
             />
             {searchQuery && (
               <button
@@ -171,22 +191,24 @@ export const Navbar: React.FC<NavbarProps> = ({
           <button
             type="button"
             onClick={onOpenUpload}
-            className="galaxy-btn-primary flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-white sm:text-sm"
+            aria-label="Upload Music"
+            className="galaxy-btn-primary flex min-h-9 items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-white sm:px-3.5 sm:text-sm"
           >
             <Upload className="h-4 w-4" />
-            <span className="hidden sm:inline">Upload Music</span>
+            <span className="hidden sm:inline">Upload</span>
           </button>
 
           {/* Developer Mode Button */}
           <button
             type="button"
             onClick={onOpenDevModal}
+            aria-label={isDevMode ? 'Developer Mode Active' : 'Developer Mode'}
             title={
               isDevMode
                 ? 'Developer Mode Active — Click to open Moderation & Cloud Console'
                 : 'Unlock Developer Mode'
             }
-            className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-medium transition ${
+            className={`flex min-h-9 items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-medium transition ${
               isDevMode
                 ? 'border-sky-400/60 bg-gradient-to-r from-sky-500/25 to-purple-500/30 text-sky-200 shadow-sm shadow-sky-500/20'
                 : 'border-purple-400/20 bg-[#130e33]/75 text-purple-300/80 hover:border-purple-300/40 hover:text-white'
@@ -195,34 +217,35 @@ export const Navbar: React.FC<NavbarProps> = ({
             {isDevMode ? (
               <>
                 <ShieldCheck className="h-4 w-4 text-sky-300" />
-                <span className="hidden sm:inline">Dev Active</span>
+                <span className="hidden md:inline">Dev Active</span>
               </>
             ) : (
               <>
                 <Shield className="h-4 w-4 text-purple-300/80" />
-                <span className="hidden xl:inline">Dev Mode</span>
+                <span className="hidden md:inline">Dev</span>
               </>
             )}
           </button>
 
           {/* Auth Controls */}
           {currentUser ? (
-            <div className="flex items-center gap-1.5 rounded-xl border border-purple-400/25 bg-[#150f38]/85 py-1 pl-2 pr-1.5">
+            <div className="flex min-h-9 items-center gap-1.5 rounded-xl border border-purple-400/25 bg-[#150f38]/85 py-1 pl-2 pr-1.5">
               <span
-                className="flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-bold text-white shadow-inner"
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white shadow-inner"
                 style={{
                   background: `linear-gradient(135deg, ${userColors?.from}, ${userColors?.to})`,
                 }}
               >
                 {currentUser.username.slice(0, 1).toUpperCase()}
               </span>
-              <span className="max-w-[96px] truncate text-xs font-medium text-purple-100 sm:max-w-[130px]">
+              <span className="hidden max-w-[96px] truncate text-xs font-medium text-purple-100 sm:inline md:max-w-[125px]">
                 @{currentUser.username}
               </span>
               <button
                 type="button"
                 onClick={onLogout}
                 title="Sign out"
+                aria-label="Sign out"
                 className="rounded-lg p-1 text-purple-300/70 transition hover:bg-purple-500/20 hover:text-white"
               >
                 <LogOut className="h-3.5 w-3.5" />
@@ -232,45 +255,47 @@ export const Navbar: React.FC<NavbarProps> = ({
             <button
               type="button"
               onClick={onOpenAuth}
-              className="flex items-center gap-1.5 rounded-xl border border-purple-300/30 bg-purple-500/15 px-3 py-2 text-xs font-semibold text-purple-100 transition hover:border-sky-300/50 hover:bg-purple-500/25 sm:text-sm"
+              className="flex min-h-9 items-center gap-1.5 rounded-xl border border-purple-300/30 bg-purple-500/15 px-2.5 py-2 text-xs font-semibold text-purple-100 transition hover:border-sky-300/50 hover:bg-purple-500/25 sm:px-3 sm:text-sm"
             >
               <UserIcon className="h-4 w-4 text-purple-200" />
-              <span>Sign In / Join</span>
+              <span>Join</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* Mobile Search Bar */}
-      <div className="border-t border-purple-400/10 px-4 py-2 lg:hidden">
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-purple-300/60" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Search tracks, artists, genres, or @uploaders..."
-            aria-label="Search music tracks mobile"
-            className="w-full rounded-xl border border-purple-400/20 bg-[#120d31]/80 py-1.5 pl-8 pr-8 text-xs text-purple-50 placeholder-purple-300/45 focus:border-sky-400/60 focus:outline-none"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => onSearchChange('')}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-purple-300/60 hover:text-white"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
+      {/* Mobile & Tablet Search Bar */}
+      {(activeTab === 'discover' || activeTab === 'my-uploads') && (
+        <div className="border-t border-purple-400/10 px-3 py-2 sm:px-6 xl:hidden">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-purple-300/60" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => onSearchChange(e.target.value)}
+              placeholder="Search song titles, artists, genres, or @uploaders..."
+              aria-label="Search music tracks mobile"
+              className="w-full rounded-xl border border-purple-400/20 bg-[#120d31]/80 py-2 pl-8 pr-8 text-base text-purple-50 placeholder-purple-300/45 focus:border-sky-400/60 focus:outline-none sm:text-xs"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => onSearchChange('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-purple-300/60 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Developer Mode Banner Strip */}
       {isDevMode && (
-        <div className="border-t border-sky-400/25 bg-gradient-to-r from-sky-950/80 via-indigo-950/85 to-purple-950/80 px-4 py-1.5 text-center text-xs text-sky-200">
+        <div className="border-t border-sky-400/25 bg-gradient-to-r from-sky-950/80 via-indigo-950/85 to-purple-950/80 px-3 py-1.5 text-center text-[11px] text-sky-200 sm:text-xs">
           <span className="inline-flex items-center gap-1.5 font-medium">
-            <Sparkles className="h-3.5 w-3.5 text-sky-300" />
-            Developer Moderation Mode Unlocked — You can delete any music track or playlist on the page.
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+            Developer Mode Unlocked — Free editing & deletion enabled on all tracks.
           </span>
         </div>
       )}

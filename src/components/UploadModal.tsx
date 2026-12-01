@@ -1,13 +1,17 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FileAudio,
   FolderOpen,
+  Headphones,
   Image as ImageIcon,
   ListPlus,
+  Pause,
+  Play,
   Plus,
   Sparkles,
   Trash2,
   Upload,
+  Volume2,
   X,
 } from 'lucide-react';
 import { UploadTrackInput, User } from '../types';
@@ -35,6 +39,7 @@ interface UploadModalProps {
   isOpen: boolean;
   currentUser: User | null;
   onClose: () => void;
+  onPauseBackgroundPlayer?: () => void;
   onUploadBatch: (
     inputs: UploadTrackInput[],
     options?: BatchUploadOptions,
@@ -59,6 +64,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
   isOpen,
   currentUser,
   onClose,
+  onPauseBackgroundPlayer,
   onUploadBatch,
 }) => {
   const [queuedItems, setQueuedItems] = useState<QueuedAudioItem[]>([]);
@@ -72,6 +78,14 @@ export const UploadModal: React.FC<UploadModalProps> = ({
 
   const [autoCreatePlaylist, setAutoCreatePlaylist] = useState(false);
   const [playlistName, setPlaylistName] = useState('');
+
+  // Pre-upload audio preview player state
+  const [previewItemId, setPreviewItemId] = useState<string | null>(null);
+  const [previewPlaying, setPreviewPlaying] = useState(false);
+  const [previewTime, setPreviewTime] = useState(0);
+  const [previewDuration, setPreviewDuration] = useState(0);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewUrlCacheRef = useRef<Map<string, string>>(new Map());
 
   const [dragging, setDragging] = useState(false);
   const [scanning, setScanning] = useState(false);
@@ -87,7 +101,6 @@ export const UploadModal: React.FC<UploadModalProps> = ({
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const coverInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Attach webkitdirectory & directory attributes cleanly for folder selection across browsers
   const setFolderRef = useCallback((el: HTMLInputElement | null) => {
     folderInputRef.current = el;
     if (el) {
@@ -97,9 +110,66 @@ export const UploadModal: React.FC<UploadModalProps> = ({
     }
   }, []);
 
+  const stopAndClearPreviewUrls = useCallback(() => {
+    if (previewAudioRef.current) {
+      previewAudioRef.current.pause();
+      previewAudioRef.current.removeAttribute('src');
+    }
+    setPreviewPlaying(false);
+    setPreviewItemId(null);
+    setPreviewTime(0);
+    setPreviewDuration(0);
+    previewUrlCacheRef.current.forEach((url) => URL.revokeObjectURL(url));
+    previewUrlCacheRef.current.clear();
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopAndClearPreviewUrls();
+    };
+  }, [stopAndClearPreviewUrls]);
+
   if (!isOpen) return null;
 
+  const getOrCreatePreviewUrl = (item: QueuedAudioItem): string => {
+    const existing = previewUrlCacheRef.current.get(item.localId);
+    if (existing) return existing;
+    const created = URL.createObjectURL(item.file);
+    previewUrlCacheRef.current.set(item.localId, created);
+    return created;
+  };
+
+  const togglePreviewItem = (item: QueuedAudioItem) => {
+    const audio = previewAudioRef.current;
+    if (!audio) return;
+
+    if (previewItemId === item.localId) {
+      if (previewPlaying) {
+        audio.pause();
+        setPreviewPlaying(false);
+      } else {
+        onPauseBackgroundPlayer?.();
+        audio.play().catch(() => {});
+        setPreviewPlaying(true);
+      }
+      return;
+    }
+
+    onPauseBackgroundPlayer?.();
+    const url = getOrCreatePreviewUrl(item);
+    audio.src = url;
+    audio.currentTime = 0;
+    setPreviewItemId(item.localId);
+    setPreviewTime(0);
+    setPreviewDuration(item.duration || 0);
+    audio
+      .play()
+      .then(() => setPreviewPlaying(true))
+      .catch(() => setPreviewPlaying(false));
+  };
+
   const resetForm = () => {
+    stopAndClearPreviewUrls();
     setQueuedItems([]);
     setFolderLabel(null);
     setCoverFile(null);
@@ -151,7 +221,6 @@ export const UploadModal: React.FC<UploadModalProps> = ({
         applyCoverFile(batch.detectedCoverFile);
       }
 
-      // Parse metadata immediately and extract durations in small parallel batches
       const items: QueuedAudioItem[] = batch.audioFiles.map((file, idx) => {
         const parsed = parseFilenameMetadata(file.name);
         return {
@@ -169,10 +238,17 @@ export const UploadModal: React.FC<UploadModalProps> = ({
           const firstDetectedArtist = merged.find((m) => m.artist)?.artist;
           setDefaultArtist(firstDetectedArtist || currentUser?.username || '');
         }
+        // Automatically ready the first queued item for instant 1-click preview
+        if (prev.length === 0 && items.length > 0 && previewAudioRef.current) {
+          const first = items[0];
+          const url = getOrCreatePreviewUrl(first);
+          previewAudioRef.current.src = url;
+          setPreviewItemId(first.localId);
+          setPreviewTime(0);
+        }
         return merged;
       });
 
-      // Extract durations asynchronously (cap concurrent HTMLAudioElement decoders to 4)
       const concurrency = 4;
       for (let i = 0; i < items.length; i += concurrency) {
         const slice = items.slice(i, i + concurrency);
@@ -219,6 +295,18 @@ export const UploadModal: React.FC<UploadModalProps> = ({
   };
 
   const removeQueuedItem = (localId: string) => {
+    if (previewItemId === localId) {
+      if (previewAudioRef.current) {
+        previewAudioRef.current.pause();
+      }
+      setPreviewPlaying(false);
+      setPreviewItemId(null);
+    }
+    const cachedUrl = previewUrlCacheRef.current.get(localId);
+    if (cachedUrl) {
+      URL.revokeObjectURL(cachedUrl);
+      previewUrlCacheRef.current.delete(localId);
+    }
     setQueuedItems((prev) => prev.filter((it) => it.localId !== localId));
   };
 
@@ -227,6 +315,11 @@ export const UploadModal: React.FC<UploadModalProps> = ({
     if (queuedItems.length === 0) {
       setError('Please select music files or a music folder to upload.');
       return;
+    }
+
+    if (previewAudioRef.current) {
+      previewAudioRef.current.pause();
+      setPreviewPlaying(false);
     }
 
     const fallbackArtist = defaultArtist.trim() || currentUser?.username || 'Unknown Stargazer';
@@ -270,6 +363,10 @@ export const UploadModal: React.FC<UploadModalProps> = ({
   };
 
   const singleItem = queuedItems.length === 1 ? queuedItems[0] : null;
+  const activePreviewItem =
+    queuedItems.find((it) => it.localId === previewItemId) || singleItem || queuedItems[0] || null;
+  const effectivePreviewDuration =
+    previewDuration || activePreviewItem?.duration || 0;
   const totalSize = queuedItems.reduce((sum, it) => sum + it.file.size, 0);
   const previewArtwork =
     coverPreview ||
@@ -278,8 +375,19 @@ export const UploadModal: React.FC<UploadModalProps> = ({
     );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[#04030d]/80 p-4 backdrop-blur-md">
-      <div className="galaxy-glass relative my-8 w-full max-w-2xl rounded-3xl p-6 sm:p-7">
+    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[#04030d]/85 p-3 sm:p-4 backdrop-blur-md">
+      <div className="galaxy-glass relative my-auto max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-3xl p-5 sm:p-7">
+        <audio
+          ref={previewAudioRef}
+          onTimeUpdate={(e) => setPreviewTime(e.currentTarget.currentTime)}
+          onLoadedMetadata={(e) => {
+            if (Number.isFinite(e.currentTarget.duration) && e.currentTarget.duration > 0) {
+              setPreviewDuration(e.currentTarget.duration);
+            }
+          }}
+          onEnded={() => setPreviewPlaying(false)}
+        />
+
         <button
           type="button"
           disabled={uploading}
@@ -293,20 +401,20 @@ export const UploadModal: React.FC<UploadModalProps> = ({
           <X className="h-5 w-5" />
         </button>
 
-        <div className="mb-5 flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-br from-purple-500/35 to-sky-500/35 ring-1 ring-purple-300/35">
+        <div className="mb-5 flex items-center gap-3 pr-8">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-purple-500/35 to-sky-500/35 ring-1 ring-purple-300/35">
             <Upload className="h-5 w-5 text-sky-200" />
           </div>
           <div>
-            <h2 className="font-heading text-xl font-bold text-white">
-              Upload Music Files or Entire Folders
+            <h2 className="font-heading text-lg font-bold text-white sm:text-xl">
+              Upload Music Files or Folders
             </h2>
             <p className="text-xs text-purple-200/75">
               Uploading as{' '}
               <span className="font-semibold text-sky-200">
                 @{currentUser?.username}
               </span>{' '}
-              · Drop individual tracks or whole album folders
+              · Preview your audio below before publishing
             </p>
           </div>
         </div>
@@ -350,7 +458,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
             }}
             onDragLeave={() => setDragging(false)}
             onDrop={handleDrop}
-            className={`rounded-2xl border-2 border-dashed p-5 text-center transition ${
+            className={`rounded-2xl border-2 border-dashed p-4 sm:p-5 text-center transition ${
               dragging
                 ? 'border-sky-400 bg-sky-500/15'
                 : queuedItems.length > 0
@@ -370,7 +478,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
                       : 'Drag & drop music files or a folder of tracks right here'}
                   </p>
                   <p className="text-xs text-purple-300/65">
-                    Automatically finds all MP3, WAV, FLAC, OGG, M4A & AAC files (including nested subfolders)
+                    Supports MP3, WAV, FLAC, OGG, M4A & AAC files (including nested subfolders)
                   </p>
                 </div>
 
@@ -378,7 +486,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
                   <button
                     type="button"
                     onClick={() => audioInputRef.current?.click()}
-                    className="galaxy-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-white sm:text-sm"
+                    className="galaxy-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-semibold text-white sm:text-sm"
                   >
                     <FileAudio className="h-4 w-4" />
                     <span>Select Music Files</span>
@@ -387,7 +495,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
                   <button
                     type="button"
                     onClick={() => folderInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300/40 bg-sky-500/15 px-4 py-2 text-xs font-semibold text-sky-100 transition hover:border-sky-300/70 hover:bg-sky-500/25 sm:text-sm"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300/40 bg-sky-500/15 px-4 py-2.5 text-xs font-semibold text-sky-100 transition hover:border-sky-300/70 hover:bg-sky-500/25 sm:text-sm"
                   >
                     <FolderOpen className="h-4 w-4 text-sky-300" />
                     <span>Select Music Folder</span>
@@ -438,9 +546,83 @@ export const UploadModal: React.FC<UploadModalProps> = ({
             )}
           </div>
 
+          {/* Pre-Upload Audio Preview Player */}
+          {activePreviewItem && (
+            <div className="rounded-2xl border border-sky-400/35 bg-gradient-to-r from-[#13103a]/90 via-[#101942]/90 to-[#181042]/90 p-3.5 shadow-inner">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-sky-300">
+                  <Headphones className="h-3.5 w-3.5" />
+                  Audio Preview (Listen Before Uploading)
+                </span>
+                <span className="inline-flex items-center gap-1 text-[11px] text-purple-200/75">
+                  <Volume2 className="h-3.5 w-3.5 text-purple-300" />
+                  {queuedItems.length > 1 ? 'Click play on any track below to switch' : 'Local preview'}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => togglePreviewItem(activePreviewItem)}
+                  aria-label={
+                    previewItemId === activePreviewItem.localId && previewPlaying
+                      ? 'Pause upload preview'
+                      : 'Play upload preview'
+                  }
+                  className="galaxy-btn-primary flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white"
+                >
+                  {previewItemId === activePreviewItem.localId && previewPlaying ? (
+                    <Pause className="h-4 w-4 fill-current" />
+                  ) : (
+                    <Play className="ml-0.5 h-4 w-4 fill-current" />
+                  )}
+                </button>
+
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="truncate text-xs font-bold text-white sm:text-sm">
+                    {activePreviewItem.title || activePreviewItem.file.name}
+                  </p>
+                  <div className="flex items-center gap-2 text-[11px] text-purple-200/80">
+                    <span className="w-8 tabular-nums">
+                      {formatDuration(
+                        previewItemId === activePreviewItem.localId ? previewTime : 0
+                      )}
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={effectivePreviewDuration || 100}
+                      step={0.1}
+                      value={
+                        previewItemId === activePreviewItem.localId
+                          ? Math.min(previewTime, effectivePreviewDuration || 100)
+                          : 0
+                      }
+                      onChange={(e) => {
+                        const next = Number(e.target.value);
+                        if (previewItemId !== activePreviewItem.localId) {
+                          togglePreviewItem(activePreviewItem);
+                        }
+                        setPreviewTime(next);
+                        if (previewAudioRef.current) {
+                          previewAudioRef.current.currentTime = next;
+                        }
+                      }}
+                      aria-label="Scrub upload preview"
+                      className="cosmic-slider flex-1"
+                    />
+                    <span className="w-8 text-right tabular-nums">
+                      {formatDuration(effectivePreviewDuration)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Single-Track Metadata vs. Multi-Track / Folder Editable Queue */}
           {singleItem ? (
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-3">
               <div>
                 <label className="mb-1 block text-xs font-semibold text-purple-100">
                   Track Title (What the music is) *
@@ -452,8 +634,8 @@ export const UploadModal: React.FC<UploadModalProps> = ({
                   onChange={(e) =>
                     updateItemField(singleItem.localId, 'title', e.target.value)
                   }
-                  placeholder="e.g. Celestial Horizon"
-                  className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824]/90 px-3 py-2 text-sm text-white placeholder-purple-300/40 focus:border-sky-400 focus:outline-none"
+                  placeholder="e.g. Celestial Horizon Over Andromeda"
+                  className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824]/90 px-3.5 py-2.5 text-base text-white placeholder-purple-300/40 focus:border-sky-400 focus:outline-none sm:text-sm"
                 />
               </div>
 
@@ -469,7 +651,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
                     setDefaultArtist(e.target.value);
                   }}
                   placeholder={currentUser?.username || 'Artist name'}
-                  className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824]/90 px-3 py-2 text-sm text-white placeholder-purple-300/40 focus:border-sky-400 focus:outline-none"
+                  className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824]/90 px-3.5 py-2.5 text-base text-white placeholder-purple-300/40 focus:border-sky-400 focus:outline-none sm:text-sm"
                 />
               </div>
             </div>
@@ -477,7 +659,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-purple-100">
-                  Queued Tracks ({queuedItems.length}) — Edit individual titles or artists below:
+                  Queued Tracks ({queuedItems.length}) — Preview or edit titles & artists:
                 </span>
                 <div className="flex items-center gap-2">
                   <span className="text-[11px] text-purple-300/75">Default Artist:</span>
@@ -491,48 +673,81 @@ export const UploadModal: React.FC<UploadModalProps> = ({
                 </div>
               </div>
 
-              <div className="max-h-52 space-y-1.5 overflow-y-auto rounded-2xl border border-purple-400/20 bg-[#0a0720]/80 p-2.5">
-                {queuedItems.map((item, idx) => (
-                  <div
-                    key={item.localId}
-                    className="flex flex-wrap items-center gap-2 rounded-xl border border-purple-400/15 bg-[#130e34]/75 px-2.5 py-2 sm:flex-nowrap"
-                  >
-                    <span className="w-5 shrink-0 text-center text-[11px] font-semibold text-purple-300/70">
-                      {idx + 1}
-                    </span>
-                    <input
-                      type="text"
-                      value={item.title}
-                      onChange={(e) =>
-                        updateItemField(item.localId, 'title', e.target.value)
-                      }
-                      placeholder="Track title"
-                      aria-label={`Track ${idx + 1} title`}
-                      className="min-w-[140px] flex-1 rounded-lg border border-purple-400/20 bg-[#0c0824] px-2.5 py-1 text-xs text-white focus:border-sky-400 focus:outline-none"
-                    />
-                    <input
-                      type="text"
-                      value={item.artist}
-                      onChange={(e) =>
-                        updateItemField(item.localId, 'artist', e.target.value)
-                      }
-                      placeholder={defaultArtist || currentUser?.username || 'Artist'}
-                      aria-label={`Track ${idx + 1} artist`}
-                      className="w-32 rounded-lg border border-purple-400/20 bg-[#0c0824] px-2.5 py-1 text-xs text-purple-100 placeholder-purple-300/40 focus:border-sky-400 focus:outline-none sm:w-36"
-                    />
-                    <span className="shrink-0 text-[11px] tabular-nums text-purple-300/65">
-                      {item.duration > 0 ? formatDuration(item.duration) : formatFileSize(item.file.size)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => removeQueuedItem(item.localId)}
-                      className="rounded-lg p-1 text-purple-300/60 hover:bg-rose-500/20 hover:text-rose-200"
-                      title="Remove from batch"
+              <div className="max-h-56 space-y-2 overflow-y-auto rounded-2xl border border-purple-400/20 bg-[#0a0720]/80 p-2.5">
+                {queuedItems.map((item, idx) => {
+                  const isItemPreviewing =
+                    previewItemId === item.localId && previewPlaying;
+                  return (
+                    <div
+                      key={item.localId}
+                      className={`flex flex-col gap-2 rounded-xl border p-2.5 transition sm:flex-row sm:items-center ${
+                        previewItemId === item.localId
+                          ? 'border-sky-400/45 bg-sky-950/30'
+                          : 'border-purple-400/15 bg-[#130e34]/75'
+                      }`}
                     >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ))}
+                      <div className="flex flex-1 items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => togglePreviewItem(item)}
+                          title={isItemPreviewing ? 'Pause preview' : 'Preview this track'}
+                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition ${
+                            isItemPreviewing
+                              ? 'bg-sky-500 text-white'
+                              : 'bg-purple-500/25 text-purple-100 hover:bg-purple-500/40'
+                          }`}
+                        >
+                          {isItemPreviewing ? (
+                            <Pause className="h-3.5 w-3.5 fill-current" />
+                          ) : (
+                            <Play className="ml-0.5 h-3.5 w-3.5 fill-current" />
+                          )}
+                        </button>
+
+                        <span className="w-5 shrink-0 text-center text-[11px] font-semibold text-purple-300/70">
+                          {idx + 1}
+                        </span>
+
+                        <input
+                          type="text"
+                          value={item.title}
+                          onChange={(e) =>
+                            updateItemField(item.localId, 'title', e.target.value)
+                          }
+                          placeholder="Track title"
+                          aria-label={`Track ${idx + 1} title`}
+                          className="min-w-0 flex-1 rounded-lg border border-purple-400/20 bg-[#0c0824] px-2.5 py-1.5 text-xs text-white focus:border-sky-400 focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-2 pl-10 sm:pl-0">
+                        <input
+                          type="text"
+                          value={item.artist}
+                          onChange={(e) =>
+                            updateItemField(item.localId, 'artist', e.target.value)
+                          }
+                          placeholder={defaultArtist || currentUser?.username || 'Artist'}
+                          aria-label={`Track ${idx + 1} artist`}
+                          className="min-w-0 flex-1 rounded-lg border border-purple-400/20 bg-[#0c0824] px-2.5 py-1.5 text-xs text-purple-100 placeholder-purple-300/40 focus:border-sky-400 focus:outline-none sm:w-36 sm:flex-initial"
+                        />
+                        <span className="shrink-0 text-[11px] tabular-nums text-purple-300/65">
+                          {item.duration > 0
+                            ? formatDuration(item.duration)
+                            : formatFileSize(item.file.size)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => removeQueuedItem(item.localId)}
+                          className="rounded-lg p-1 text-purple-300/60 hover:bg-rose-500/20 hover:text-rose-200"
+                          title="Remove from batch"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
 
               {/* Optional Auto-Create Playlist from Folder/Batch */}
@@ -544,7 +759,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
                     onChange={(e) => setAutoCreatePlaylist(e.target.checked)}
                     className="h-4 w-4 rounded border-purple-400/40 accent-sky-400"
                   />
-                  <ListPlus className="h-4 w-4 text-sky-300" />
+                  <ListPlus className="h-4 w-4 shrink-0 text-sky-300" />
                   <span>Also create a playlist with these {queuedItems.length} tracks</span>
                 </label>
 
@@ -554,7 +769,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
                     value={playlistName}
                     onChange={(e) => setPlaylistName(e.target.value)}
                     placeholder="Playlist name (e.g. Album / Folder name)"
-                    className="min-w-[190px] flex-1 rounded-xl border border-sky-400/35 bg-[#0c0824] px-3 py-1.5 text-xs text-white placeholder-purple-300/45 focus:border-sky-400 focus:outline-none sm:max-w-xs"
+                    className="min-w-[180px] flex-1 rounded-xl border border-sky-400/35 bg-[#0c0824] px-3 py-1.5 text-xs text-white placeholder-purple-300/45 focus:border-sky-400 focus:outline-none sm:max-w-xs"
                   />
                 )}
               </div>
@@ -587,7 +802,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
               value={genre}
               onChange={(e) => setGenre(e.target.value)}
               placeholder="Or type any custom genre..."
-              className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824]/90 px-3 py-2 text-xs text-white placeholder-purple-300/40 focus:border-sky-400 focus:outline-none"
+              className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824]/90 px-3 py-2 text-base text-white placeholder-purple-300/40 focus:border-sky-400 focus:outline-none sm:text-xs"
             />
           </div>
 
@@ -602,7 +817,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder="Tell listeners what this music is, instruments used, or the mood..."
-                className="w-full resize-none rounded-xl border border-purple-400/25 bg-[#0c0824]/90 px-3 py-2 text-xs text-white placeholder-purple-300/40 focus:border-sky-400 focus:outline-none"
+                className="w-full resize-none rounded-xl border border-purple-400/25 bg-[#0c0824]/90 px-3 py-2 text-base text-white placeholder-purple-300/40 focus:border-sky-400 focus:outline-none sm:text-xs"
               />
             </div>
 

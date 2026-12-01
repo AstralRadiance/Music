@@ -303,6 +303,64 @@ begin
 end;
 $$;
 
+-- Enforces: Uploader can edit ONLY their own upload; Developer Mode passcode can freely edit ANY upload.
+create or replace function public.update_track_authorized(
+  p_track_id uuid,
+  p_title text,
+  p_artist text,
+  p_genre text,
+  p_description text default null,
+  p_token text default null,
+  p_dev_passcode text default null
+)
+returns public.tracks
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_track public.tracks;
+  v_user_id uuid;
+  v_is_dev boolean := false;
+  v_dev_salt constant text := '04803f7afd880d2c9b708b9bd831e00a';
+  v_dev_hash constant text := 'dac49a7ec9daec469e5a5a9c23a4d78e49edc42eb375356ef3a3e78b6346d9d0';
+begin
+  select * into v_track from public.tracks where id = p_track_id;
+  if not found then
+    raise exception 'Track not found';
+  end if;
+
+  if btrim(coalesce(p_title, '')) = '' then
+    raise exception 'Track title cannot be empty';
+  end if;
+
+  if p_dev_passcode is not null and btrim(p_dev_passcode) <> '' then
+    if encode(digest(v_dev_salt || ':' || btrim(p_dev_passcode), 'sha256'), 'hex') = v_dev_hash then
+      v_is_dev := true;
+    else
+      raise exception 'Invalid Developer Mode passcode';
+    end if;
+  end if;
+
+  if not v_is_dev then
+    select user_id into v_user_id from public.app_sessions where token = p_token;
+    if v_user_id is null or v_user_id <> v_track.uploader_id then
+      raise exception 'You can only edit music files that you uploaded';
+    end if;
+  end if;
+
+  update public.tracks
+  set title = btrim(p_title),
+      artist = coalesce(nullif(btrim(p_artist), ''), v_track.uploader_username),
+      genre = coalesce(nullif(btrim(p_genre), ''), 'Cosmic'),
+      description = coalesce(p_description, v_track.description)
+  where id = p_track_id
+  returning * into v_track;
+
+  return v_track;
+end;
+$$;
+
 -- Enforces: Uploader can delete ONLY their own upload; Developer Mode passcode can delete ANY upload.
 create or replace function public.delete_track_authorized(
   p_track_id uuid,
