@@ -1,7 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   Check,
+  CheckCircle2,
   Clock,
+  DownloadCloud,
   FileText,
   ListEnd,
   ListPlus,
@@ -20,6 +23,7 @@ import {
   Users,
 } from 'lucide-react';
 import { Playlist, Track, User, VoteValue } from '../types';
+import type { HarmonicTrackSignature } from '../utils/harmonicAnalyzer';
 import {
   formatDuration,
   formatFileSize,
@@ -67,6 +71,11 @@ interface TrackCardProps {
   onPlayNext?: (track: Track) => void;
   onAddToQueue?: (track: Track) => void;
   onOpenUserProfile?: (username: string) => void;
+  isOfflineCached?: boolean;
+  isOfflineBusy?: boolean;
+  onToggleOfflineVault?: (track: Track) => void;
+  harmonicSignature?: HarmonicTrackSignature | null;
+  harmonicTrialEnabled?: boolean;
   onRequireAuth: () => void;
 }
 
@@ -99,6 +108,11 @@ export const TrackCard: React.FC<TrackCardProps> = ({
   onPlayNext,
   onAddToQueue,
   onOpenUserProfile,
+  isOfflineCached = false,
+  isOfflineBusy = false,
+  onToggleOfflineVault,
+  harmonicSignature = null,
+  harmonicTrialEnabled = false,
   onRequireAuth,
 }) => {
   const [playlistMenuOpen, setPlaylistMenuOpen] = useState(false);
@@ -291,6 +305,38 @@ export const TrackCard: React.FC<TrackCardProps> = ({
               />
             </button>
 
+            {onToggleOfflineVault && (
+              <button
+                type="button"
+                disabled={isOfflineBusy}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleOfflineVault(track);
+                }}
+                aria-label={
+                  isOfflineCached
+                    ? `Remove ${track.title} from Offline Starlight Vault`
+                    : `Keep ${track.title} offline on this device`
+                }
+                title={
+                  isOfflineCached
+                    ? 'Cached in Offline Starlight Vault (click to remove)'
+                    : 'Keep Offline on this device (0 cloud storage)'
+                }
+                className={`flex h-7 w-7 items-center justify-center rounded-lg border transition disabled:opacity-45 ${
+                  isOfflineCached
+                    ? 'border-emerald-300/65 bg-emerald-500/25 text-emerald-200 shadow-sm shadow-emerald-500/20'
+                    : 'border-purple-400/25 bg-[#0c0824]/75 text-purple-300/70 hover:border-emerald-300/50 hover:text-emerald-200'
+                }`}
+              >
+                {isOfflineCached ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-300" />
+                ) : (
+                  <DownloadCloud className="h-3.5 w-3.5" />
+                )}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={(e) => {
@@ -366,6 +412,28 @@ export const TrackCard: React.FC<TrackCardProps> = ({
               </span>
             )}
           </div>
+
+          {harmonicTrialEnabled && harmonicSignature && (
+            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+              <span
+                className="inline-flex items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-[9.5px] font-bold text-emerald-200"
+                title="Trial 5: Client-side Harmonic DJ Signature (BPM · Camelot Key · Energy)"
+              >
+                <Activity className="h-2.5 w-2.5 text-emerald-300" />
+                <span>{harmonicSignature.bpm} BPM</span>
+                <span>·</span>
+                <span>
+                  {harmonicSignature.camelot} ({harmonicSignature.shortKey})
+                </span>
+                <span>·</span>
+                <span className="capitalize">
+                  {harmonicSignature.energy === 'high'
+                    ? 'High-Voltage'
+                    : harmonicSignature.energy}
+                </span>
+              </span>
+            </div>
+          )}
 
           {track.subGenres && track.subGenres.length > 0 && (
             <div className="flex flex-wrap items-center gap-1 pt-0.5">

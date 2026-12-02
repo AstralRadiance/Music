@@ -3,6 +3,8 @@ import {
   BackendStorageStats,
   CommunityComment,
   CommunityPost,
+  ConstellationRoomState,
+  ConstellationRoomSummary,
   CreateCommunityPostInput,
   CreateMusicRequestInput,
   CreatePatchNoteInput,
@@ -17,6 +19,7 @@ import {
   PatchNoteEntry,
   Playlist,
   PublicUserProfile,
+  SaveConstellationRoomInput,
   SemiPlaylist,
   Track,
   UpdatePlaylistInput,
@@ -2442,5 +2445,274 @@ export class IndexedDbBackend implements MusicBackend {
     }
 
     return this.serializeLocalGlobalHub();
+  }
+
+  private readLocalRoomsMap(): Record<
+    string,
+    ConstellationRoomState & { accessCode?: string | null; updatedAtMs: number }
+  > {
+    try {
+      const raw = localStorage.getItem('astral_ephemeral_rooms_v1');
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as Record<
+        string,
+        ConstellationRoomState & { accessCode?: string | null; updatedAtMs: number }
+      >;
+      const now = Date.now();
+      let dirty = false;
+      for (const [slug, r] of Object.entries(parsed)) {
+        if (!r || now - (r.updatedAtMs || 0) > 2 * 60 * 60 * 1000) {
+          delete parsed[slug];
+          dirty = true;
+        }
+      }
+      if (dirty) {
+        localStorage.setItem('astral_ephemeral_rooms_v1', JSON.stringify(parsed));
+      }
+      return parsed;
+    } catch {
+      return {};
+    }
+  }
+
+  private writeLocalRoomsMap(
+    map: Record<
+      string,
+      ConstellationRoomState & { accessCode?: string | null; updatedAtMs: number }
+    >
+  ): void {
+    try {
+      localStorage.setItem('astral_ephemeral_rooms_v1', JSON.stringify(map));
+    } catch {
+      // ignore storage quota
+    }
+  }
+
+  async listPublicConstellationRooms(): Promise<ConstellationRoomSummary[]> {
+    const map = this.readLocalRoomsMap();
+    return Object.values(map)
+      .filter((r) => !r.isPrivate)
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+      .map(({ chatMessages: _c, recentReactions: _r, accessCode: _a, updatedAtMs: _u, ...rest }) => rest);
+  }
+
+  async saveConstellationRoom(
+    input: SaveConstellationRoomInput
+  ): Promise<ConstellationRoomState> {
+    const session = await this.getCurrentSession();
+    const map = this.readLocalRoomsMap();
+    const slug =
+      String(input.slug || input.name || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/(^-+|-+$)/g, '')
+        .slice(0, 48) || `room-${generateRandomHex(3)}`;
+    const now = Date.now();
+    const hostUsername =
+      session?.user.username || input.guestName?.trim() || 'Stargazer';
+    const existing = map[slug];
+    const accessCode = input.accessCode?.trim() || null;
+
+    const room: ConstellationRoomState & {
+      accessCode?: string | null;
+      updatedAtMs: number;
+    } = {
+      slug,
+      name: input.name.trim().slice(0, 60) || 'Constellation Room',
+      vibeTag: input.vibeTag?.trim() || 'Cosmic Chill',
+      isPrivate: Boolean(input.isPrivate),
+      hasAccessCode: Boolean(accessCode),
+      accessCode,
+      allowGuestDj: input.allowGuestDj !== false,
+      hostClientId: existing?.hostClientId || input.clientId,
+      hostUsername: existing?.hostUsername || hostUsername,
+      queueTrackIds: input.queueTrackIds || existing?.queueTrackIds || [],
+      startedAtMs: input.startedAtMs || existing?.startedAtMs || now,
+      isPaused: existing?.isPaused || false,
+      pausedOffsetSec: existing?.pausedOffsetSec || 0,
+      listenerCount: 1,
+      activeListeners: [
+        {
+          clientId: input.clientId,
+          username: hostUsername,
+          avatarUrl: session?.user.avatarUrl,
+          tunedIn: true,
+          lastSeenMs: now,
+        },
+      ],
+      chatMessages: existing?.chatMessages || [],
+      recentReactions: existing?.recentReactions || [],
+      updatedAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + 2 * 60 * 60 * 1000).toISOString(),
+      updatedAtMs: now,
+    };
+    map[slug] = room;
+    this.writeLocalRoomsMap(map);
+    const { accessCode: _ac, updatedAtMs: _um, ...clean } = room;
+    return clean;
+  }
+
+  async heartbeatConstellationRoom(input: {
+    slug: string;
+    clientId: string;
+    accessCode?: string | null;
+    guestName?: string | null;
+    tunedIn?: boolean;
+    leaving?: boolean;
+  }): Promise<ConstellationRoomState> {
+    const session = await this.getCurrentSession();
+    const map = this.readLocalRoomsMap();
+    const room = map[input.slug.trim().toLowerCase()];
+    if (!room) throw new Error('Constellation Room not found or has dissolved');
+    if (
+      room.accessCode &&
+      room.hostClientId !== input.clientId &&
+      (input.accessCode || '').trim() !== room.accessCode
+    ) {
+      throw new Error('PASSCODE_REQUIRED:This Constellation Room requires an invite code');
+    }
+    const now = Date.now();
+    const others = (room.activeListeners || []).filter(
+      (l) => l.clientId !== input.clientId && now - l.lastSeenMs <= 25000
+    );
+    if (!input.leaving) {
+      others.unshift({
+        clientId: input.clientId,
+        username: session?.user.username || input.guestName?.trim() || undefined,
+        avatarUrl: session?.user.avatarUrl,
+        tunedIn: input.tunedIn !== false,
+        lastSeenMs: now,
+      });
+      room.updatedAtMs = now;
+      room.updatedAt = new Date(now).toISOString();
+      room.expiresAt = new Date(now + 2 * 60 * 60 * 1000).toISOString();
+    }
+    room.activeListeners = others;
+    room.listenerCount = others.length;
+    room.recentReactions = (room.recentReactions || []).filter(
+      (r) => now - r.createdAtMs <= 15000
+    );
+    this.writeLocalRoomsMap(map);
+    const { accessCode: _ac, updatedAtMs: _um, ...clean } = room;
+    return clean;
+  }
+
+  async updateConstellationRoomPlayback(input: {
+    slug: string;
+    clientId: string;
+    accessCode?: string | null;
+    devPasscode?: string;
+    queueTrackIds?: string[];
+    startedAtMs?: number;
+    isPaused?: boolean;
+    pausedOffsetSec?: number;
+    allowGuestDj?: boolean;
+  }): Promise<ConstellationRoomState> {
+    const map = this.readLocalRoomsMap();
+    const room = map[input.slug.trim().toLowerCase()];
+    if (!room) throw new Error('Constellation Room not found');
+    const isDev = input.devPasscode
+      ? await verifyDeveloperPasscode(input.devPasscode)
+      : false;
+    const isHost = room.hostClientId === input.clientId;
+    if (!isHost && !isDev && !room.allowGuestDj) {
+      throw new Error('Only the Room Host can control playback right now');
+    }
+    if (input.queueTrackIds !== undefined) room.queueTrackIds = input.queueTrackIds;
+    if (input.startedAtMs !== undefined) room.startedAtMs = input.startedAtMs;
+    if (input.isPaused !== undefined) room.isPaused = input.isPaused;
+    if (input.pausedOffsetSec !== undefined) {
+      room.pausedOffsetSec = input.pausedOffsetSec;
+    }
+    if ((isHost || isDev) && input.allowGuestDj !== undefined) {
+      room.allowGuestDj = input.allowGuestDj;
+    }
+    const now = Date.now();
+    room.updatedAtMs = now;
+    room.updatedAt = new Date(now).toISOString();
+    room.expiresAt = new Date(now + 2 * 60 * 60 * 1000).toISOString();
+    this.writeLocalRoomsMap(map);
+    const { accessCode: _ac, updatedAtMs: _um, ...clean } = room;
+    return clean;
+  }
+
+  async postConstellationRoomChat(input: {
+    slug: string;
+    clientId: string;
+    accessCode?: string | null;
+    guestName?: string | null;
+    body: string;
+  }): Promise<ConstellationRoomState> {
+    const session = await this.getCurrentSession();
+    const map = this.readLocalRoomsMap();
+    const room = map[input.slug.trim().toLowerCase()];
+    if (!room) throw new Error('Constellation Room not found');
+    const cleanBody = input.body.trim().slice(0, 240);
+    if (!cleanBody) throw new Error('Message cannot be empty');
+    room.chatMessages = [
+      ...(room.chatMessages || []).slice(-29),
+      {
+        id: generateRandomHex(8),
+        authorId: session?.user.id || `guest:${input.clientId}`,
+        authorUsername:
+          session?.user.username || input.guestName?.trim() || 'Stargazer',
+        avatarUrl: session?.user.avatarUrl,
+        isGuest: !session,
+        body: cleanBody,
+        createdAt: new Date().toISOString(),
+      },
+    ];
+    room.updatedAtMs = Date.now();
+    this.writeLocalRoomsMap(map);
+    const { accessCode: _ac, updatedAtMs: _um, ...clean } = room;
+    return clean;
+  }
+
+  async sendConstellationRoomReaction(input: {
+    slug: string;
+    clientId: string;
+    accessCode?: string | null;
+    emoji: string;
+    username?: string | null;
+  }): Promise<ConstellationRoomState> {
+    const map = this.readLocalRoomsMap();
+    const room = map[input.slug.trim().toLowerCase()];
+    if (!room) throw new Error('Constellation Room not found');
+    const now = Date.now();
+    room.recentReactions = [
+      ...(room.recentReactions || [])
+        .filter((r) => now - r.createdAtMs <= 15000)
+        .slice(-29),
+      {
+        id: generateRandomHex(6),
+        emoji: input.emoji,
+        username: input.username?.trim() || undefined,
+        createdAtMs: now,
+      },
+    ];
+    room.updatedAtMs = now;
+    this.writeLocalRoomsMap(map);
+    const { accessCode: _ac, updatedAtMs: _um, ...clean } = room;
+    return clean;
+  }
+
+  async dissolveConstellationRoom(input: {
+    slug: string;
+    clientId: string;
+    devPasscode?: string;
+  }): Promise<void> {
+    const map = this.readLocalRoomsMap();
+    const slug = input.slug.trim().toLowerCase();
+    const room = map[slug];
+    if (!room) return;
+    const isDev = input.devPasscode
+      ? await verifyDeveloperPasscode(input.devPasscode)
+      : false;
+    if (room.hostClientId !== input.clientId && !isDev) {
+      throw new Error('Only the Room Host can dissolve this room');
+    }
+    delete map[slug];
+    this.writeLocalRoomsMap(map);
   }
 }

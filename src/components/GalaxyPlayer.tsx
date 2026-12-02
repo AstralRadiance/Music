@@ -35,6 +35,10 @@ import {
   buildDeepLinkUrl,
   copyShareUrlToClipboard,
 } from '../utils/lyricsAndShare';
+import { recordListeningPulse } from '../utils/cosmicWrapped';
+import type { HarmonicTrackSignature } from '../utils/harmonicAnalyzer';
+import { resolveOfflineVaultPlaybackUrl } from '../utils/offlineVault';
+import { liveAudioEnergyBus } from '../utils/sanctuaryTheme';
 import type { StreamMode } from './GalaxyStreamsView';
 import {
   AudioFxPopover,
@@ -82,7 +86,33 @@ interface GalaxyPlayerProps {
   onClearQueue?: () => void;
   onPlayContextTrack?: (track: Track) => void;
   onOpenUserProfile?: (username: string) => void;
+  // v2.2 Room share, Cosmic Wrapped callback & Trial 5 Harmonic DJ hooks
+  activeRoomSlug?: string | null;
+  harmonicTrialEnabled?: boolean;
+  harmonicSignatures?: Record<string, HarmonicTrackSignature>;
+  onToggleHarmonicTrial?: (enabled: boolean) => void;
+  onApplyHarmonicFlow?: () => void;
+  onWrappedUpdated?: () => void;
 }
+
+type DeckId = 'A' | 'B';
+
+function createEqualPowerCurves(points = 128): {
+  fadeOut: Float32Array;
+  fadeIn: Float32Array;
+} {
+  const fadeOut = new Float32Array(points);
+  const fadeIn = new Float32Array(points);
+  for (let i = 0; i < points; i++) {
+    const p = i / (points - 1);
+    const angle = p * Math.PI * 0.5;
+    fadeOut[i] = Math.cos(angle);
+    fadeIn[i] = Math.sin(angle);
+  }
+  return { fadeOut, fadeIn };
+}
+
+const EQUAL_POWER_CURVES = createEqualPowerCurves(128);
 
 export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
   currentTrack,
@@ -111,9 +141,29 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
   onClearQueue,
   onPlayContextTrack,
   onOpenUserProfile,
+  activeRoomSlug = null,
+  harmonicTrialEnabled = false,
+  harmonicSignatures = {},
+  onToggleHarmonicTrial,
+  onApplyHarmonicFlow,
+  onWrappedUpdated,
 }) => {
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const tailAudioRef = useRef<HTMLAudioElement | null>(null);
+  // True Dual-Deck Ping-Pong Audio Elements
+  const deckARef = useRef<HTMLAudioElement | null>(null);
+  const deckBRef = useRef<HTMLAudioElement | null>(null);
+  const activeDeckRef = useRef<DeckId>('A');
+  const deckAGainRef = useRef<GainNode | null>(null);
+  const deckBGainRef = useRef<GainNode | null>(null);
+  const deckEnvelopeRef = useRef<{ A: number; B: number }>({ A: 1, B: 0 });
+  const deckTrackIdRef = useRef<{ A: string | null; B: string | null }>({
+    A: null,
+    B: null,
+  });
+  const deckCorsFallbackRef = useRef<{ A: boolean; B: boolean }>({
+    A: false,
+    B: false,
+  });
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
@@ -121,12 +171,16 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
   const dryGainRef = useRef<GainNode | null>(null);
   const wetGainRef = useRef<GainNode | null>(null);
   const sourceBoundRef = useRef(false);
-  const loadedUrlRef = useRef<string | null>(null);
-  const corsFallbackTriedRef = useRef(false);
+  const activeTrackIdRef = useRef<string | null>(null);
   const isPlayingRef = useRef(isPlaying);
   const pendingSeekSecRef = useRef<number | null>(null);
-  const crossfadeTriggeredForUrlRef = useRef<string | null>(null);
-  const fadeInEnvelopeRef = useRef<number>(1);
+  const crossfadeTriggeredForTrackIdRef = useRef<string | null>(null);
+  const autoEndCrossfadeArmedRef = useRef(false);
+  const crossfadeRafRef = useRef<number>(0);
+  const crossfadeCleanupTimeoutRef = useRef<number>(0);
+  const sleepEnvelopeRef = useRef<number>(1);
+  const lastWrappedPulseMsRef = useRef<number>(0);
+  const countedPlayForTrackIdRef = useRef<string | null>(null);
 
   const initialVolPrefs = useRef(loadSavedPlayerVolume());
   const [currentTime, setCurrentTime] = useState(0);
@@ -134,8 +188,9 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
   const [volume, setVolume] = useState<number>(initialVolPrefs.current.volume);
   const [muted, setMuted] = useState<boolean>(initialVolPrefs.current.muted);
   const [mobileControlsExpanded, setMobileControlsExpanded] = useState(false);
+  const [isCrossfading, setIsCrossfading] = useState(false);
 
-  // v2.1 Celestial FX, Queue, Crossfade, Observatory & Sleep Timer state
+  // v2.1 / v2.2 Celestial FX, Queue, Crossfade, Observatory & Sleep Timer state
   const [audioFx, setAudioFx] = useState<AudioFxSettings>(() => loadSavedAudioFx());
   const [fxOpen, setFxOpen] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
@@ -147,31 +202,60 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
   const [copiedShare, setCopiedShare] = useState(false);
 
-  const isGlobalStream = streamMode === 'global-synced';
+  const isGlobalStream =
+    streamMode === 'global-synced' || streamMode === 'constellation-room';
   const effectiveVolume = muted ? 0 : volume;
   const volumePercent = Math.round(effectiveVolume * 100);
   const fxActive = isAudioFxActive(audioFx);
 
   isPlayingRef.current = isPlaying;
 
-  // Apply volume & fade envelope to primary <audio>
+  const getDeckEl = (id: DeckId): HTMLAudioElement | null =>
+    id === 'A' ? deckARef.current : deckBRef.current;
+  const getDeckGain = (id: DeckId): GainNode | null =>
+    id === 'A' ? deckAGainRef.current : deckBGainRef.current;
+  const getActiveDeckEl = (): HTMLAudioElement | null =>
+    getDeckEl(activeDeckRef.current);
+  const getStandbyDeckId = (): DeckId =>
+    activeDeckRef.current === 'A' ? 'B' : 'A';
+
+  const syncElementVolumes = (volOverride?: number, mutedOverride?: boolean) => {
+    const baseVol =
+      (mutedOverride ?? muted ? 0 : (volOverride ?? volume)) *
+      sleepEnvelopeRef.current;
+    const clampedBase = Math.max(0, Math.min(1, baseVol));
+
+    (['A', 'B'] as const).forEach((id) => {
+      const el = getDeckEl(id);
+      if (!el) return;
+      if (sourceBoundRef.current) {
+        // Web Audio deckGain handles the sample-accurate equal-power crossfade curve!
+        el.volume = clampedBase;
+      } else {
+        // Native fallback multiplies by 60fps equal-power envelope
+        el.volume = Math.max(
+          0,
+          Math.min(1, clampedBase * deckEnvelopeRef.current[id])
+        );
+      }
+    });
+  };
+
+  // Apply volume & mute across both decks
   useEffect(() => {
     savePlayerVolume(volume, muted);
-    if (audioRef.current) {
-      audioRef.current.volume = Math.max(
-        0,
-        Math.min(1, (muted ? 0 : volume) * fadeInEnvelopeRef.current)
-      );
-    }
+    syncElementVolumes(volume, muted);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [volume, muted]);
 
-  // Apply Audio FX (Speed, Pitch Preservation, 5-Band EQ, Cosmic Reverb) in real time
+  // Apply Audio FX (Speed, Pitch Preservation, 5-Band EQ, Cosmic Reverb) to BOTH decks
   const applyFxToNodes = (fx: AudioFxSettings, globalLocked: boolean) => {
-    const audio = audioRef.current;
-    if (audio) {
-      const rate = globalLocked ? 1 : fx.playbackRate;
+    const rate = globalLocked ? 1 : fx.playbackRate;
+    const preserve = globalLocked ? true : fx.preservePitch;
+    (['A', 'B'] as const).forEach((id) => {
+      const audio = getDeckEl(id);
+      if (!audio) return;
       audio.playbackRate = rate;
-      const preserve = globalLocked ? true : fx.preservePitch;
       const extAudio = audio as HTMLAudioElement & {
         preservesPitch?: boolean;
         mozPreservesPitch?: boolean;
@@ -182,7 +266,7 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
       if ('webkitPreservesPitch' in extAudio) {
         extAudio.webkitPreservesPitch = preserve;
       }
-    }
+    });
 
     eqNodesRef.current.forEach((node, idx) => {
       node.gain.value = fx.eqGains[idx] ?? 0;
@@ -196,16 +280,20 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
   useEffect(() => {
     saveAudioFx(audioFx);
     applyFxToNodes(audioFx, isGlobalStream);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [audioFx, isGlobalStream]);
 
   // Sleep Timer countdown & smooth fade-out
   useEffect(() => {
     if (sleepTimerMode === 'off' || sleepTimerMode === 'end-of-song') {
+      sleepEnvelopeRef.current = 1;
       setSleepRemainingSec(null);
+      syncElementVolumes();
       return;
     }
     const mins = Number(sleepTimerMode.replace('m', '')) || 15;
     setSleepRemainingSec(mins * 60);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sleepTimerMode]);
 
   useEffect(() => {
@@ -219,33 +307,34 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
     if (sleepRemainingSec <= 0) {
       setSleepTimerMode('off');
       setSleepRemainingSec(null);
-      fadeInEnvelopeRef.current = 1;
-      if (audioRef.current) {
-        audioRef.current.volume = muted ? 0 : volume;
-      }
+      sleepEnvelopeRef.current = 1;
+      syncElementVolumes();
       if (isPlayingRef.current) {
         onPlayPause();
       }
       return;
     }
 
-    // Gentle fade during final 5 seconds of sleep timer
-    if (sleepRemainingSec <= 5 && audioRef.current && !muted) {
-      audioRef.current.volume = Math.max(0.03, volume * (sleepRemainingSec / 5));
+    if (sleepRemainingSec <= 5) {
+      sleepEnvelopeRef.current = Math.max(0.04, sleepRemainingSec / 5);
+      syncElementVolumes();
+    } else {
+      sleepEnvelopeRef.current = 1;
     }
 
     const timer = window.setTimeout(() => {
       setSleepRemainingSec((prev) => (prev !== null ? prev - 1 : null));
     }, 1000);
     return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sleepTimerMode, sleepRemainingSec, muted, volume, onPlayPause]);
 
-  // Bind Web Audio DSP + Analyser ONLY after AudioContext is running so a suspended
-  // AudioContext can never mute native <audio> playback.
+  // Bind Dual-Deck Web Audio DSP + Equal-Power GainNodes + EQ + Reverb + Analyser
   const tryBindRunningAnalyser = () => {
-    const audio = audioRef.current;
-    if (!audio || sourceBoundRef.current) return;
-    if (corsFallbackTriedRef.current) return;
+    const deckA = deckARef.current;
+    const deckB = deckBRef.current;
+    if (!deckA || !deckB || sourceBoundRef.current) return;
+    if (deckCorsFallbackRef.current.A || deckCorsFallbackRef.current.B) return;
 
     try {
       let ctx = audioCtxRef.current;
@@ -264,14 +353,20 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
           !ctx ||
           ctx.state !== 'running' ||
           sourceBoundRef.current ||
-          !audioRef.current
+          !deckARef.current ||
+          !deckBRef.current
         ) {
           return;
         }
         try {
-          const src = ctx.createMediaElementSource(audioRef.current);
+          const srcA = ctx.createMediaElementSource(deckARef.current);
+          const srcB = ctx.createMediaElementSource(deckBRef.current);
+          const gainA = ctx.createGain();
+          const gainB = ctx.createGain();
+          gainA.gain.value = deckEnvelopeRef.current.A;
+          gainB.gain.value = deckEnvelopeRef.current.B;
 
-          // 5-Band EQ chain
+          // Shared 5-Band EQ chain so BOTH crossfading decks sound cohesive!
           const filters = EQ_BAND_FREQS.map((freq, idx) => {
             const f = ctx!.createBiquadFilter();
             f.type =
@@ -285,7 +380,6 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
             filters[i].connect(filters[i + 1]);
           }
 
-          // Dry + Cosmic Shimmer Convolver Reverb parallel bus
           const dryGain = ctx.createGain();
           const wetGain = ctx.createGain();
           const convolver = ctx.createConvolver();
@@ -294,7 +388,11 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
           const analyser = ctx.createAnalyser();
           analyser.fftSize = 128;
 
-          src.connect(filters[0]);
+          srcA.connect(gainA);
+          srcB.connect(gainB);
+          gainA.connect(filters[0]);
+          gainB.connect(filters[0]);
+
           const lastFilter = filters[filters.length - 1];
           lastFilter.connect(dryGain);
           lastFilter.connect(convolver);
@@ -304,11 +402,14 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
           wetGain.connect(analyser);
           analyser.connect(ctx.destination);
 
+          deckAGainRef.current = gainA;
+          deckBGainRef.current = gainB;
           eqNodesRef.current = filters;
           dryGainRef.current = dryGain;
           wetGainRef.current = wetGain;
           analyserRef.current = analyser;
           sourceBoundRef.current = true;
+          syncElementVolumes();
           applyFxToNodes(audioFx, isGlobalStream);
         } catch {
           sourceBoundRef.current = true;
@@ -348,98 +449,337 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
     return () => {
       window.removeEventListener('pointerdown', unlockAudio);
       window.removeEventListener('keydown', unlockAudio);
+      cancelAnimationFrame(crossfadeRafRef.current);
+      window.clearTimeout(crossfadeCleanupTimeoutRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Sync audio element source & playback
+  const setDeckSourceUrl = (
+    deckId: DeckId,
+    el: HTMLAudioElement,
+    resolvedUrl: string,
+    trackId: string
+  ) => {
+    deckCorsFallbackRef.current[deckId] = false;
+    if (
+      resolvedUrl.startsWith('http://') ||
+      resolvedUrl.startsWith('https://')
+    ) {
+      el.crossOrigin = 'anonymous';
+    } else {
+      el.removeAttribute('crossorigin');
+    }
+    el.src = resolvedUrl;
+    el.load();
+    deckTrackIdRef.current[deckId] = trackId;
+  };
+
+  const cancelActiveCrossfade = (keepDeck: DeckId) => {
+    cancelAnimationFrame(crossfadeRafRef.current);
+    window.clearTimeout(crossfadeCleanupTimeoutRef.current);
+    const otherDeck: DeckId = keepDeck === 'A' ? 'B' : 'A';
+    const otherEl = getDeckEl(otherDeck);
+    if (otherEl && !otherEl.paused) {
+      otherEl.pause();
+    }
+    deckEnvelopeRef.current[keepDeck] = 1;
+    deckEnvelopeRef.current[otherDeck] = 0;
+
+    const ctx = audioCtxRef.current;
+    const keepGain = getDeckGain(keepDeck);
+    const otherGain = getDeckGain(otherDeck);
+    if (ctx && keepGain && otherGain) {
+      const now = ctx.currentTime;
+      keepGain.gain.cancelScheduledValues(now);
+      otherGain.gain.cancelScheduledValues(now);
+      keepGain.gain.setValueAtTime(1, now);
+      otherGain.gain.setValueAtTime(0, now);
+    }
+    syncElementVolumes();
+    setIsCrossfading(false);
+  };
+
+  // Prebuffer the upcoming track on the standby deck so crossfade starts at 0ms latency!
   useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio || !currentTrack) return;
+    if (isGlobalStream || crossfadeSec <= 0 || isCrossfading || !isPlaying) {
+      return;
+    }
+    const nextCandidate = upNextQueue[0] || upcomingContextTracks[0];
+    if (!nextCandidate || nextCandidate.id === currentTrack?.id) return;
 
-    const urlChanged = loadedUrlRef.current !== currentTrack.audioUrl;
-    if (urlChanged) {
-      loadedUrlRef.current = currentTrack.audioUrl;
-      corsFallbackTriedRef.current = false;
-      crossfadeTriggeredForUrlRef.current = null;
+    const standbyId = getStandbyDeckId();
+    const standbyEl = getDeckEl(standbyId);
+    if (!standbyEl || !standbyEl.paused) return;
+    if (deckTrackIdRef.current[standbyId] === nextCandidate.id) return;
 
-      if (
-        currentTrack.audioUrl.startsWith('http://') ||
-        currentTrack.audioUrl.startsWith('https://')
-      ) {
-        audio.crossOrigin = 'anonymous';
-      } else {
-        audio.removeAttribute('crossorigin');
-      }
-      audio.src = currentTrack.audioUrl;
-      audio.load();
-      setCurrentTime(pendingSeekSecRef.current ?? 0);
-      setDuration(currentTrack.duration || 0);
+    let cancelled = false;
+    resolveOfflineVaultPlaybackUrl(nextCandidate.audioUrl).then((resolved) => {
+      if (cancelled) return;
+      const curStandbyId = getStandbyDeckId();
+      const curStandbyEl = getDeckEl(curStandbyId);
+      if (!curStandbyEl || !curStandbyEl.paused) return;
+      setDeckSourceUrl(curStandbyId, curStandbyEl, resolved, nextCandidate.id);
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    currentTrack?.id,
+    upNextQueue,
+    upcomingContextTracks,
+    crossfadeSec,
+    isGlobalStream,
+    isCrossfading,
+    isPlaying,
+  ]);
 
-      // Smooth fade-in when crossfading from previous track
-      if (
-        !isGlobalStream &&
-        crossfadeSec > 0 &&
-        tailAudioRef.current &&
-        !tailAudioRef.current.paused
-      ) {
-        fadeInEnvelopeRef.current = 0.08;
-        audio.volume = (muted ? 0 : volume) * 0.08;
-        const steps = 16;
-        const stepMs = (crossfadeSec * 1000) / steps;
-        let step = 0;
-        const ramp = window.setInterval(() => {
-          step++;
-          const frac = Math.min(1, step / steps);
-          fadeInEnvelopeRef.current = frac;
-          if (audioRef.current) {
-            audioRef.current.volume = Math.max(
-              0,
-              Math.min(1, (muted ? 0 : volume) * frac)
-            );
-          }
-          if (step >= steps) window.clearInterval(ramp);
-        }, stepMs);
-      } else {
-        fadeInEnvelopeRef.current = 1;
-        audio.volume = muted ? 0 : volume;
-      }
-    } else {
-      audio.volume = Math.max(
-        0,
-        Math.min(1, (muted ? 0 : volume) * fadeInEnvelopeRef.current)
+  // Sync Dual-Deck playback & Equal-Power Crossfade transitions
+  useEffect(() => {
+    if (!currentTrack) return;
+
+    let effectCancelled = false;
+    const trackChanged = activeTrackIdRef.current !== currentTrack.id;
+
+    const runSync = async () => {
+      const resolvedUrl = await resolveOfflineVaultPlaybackUrl(
+        currentTrack.audioUrl
       );
-    }
+      if (effectCancelled) return;
 
-    applyFxToNodes(audioFx, isGlobalStream);
+      if (trackChanged) {
+        const prevDeckId = activeDeckRef.current;
+        const prevDeckEl = getDeckEl(prevDeckId);
+        const wasAutoEnd = autoEndCrossfadeArmedRef.current;
+        autoEndCrossfadeArmedRef.current = false;
+        crossfadeTriggeredForTrackIdRef.current = null;
+        activeTrackIdRef.current = currentTrack.id;
+        countedPlayForTrackIdRef.current = null;
 
-    if (isPlaying) {
-      tryBindRunningAnalyser();
-      if (audioCtxRef.current?.state === 'suspended') {
-        audioCtxRef.current.resume().catch(() => {});
-      }
-      const playPromise = audio.play();
-      if (playPromise !== undefined) {
-        playPromise.catch((err: unknown) => {
-          const errName = (err as { name?: string })?.name;
-          if (errName === 'NotAllowedError' && isPlayingRef.current) {
-            onPlayPause();
+        const prevRemaining =
+          prevDeckEl && Number.isFinite(prevDeckEl.duration) && prevDeckEl.duration > 0
+            ? Math.max(0, prevDeckEl.duration - prevDeckEl.currentTime)
+            : crossfadeSec;
+
+        const canCrossfadeNow =
+          !isGlobalStream &&
+          crossfadeSec > 0 &&
+          isPlayingRef.current &&
+          Boolean(
+            prevDeckEl &&
+              !prevDeckEl.paused &&
+              prevDeckEl.currentTime > 0.25 &&
+              prevRemaining > 0.35
+          );
+
+        if (canCrossfadeNow && prevDeckEl) {
+          // TRUE PING-PONG DUAL-DECK EQUAL-POWER CROSSFADE!
+          cancelAnimationFrame(crossfadeRafRef.current);
+          window.clearTimeout(crossfadeCleanupTimeoutRef.current);
+
+          const nextDeckId: DeckId = prevDeckId === 'A' ? 'B' : 'A';
+          const nextDeckEl = getDeckEl(nextDeckId);
+
+          if (nextDeckEl) {
+            activeDeckRef.current = nextDeckId;
+            const targetFadeSec = wasAutoEnd
+              ? Math.min(crossfadeSec, Math.max(0.6, prevRemaining - 0.05))
+              : Math.min(crossfadeSec, 1.6, Math.max(0.5, prevRemaining - 0.05));
+
+            // Reuse preloaded standby buffer if already loaded for instant 0ms start!
+            if (deckTrackIdRef.current[nextDeckId] !== currentTrack.id) {
+              setDeckSourceUrl(nextDeckId, nextDeckEl, resolvedUrl, currentTrack.id);
+            }
+            const startSeek = pendingSeekSecRef.current ?? 0;
+            pendingSeekSecRef.current = null;
+            try {
+              nextDeckEl.currentTime = startSeek;
+            } catch {
+              pendingSeekSecRef.current = startSeek;
+            }
+            setCurrentTime(startSeek);
+            setDuration(
+              Number.isFinite(nextDeckEl.duration) && nextDeckEl.duration > 0
+                ? nextDeckEl.duration
+                : currentTrack.duration || 0
+            );
+
+            // Hold incoming deck at 0 until its first audio frame plays so there is NEVER a silent gap!
+            deckEnvelopeRef.current[prevDeckId] = 1;
+            deckEnvelopeRef.current[nextDeckId] = 0.0001;
+            const ctx = audioCtxRef.current;
+            const outGainNode = getDeckGain(prevDeckId);
+            const inGainNode = getDeckGain(nextDeckId);
+            if (ctx && outGainNode && inGainNode) {
+              const t0 = ctx.currentTime;
+              outGainNode.gain.cancelScheduledValues(t0);
+              inGainNode.gain.cancelScheduledValues(t0);
+              outGainNode.gain.setValueAtTime(1, t0);
+              inGainNode.gain.setValueAtTime(0.0001, t0);
+            }
+            syncElementVolumes();
+            applyFxToNodes(audioFx, isGlobalStream);
+            tryBindRunningAnalyser();
+
+            let rampStarted = false;
+            const beginEqualPowerRamp = () => {
+              if (rampStarted || effectCancelled) return;
+              if (activeDeckRef.current !== nextDeckId) return;
+              rampStarted = true;
+              setIsCrossfading(true);
+
+              const liveCtx = audioCtxRef.current;
+              const outG = getDeckGain(prevDeckId);
+              const inG = getDeckGain(nextDeckId);
+              if (
+                sourceBoundRef.current &&
+                liveCtx &&
+                liveCtx.state === 'running' &&
+                outG &&
+                inG
+              ) {
+                const now = liveCtx.currentTime;
+                outG.gain.cancelScheduledValues(now);
+                inG.gain.cancelScheduledValues(now);
+                try {
+                  outG.gain.setValueCurveAtTime(
+                    EQUAL_POWER_CURVES.fadeOut,
+                    now,
+                    targetFadeSec
+                  );
+                  inG.gain.setValueCurveAtTime(
+                    EQUAL_POWER_CURVES.fadeIn,
+                    now,
+                    targetFadeSec
+                  );
+                } catch {
+                  outG.gain.setValueAtTime(1, now);
+                  outG.gain.linearRampToValueAtTime(0.0001, now + targetFadeSec);
+                  inG.gain.setValueAtTime(0.0001, now);
+                  inG.gain.linearRampToValueAtTime(1, now + targetFadeSec);
+                }
+              }
+
+              const startPerf = performance.now();
+              const durMs = targetFadeSec * 1000;
+              const stepEnvelope = (nowPerf: number) => {
+                if (activeDeckRef.current !== nextDeckId) return;
+                const progress = Math.max(
+                  0,
+                  Math.min(1, (nowPerf - startPerf) / durMs)
+                );
+                const angle = progress * Math.PI * 0.5;
+                deckEnvelopeRef.current[prevDeckId] = Math.cos(angle);
+                deckEnvelopeRef.current[nextDeckId] = Math.sin(angle);
+                syncElementVolumes();
+
+                if (progress < 1) {
+                  crossfadeRafRef.current = requestAnimationFrame(stepEnvelope);
+                } else {
+                  deckEnvelopeRef.current[prevDeckId] = 0;
+                  deckEnvelopeRef.current[nextDeckId] = 1;
+                  if (!prevDeckEl.paused) {
+                    prevDeckEl.pause();
+                  }
+                  syncElementVolumes();
+                  setIsCrossfading(false);
+                }
+              };
+              crossfadeRafRef.current = requestAnimationFrame(stepEnvelope);
+            };
+
+            const onIncomingPlaying = () => {
+              nextDeckEl.removeEventListener('playing', onIncomingPlaying);
+              beginEqualPowerRamp();
+            };
+            nextDeckEl.addEventListener('playing', onIncomingPlaying, {
+              once: true,
+            });
+            // Safety fallback if `playing` already fired
+            crossfadeCleanupTimeoutRef.current = window.setTimeout(
+              beginEqualPowerRamp,
+              220
+            );
+
+            const p = nextDeckEl.play();
+            if (p !== undefined) {
+              p.then(() => {
+                if (nextDeckEl.readyState >= 2) beginEqualPowerRamp();
+              }).catch((err: unknown) => {
+                cancelActiveCrossfade(nextDeckId);
+                const errName = (err as { name?: string })?.name;
+                if (errName === 'NotAllowedError' && isPlayingRef.current) {
+                  onPlayPause();
+                }
+              });
+            }
+            return;
           }
-        });
+        }
+
+        // Standard direct load on active deck (when paused, Global Stream, or Crossfade = 0s)
+        const curDeckId = activeDeckRef.current;
+        cancelActiveCrossfade(curDeckId);
+        const curEl = getDeckEl(curDeckId);
+        if (!curEl) return;
+
+        if (deckTrackIdRef.current[curDeckId] !== currentTrack.id) {
+          setDeckSourceUrl(curDeckId, curEl, resolvedUrl, currentTrack.id);
+        } else if (pendingSeekSecRef.current !== null) {
+          try {
+            curEl.currentTime = pendingSeekSecRef.current;
+            pendingSeekSecRef.current = null;
+          } catch {
+            // handled onLoadedMetadata
+          }
+        } else {
+          try {
+            curEl.currentTime = 0;
+          } catch {
+            // ignore
+          }
+        }
+        setCurrentTime(pendingSeekSecRef.current ?? 0);
+        setDuration(currentTrack.duration || 0);
       }
-    } else {
-      audio.pause();
-      if (tailAudioRef.current && !tailAudioRef.current.paused) {
-        tailAudioRef.current.pause();
+
+      const activeEl = getActiveDeckEl();
+      if (!activeEl) return;
+      syncElementVolumes();
+      applyFxToNodes(audioFx, isGlobalStream);
+
+      if (isPlayingRef.current) {
+        tryBindRunningAnalyser();
+        if (audioCtxRef.current?.state === 'suspended') {
+          audioCtxRef.current.resume().catch(() => {});
+        }
+        const playPromise = activeEl.play();
+        if (playPromise !== undefined) {
+          playPromise.catch((err: unknown) => {
+            const errName = (err as { name?: string })?.name;
+            if (errName === 'NotAllowedError' && isPlayingRef.current) {
+              onPlayPause();
+            }
+          });
+        }
+      } else {
+        cancelActiveCrossfade(activeDeckRef.current);
+        activeEl.pause();
       }
-    }
+    };
+
+    runSync();
+    return () => {
+      effectCancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentTrack, isPlaying, onPlayPause]);
 
-  // Apply synchronized live stream or deep-link timestamp seeks
+  // Apply synchronized live stream or deep-link timestamp seeks to active deck
   useEffect(() => {
     if (!forcedSeek) return;
-    const audio = audioRef.current;
+    const audio = getActiveDeckEl();
     pendingSeekSecRef.current = forcedSeek.sec;
     setCurrentTime(forcedSeek.sec);
     if (audio && audio.readyState >= 1) {
@@ -453,12 +793,18 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
         // will apply in onLoadedMetadata
       }
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [forcedSeek]);
 
-  // Real-time purple/blue cosmic visualizer bars
+  // Real-time purple/blue cosmic visualizer bars + Starfield Audio-Reactive Energy Bus!
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || !currentTrack) return;
+    if (!canvas || !currentTrack) {
+      liveAudioEnergyBus.bass = 0;
+      liveAudioEnergyBus.mid = 0;
+      liveAudioEnergyBus.overall = 0;
+      return;
+    }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
@@ -470,16 +816,48 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
       const h = canvas.height;
       ctx.clearRect(0, 0, w, h);
 
+      let hasRealSpectrum = false;
       if (analyserRef.current && isPlaying) {
         analyserRef.current.getByteFrequencyData(freqData);
+        for (let k = 0; k < 16; k++) {
+          if (freqData[k] > 0) {
+            hasRealSpectrum = true;
+            break;
+          }
+        }
       } else {
         freqData.fill(0);
+      }
+
+      const now = performance.now() * 0.005;
+
+      // Publish live Bass & Mid energy to StarfieldCanvas (zero React re-renders!)
+      if (isPlaying) {
+        if (hasRealSpectrum) {
+          const bassAvg =
+            (freqData[1] + freqData[2] + freqData[3] + freqData[4]) / (4 * 255);
+          const midAvg =
+            (freqData[6] + freqData[8] + freqData[10] + freqData[12]) / (4 * 255);
+          liveAudioEnergyBus.bass = Math.min(1, bassAvg * 1.15);
+          liveAudioEnergyBus.mid = Math.min(1, midAvg * 1.15);
+          liveAudioEnergyBus.overall = (bassAvg + midAvg) * 0.5;
+        } else {
+          // Gentle procedural pulse fallback if external CORS prevents Web Audio tap
+          const synthPulse = 0.22 + 0.18 * Math.abs(Math.sin(now * 1.15));
+          liveAudioEnergyBus.bass = synthPulse;
+          liveAudioEnergyBus.mid = synthPulse * 0.8;
+          liveAudioEnergyBus.overall = synthPulse * 0.9;
+        }
+        liveAudioEnergyBus.updatedAtMs = performance.now();
+      } else {
+        liveAudioEnergyBus.bass = 0;
+        liveAudioEnergyBus.mid = 0;
+        liveAudioEnergyBus.overall = 0;
       }
 
       const barCount = 20;
       const gap = 3;
       const barW = (w - gap * (barCount - 1)) / barCount;
-      const now = performance.now() * 0.005;
 
       for (let i = 0; i < barCount; i++) {
         let ratio = 0.14;
@@ -512,23 +890,54 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
     return () => cancelAnimationFrame(raf);
   }, [isPlaying, currentTrack]);
 
+  // Personal "Cosmic Wrapped" listening time tracker (100% browser localStorage, 0 cloud bytes!)
+  useEffect(() => {
+    if (!isPlaying || !currentTrack) {
+      lastWrappedPulseMsRef.current = 0;
+      return;
+    }
+    lastWrappedPulseMsRef.current = Date.now();
+    const tick = window.setInterval(() => {
+      if (!isPlayingRef.current || !currentTrack) return;
+      const now = Date.now();
+      const deltaSec = Math.max(
+        0,
+        Math.min(10, (now - (lastWrappedPulseMsRef.current || now)) / 1000)
+      );
+      lastWrappedPulseMsRef.current = now;
+      const isFirstCountForTrack =
+        countedPlayForTrackIdRef.current !== currentTrack.id;
+      if (isFirstCountForTrack) {
+        countedPlayForTrackIdRef.current = currentTrack.id;
+      }
+      recordListeningPulse(currentTrack, deltaSec, isFirstCountForTrack);
+      onWrappedUpdated?.();
+    }, 5000);
+
+    return () => window.clearInterval(tick);
+  }, [isPlaying, currentTrack, onWrappedUpdated]);
+
   const handleManualSeek = (sec: number) => {
     if (isGlobalStream) return;
+    cancelActiveCrossfade(activeDeckRef.current);
     setCurrentTime(sec);
-    if (audioRef.current) {
-      audioRef.current.currentTime = sec;
+    const activeEl = getActiveDeckEl();
+    if (activeEl) {
+      activeEl.currentTime = sec;
     }
   };
 
   const handleCopyTrackShare = async () => {
     if (!currentTrack) return;
     const url = buildDeepLinkUrl(
-      isGlobalStream
-        ? { streamGlobal: true }
-        : {
-            trackId: currentTrack.id,
-            timeSec: currentTime >= 3 ? Math.floor(currentTime) : undefined,
-          }
+      streamMode === 'constellation-room' && activeRoomSlug
+        ? { roomSlug: activeRoomSlug }
+        : streamMode === 'global-synced'
+          ? { streamGlobal: true }
+          : {
+              trackId: currentTrack.id,
+              timeSec: currentTime >= 3 ? Math.floor(currentTime) : undefined,
+            }
     );
     const ok = await copyShareUrlToClipboard(url);
     if (ok) {
@@ -537,12 +946,8 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
     }
   };
 
-  // Trigger dual-deck crossfade near end of song when crossfadeSec > 0
-  const maybeTriggerCrossfade = (
-    el: HTMLAudioElement,
-    curSec: number,
-    durSec: number
-  ) => {
+  // Trigger seamless ping-pong dual-deck crossfade `crossfadeSec` before end of song
+  const maybeTriggerCrossfade = (curSec: number, durSec: number) => {
     if (
       isGlobalStream ||
       crossfadeSec <= 0 ||
@@ -553,44 +958,98 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
     ) {
       return;
     }
-    if (durSec <= crossfadeSec * 2 + 2) return;
+    if (durSec <= crossfadeSec * 2 + 1.5) return;
     if (curSec < durSec - crossfadeSec) return;
-    if (crossfadeTriggeredForUrlRef.current === currentTrack.audioUrl) return;
+    if (crossfadeTriggeredForTrackIdRef.current === currentTrack.id) return;
 
-    crossfadeTriggeredForUrlRef.current = currentTrack.audioUrl;
-
-    // Spin up tailAudioRef at current position to smoothly fade out the ending seconds
-    const tail = tailAudioRef.current;
-    if (tail && !muted && volume > 0) {
-      try {
-        tail.src = currentTrack.audioUrl;
-        tail.currentTime = curSec;
-        tail.playbackRate = el.playbackRate;
-        const startVol = muted ? 0 : volume;
-        tail.volume = startVol;
-        tail.play().catch(() => {});
-
-        const steps = 16;
-        const stepMs = (crossfadeSec * 1000) / steps;
-        let step = 0;
-        const fadeTimer = window.setInterval(() => {
-          step++;
-          const remain = Math.max(0, 1 - step / steps);
-          if (tailAudioRef.current) {
-            tailAudioRef.current.volume = startVol * remain;
-          }
-          if (step >= steps) {
-            window.clearInterval(fadeTimer);
-            tailAudioRef.current?.pause();
-          }
-        }, stepMs);
-      } catch {
-        // ignore crossfade tail fallback
-      }
-    }
-
+    crossfadeTriggeredForTrackIdRef.current = currentTrack.id;
+    autoEndCrossfadeArmedRef.current = true;
     onTrackEnded();
   };
+
+  const buildDeckHandlers = (deckId: DeckId) => ({
+    onTimeUpdate: (e: React.SyntheticEvent<HTMLAudioElement>) => {
+      if (activeDeckRef.current !== deckId) return;
+      const ct = e.currentTarget.currentTime;
+      const dur = e.currentTarget.duration || duration || 0;
+      setCurrentTime(ct);
+      if (dur > 0) {
+        maybeTriggerCrossfade(ct, dur);
+      }
+    },
+    onCanPlay: (e: React.SyntheticEvent<HTMLAudioElement>) => {
+      syncElementVolumes();
+      applyFxToNodes(audioFx, isGlobalStream);
+      if (
+        activeDeckRef.current === deckId &&
+        isPlayingRef.current &&
+        e.currentTarget.paused
+      ) {
+        e.currentTarget.play().catch(() => {});
+      }
+    },
+    onError: (e: React.SyntheticEvent<HTMLAudioElement>) => {
+      const el = e.currentTarget;
+      if (
+        !deckCorsFallbackRef.current[deckId] &&
+        el.hasAttribute('crossorigin') &&
+        currentTrack?.audioUrl &&
+        activeDeckRef.current === deckId
+      ) {
+        deckCorsFallbackRef.current[deckId] = true;
+        el.removeAttribute('crossorigin');
+        el.src = currentTrack.audioUrl;
+        el.load();
+        if (isPlayingRef.current) {
+          el.play().catch(() => {});
+        }
+      }
+    },
+    onLoadedMetadata: (e: React.SyntheticEvent<HTMLAudioElement>) => {
+      syncElementVolumes();
+      applyFxToNodes(audioFx, isGlobalStream);
+      if (activeDeckRef.current !== deckId) return;
+      const dur = e.currentTarget.duration;
+      if (Number.isFinite(dur) && dur > 0) {
+        setDuration(dur);
+      }
+      if (pendingSeekSecRef.current !== null) {
+        try {
+          e.currentTarget.currentTime = Math.min(
+            pendingSeekSecRef.current,
+            Math.max(0, (dur || pendingSeekSecRef.current + 1) - 0.1)
+          );
+        } catch {
+          // ignore seek error
+        }
+        pendingSeekSecRef.current = null;
+      }
+    },
+    onEnded: (e: React.SyntheticEvent<HTMLAudioElement>) => {
+      if (activeDeckRef.current !== deckId) {
+        // Outgoing crossfade deck finished naturally — reset cleanly
+        deckEnvelopeRef.current[deckId] = 0;
+        syncElementVolumes();
+        return;
+      }
+      if (sleepTimerMode === 'end-of-song') {
+        setSleepTimerMode('off');
+        if (isPlayingRef.current) {
+          onPlayPause();
+        }
+        return;
+      }
+      if (!isGlobalStream && repeatMode === 'one') {
+        e.currentTarget.currentTime = 0;
+        e.currentTarget.play().catch(() => {});
+      } else if (crossfadeTriggeredForTrackIdRef.current !== currentTrack?.id) {
+        onTrackEnded();
+      }
+    },
+  });
+
+  const deckAHandlers = buildDeckHandlers('A');
+  const deckBHandlers = buildDeckHandlers('B');
 
   const VolumeIcon =
     muted || volume === 0 ? VolumeX : volume < 0.5 ? Volume1 : Volume2;
@@ -611,7 +1070,12 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
         upNextQueue={upNextQueue}
         upcomingContextTracks={upcomingContextTracks}
         crossfadeSec={crossfadeSec}
+        isCrossfading={isCrossfading}
         isGlobalStream={isGlobalStream}
+        harmonicTrialEnabled={harmonicTrialEnabled}
+        harmonicSignatures={harmonicSignatures}
+        onToggleHarmonicTrial={onToggleHarmonicTrial}
+        onApplyHarmonicFlow={onApplyHarmonicFlow}
         onChangeCrossfadeSec={(sec) => {
           setCrossfadeSec(sec);
           saveCrossfadeSec(sec);
@@ -652,82 +1116,8 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
       />
 
       <div className="fixed bottom-0 left-0 right-0 z-40 border-t border-purple-400/25 bg-[#09061d]/95 px-3 pt-2 pb-[max(0.6rem,env(safe-area-inset-bottom))] shadow-2xl backdrop-blur-2xl sm:px-6 sm:pt-3">
-        <audio ref={tailAudioRef} preload="none" aria-hidden="true" />
-        <audio
-          ref={audioRef}
-          preload="auto"
-          onTimeUpdate={(e) => {
-            const ct = e.currentTarget.currentTime;
-            const dur = e.currentTarget.duration || duration || 0;
-            setCurrentTime(ct);
-            if (dur > 0) {
-              maybeTriggerCrossfade(e.currentTarget, ct, dur);
-            }
-          }}
-          onCanPlay={(e) => {
-            e.currentTarget.volume = Math.max(
-              0,
-              Math.min(1, (muted ? 0 : volume) * fadeInEnvelopeRef.current)
-            );
-            applyFxToNodes(audioFx, isGlobalStream);
-            if (isPlayingRef.current && e.currentTarget.paused) {
-              e.currentTarget.play().catch(() => {});
-            }
-          }}
-          onError={(e) => {
-            const el = e.currentTarget;
-            if (
-              !corsFallbackTriedRef.current &&
-              el.hasAttribute('crossorigin') &&
-              currentTrack?.audioUrl
-            ) {
-              corsFallbackTriedRef.current = true;
-              el.removeAttribute('crossorigin');
-              el.src = currentTrack.audioUrl;
-              el.load();
-              if (isPlayingRef.current) {
-                el.play().catch(() => {});
-              }
-            }
-          }}
-          onLoadedMetadata={(e) => {
-            e.currentTarget.volume = Math.max(
-              0,
-              Math.min(1, (muted ? 0 : volume) * fadeInEnvelopeRef.current)
-            );
-            applyFxToNodes(audioFx, isGlobalStream);
-            const dur = e.currentTarget.duration;
-            if (Number.isFinite(dur) && dur > 0) {
-              setDuration(dur);
-            }
-            if (pendingSeekSecRef.current !== null) {
-              try {
-                e.currentTarget.currentTime = Math.min(
-                  pendingSeekSecRef.current,
-                  Math.max(0, (dur || pendingSeekSecRef.current + 1) - 0.1)
-                );
-              } catch {
-                // ignore seek error
-              }
-              pendingSeekSecRef.current = null;
-            }
-          }}
-          onEnded={() => {
-            if (sleepTimerMode === 'end-of-song') {
-              setSleepTimerMode('off');
-              if (isPlayingRef.current) {
-                onPlayPause();
-              }
-              return;
-            }
-            if (!isGlobalStream && repeatMode === 'one' && audioRef.current) {
-              audioRef.current.currentTime = 0;
-              audioRef.current.play().catch(() => {});
-            } else {
-              onTrackEnded();
-            }
-          }}
-        />
+        <audio ref={deckARef} preload="auto" {...deckAHandlers} />
+        <audio ref={deckBRef} preload="auto" {...deckBHandlers} />
 
         {!currentTrack ? (
           /* ================= PRE-PLAY IDLE VOLUME DOCK ================= */
@@ -1226,7 +1616,12 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
                       <div className="min-w-0 flex-1">
                         <div className="mb-0.5 flex flex-wrap items-center gap-1">
                           {streamMode !== 'none' &&
-                            (isGlobalStream ? (
+                            (streamMode === 'constellation-room' ? (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/25 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-indigo-200">
+                                <Radio className="h-2.5 w-2.5" />
+                                Constellation Room
+                              </span>
+                            ) : isGlobalStream ? (
                               <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/25 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-sky-200">
                                 <Radio className="h-2.5 w-2.5" />
                                 Live Synced
@@ -1237,6 +1632,11 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
                                 Personal Stream
                               </span>
                             ))}
+                          {isCrossfading && (
+                            <span className="animate-pulse rounded-full border border-emerald-400/45 bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-emerald-200">
+                              Crossfading
+                            </span>
+                          )}
                           {sleepTimerMode !== 'off' && (
                             <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-200">
                               <Moon className="h-2.5 w-2.5" />

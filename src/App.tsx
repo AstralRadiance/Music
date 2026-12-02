@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
@@ -23,6 +24,8 @@ import {
   BackendStorageStats,
   CloudConfig,
   CommunityPost,
+  ConstellationRoomState,
+  ConstellationRoomSummary,
   CreateCommunityPostInput,
   CreateMusicRequestInput,
   CreatePatchNoteInput,
@@ -34,6 +37,7 @@ import {
   PatchNoteEntry,
   Playlist,
   PublicUserProfile,
+  SaveConstellationRoomInput,
   Track,
   UpdatePlaylistInput,
   UpdateProfilePictureInput,
@@ -52,6 +56,7 @@ import {
   buildRandomizedTrackIds,
   buildUpdatedUpcomingGlobalQueue,
   calibrateServerClockOffsetMs,
+  computeConstellationRoomSnapshot,
   computeGlobalSyncedStreamState,
   loadPersonalStreamPrefs,
   savePersonalStreamPrefs,
@@ -93,10 +98,41 @@ import { GalaxyStreamsView, StreamMode } from './components/GalaxyStreamsView';
 import { DevModeModal } from './components/DevModeModal';
 import { GalaxyPlayer, RepeatMode } from './components/GalaxyPlayer';
 import { StargazerProfileModal } from './components/StargazerProfileModal';
+import { CosmicWrappedModal } from './components/CosmicWrappedModal';
+import { SanctuaryThemeModal } from './components/SanctuaryThemeModal';
+import { OfflineVaultModal } from './components/OfflineVaultModal';
 import {
   getOrCreateStargazerClientId,
   parseDeepLinkSearch,
 } from './utils/lyricsAndShare';
+import {
+  applySanctuaryThemeToDom,
+  loadSavedSanctuaryTheme,
+  loadSavedStarfieldReactivity,
+  SanctuaryThemeId,
+  saveStarfieldReactivity,
+} from './utils/sanctuaryTheme';
+import {
+  cacheTrackInOfflineVault,
+  cacheTracksBatchInOfflineVault,
+  clearEntireOfflineVault,
+  loadOfflineVaultManifest,
+  OfflineVaultManifest,
+  removeTrackFromOfflineVault,
+} from './utils/offlineVault';
+import {
+  analyzeTrackHarmonicsClientSide,
+  HarmonicTrackSignature,
+  loadHarmonicCache,
+  loadHarmonicTrialEnabled,
+  saveHarmonicTrialEnabled,
+  sortTracksByHarmonicFlow,
+  TrackEnergyLevel,
+} from './utils/harmonicAnalyzer';
+import {
+  computeCosmicWrappedReport,
+  resetCosmicWrappedData,
+} from './utils/cosmicWrapped';
 
 type SortOption = 'randomized' | 'newest' | 'most-liked' | 'alphabetical';
 
@@ -222,6 +258,56 @@ export const App: React.FC = () => {
   const [isPlaying, setIsPlaying] = useState(false);
   const [shuffle, setShuffle] = useState(false);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('all');
+
+  // v2.2 Zero-Cloud-Bloat Features State
+  const [cosmicWrappedModalOpen, setCosmicWrappedModalOpen] = useState(false);
+  const [wrappedTick, setWrappedTick] = useState(0);
+  const [sanctuaryThemeModalOpen, setSanctuaryThemeModalOpen] = useState(false);
+  const [offlineVaultModalOpen, setOfflineVaultModalOpen] = useState(false);
+
+  const [sanctuaryThemeId, setSanctuaryThemeId] = useState<SanctuaryThemeId>(
+    () => loadSavedSanctuaryTheme()
+  );
+  const [starfieldReactive, setStarfieldReactive] = useState<boolean>(() =>
+    loadSavedStarfieldReactivity()
+  );
+
+  const [offlineManifest, setOfflineManifest] = useState<OfflineVaultManifest>(
+    () => loadOfflineVaultManifest()
+  );
+  const [offlineBusyTrackIds, setOfflineBusyTrackIds] = useState<Set<string>>(
+    new Set()
+  );
+  const offlineCachedIdsSet = useMemo(
+    () => new Set(Object.keys(offlineManifest.entries)),
+    [offlineManifest]
+  );
+
+  // Trial 5: Client-side Auto-BPM, Musical Key & Energy Detector + Harmonic DJ Flow
+  const [harmonicTrialEnabled, setHarmonicTrialEnabled] = useState<boolean>(
+    () => loadHarmonicTrialEnabled()
+  );
+  const [harmonicCache, setHarmonicCache] = useState<
+    Record<string, HarmonicTrackSignature>
+  >(() => loadHarmonicCache());
+  const [harmonicEnergyFilter, setHarmonicEnergyFilter] = useState<
+    'All' | TrackEnergyLevel
+  >('All');
+  const [harmonicTempoFilter, setHarmonicTempoFilter] = useState<
+    'All' | 'downtempo' | 'midtempo' | 'uptempo'
+  >('All');
+
+  // Ephemeral Constellation Listening Rooms (2h auto-expiring, <25 KB peak)
+  const [constellationRooms, setConstellationRooms] = useState<
+    ConstellationRoomSummary[]
+  >([]);
+  const [activeRoom, setActiveRoom] = useState<ConstellationRoomState | null>(
+    null
+  );
+  const [activeRoomPasscode, setActiveRoomPasscode] = useState<string | null>(
+    null
+  );
+  const lastRoomQueueTokenRef = useRef<string>('');
 
   // Toasts
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -452,6 +538,407 @@ export const App: React.FC = () => {
     const interval = window.setInterval(syncTick, 400);
     return () => window.clearInterval(interval);
   }, [streamMode, isPlaying, tracks, clockOffsetMs, currentTrackId, globalStreamQueue]);
+
+  // Apply Sanctuary Theme CSS variables on change
+  useEffect(() => {
+    applySanctuaryThemeToDom(sanctuaryThemeId);
+  }, [sanctuaryThemeId]);
+
+  const handleSelectSanctuaryTheme = useCallback(
+    (nextTheme: SanctuaryThemeId) => {
+      setSanctuaryThemeId(nextTheme);
+      applySanctuaryThemeToDom(nextTheme);
+    },
+    []
+  );
+
+  const handleToggleStarfieldReactive = useCallback((enabled: boolean) => {
+    setStarfieldReactive(enabled);
+    saveStarfieldReactivity(enabled);
+  }, []);
+
+  // Offline Starlight Vault handlers (100% browser Cache Storage on user's device, 0 cloud storage)
+  const handleToggleOfflineVaultTrack = useCallback(
+    async (track: Track) => {
+      const alreadyCached = Boolean(offlineManifest.entries[track.id]);
+      setOfflineBusyTrackIds((prev) => new Set(prev).add(track.id));
+      try {
+        if (alreadyCached) {
+          const next = await removeTrackFromOfflineVault(track.id);
+          setOfflineManifest(next);
+          pushToast(`Removed "${track.title}" from Offline Starlight Vault.`);
+        } else {
+          const next = await cacheTrackInOfflineVault(track);
+          setOfflineManifest(next);
+          pushToast(
+            `Saved "${track.title}" to your device's Offline Starlight Vault!`
+          );
+        }
+      } catch (err) {
+        pushToast(
+          err instanceof Error
+            ? err.message
+            : 'Could not update Offline Starlight Vault.',
+          'error'
+        );
+      } finally {
+        setOfflineBusyTrackIds((prev) => {
+          const copy = new Set(prev);
+          copy.delete(track.id);
+          return copy;
+        });
+      }
+    },
+    [offlineManifest.entries, pushToast]
+  );
+
+  const handleCachePlaylistOffline = useCallback(
+    async (playlist: Playlist) => {
+      const playlistTracks = playlist.trackIds
+        .map((id) => tracks.find((t) => t.id === id))
+        .filter((t): t is Track => Boolean(t));
+      const uncached = playlistTracks.filter(
+        (t) => !offlineManifest.entries[t.id]
+      );
+      if (uncached.length === 0) {
+        pushToast(
+          `All ${playlistTracks.length} songs in "${playlist.name}" are already saved offline!`
+        );
+        return;
+      }
+      pushToast(
+        `Caching ${uncached.length} song${
+          uncached.length === 1 ? '' : 's'
+        } from "${playlist.name}" to your device...`
+      );
+      const latest = await cacheTracksBatchInOfflineVault(uncached);
+      setOfflineManifest(latest);
+      pushToast(`Saved "${playlist.name}" into your Offline Starlight Vault!`);
+    },
+    [tracks, offlineManifest.entries, pushToast]
+  );
+
+  const handleClearOfflineVault = useCallback(async () => {
+    const empty = await clearEntireOfflineVault();
+    setOfflineManifest(empty);
+    pushToast('Cleared all cached songs from your device Offline Vault.');
+  }, [pushToast]);
+
+  // Trial 5: Toggle + client-side harmonic analysis + Harmonic DJ Mix queue ordering
+  const handleToggleHarmonicTrial = useCallback(
+    (enabled: boolean) => {
+      setHarmonicTrialEnabled(enabled);
+      saveHarmonicTrialEnabled(enabled);
+      if (!enabled) {
+        setHarmonicEnergyFilter('All');
+        setHarmonicTempoFilter('All');
+      }
+      pushToast(
+        enabled
+          ? 'Trial 5 Active: Auto-BPM, Camelot Key & Harmonic DJ Flow enabled (client-side only)!'
+          : 'Trial 5 paused.'
+      );
+    },
+    [pushToast]
+  );
+
+  const handleApplyHarmonicMixOrder = useCallback(() => {
+    const anchorTrack = tracks.find((t) => t.id === currentTrackId) || null;
+    if (upNextQueueIds.length > 1) {
+      const pool = upNextQueueIds
+        .map((id) => tracks.find((t) => t.id === id))
+        .filter((t): t is Track => Boolean(t));
+      const ordered = sortTracksByHarmonicFlow(pool, harmonicCache, anchorTrack);
+      setUpNextQueueIds(ordered.map((t) => t.id));
+      pushToast(
+        `Harmonic DJ Mix: Ordered ${ordered.length} Play-Next songs by Camelot key & BPM!`
+      );
+      return;
+    }
+
+    const baseIds = queueIds.length > 1 ? queueIds : tracks.map((t) => t.id);
+    if (baseIds.length < 2) return;
+    const otherTracks = baseIds
+      .filter((id) => id !== currentTrackId)
+      .map((id) => tracks.find((t) => t.id === id))
+      .filter((t): t is Track => Boolean(t));
+    const orderedOthers = sortTracksByHarmonicFlow(
+      otherTracks,
+      harmonicCache,
+      anchorTrack
+    );
+    const nextQueue = currentTrackId
+      ? [currentTrackId, ...orderedOthers.map((t) => t.id)]
+      : orderedOthers.map((t) => t.id);
+    setQueueIds(nextQueue);
+    setShuffle(false);
+    pushToast(
+      `Harmonic DJ Mix: Ordered ${nextQueue.length} upcoming songs for seamless Camelot & BPM transitions!`
+    );
+  }, [tracks, currentTrackId, upNextQueueIds, queueIds, harmonicCache, pushToast]);
+
+  // Poll Ephemeral Constellation Rooms directory + active room sync
+  useEffect(() => {
+    if (!backend) return;
+    const shouldPollRooms =
+      activeTab === 'streams' || Boolean(activeRoom);
+    if (!shouldPollRooms) return;
+
+    let cancelled = false;
+    const pollRooms = async () => {
+      try {
+        if (activeTab === 'streams') {
+          const list = await backend.listPublicConstellationRooms();
+          if (!cancelled) setConstellationRooms(list);
+        }
+        if (activeRoom) {
+          const updatedRoom = await backend.heartbeatConstellationRoom({
+            slug: activeRoom.slug,
+            clientId: stargazerClientId,
+            guestName: currentUser?.username || null,
+            tunedIn: streamMode === 'constellation-room' && isPlaying,
+            accessCode: activeRoomPasscode,
+          });
+          if (!cancelled) {
+            setActiveRoom(updatedRoom);
+          }
+        }
+      } catch {
+        // ignore transient polling errors
+      }
+    };
+
+    void pollRooms();
+    const timer = window.setInterval(pollRooms, 3500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [
+    backend,
+    activeTab,
+    activeRoom?.slug,
+    activeRoomPasscode,
+    stargazerClientId,
+    currentUser?.username,
+    currentUser?.avatarUrl,
+    streamMode,
+    isPlaying,
+  ]);
+
+  // Keep Constellation Room playback locked in sync across participants
+  useEffect(() => {
+    if (
+      streamMode !== 'constellation-room' ||
+      !activeRoom ||
+      tracks.length === 0
+    ) {
+      return;
+    }
+
+    if (activeRoom.isPaused) {
+      if (isPlaying) setIsPlaying(false);
+      return;
+    }
+
+    if (!isPlaying) return;
+
+    const syncRoomTick = () => {
+      const snap = computeConstellationRoomSnapshot(
+        tracks,
+        activeRoom,
+        Date.now() + clockOffsetMs
+      );
+      if (!snap) {
+        setIsPlaying(false);
+        return;
+      }
+      const roomToken = `${activeRoom.slug}:${activeRoom.startedAtMs}:${snap.currentTrack.id}`;
+      if (
+        snap.currentTrack.id !== currentTrackId ||
+        lastRoomQueueTokenRef.current !== roomToken
+      ) {
+        lastRoomQueueTokenRef.current = roomToken;
+        setCurrentTrackId(snap.currentTrack.id);
+        setForcedSeek({ sec: snap.offsetSec, token: Date.now() });
+      }
+    };
+
+    syncRoomTick();
+    const timer = window.setInterval(syncRoomTick, 450);
+    return () => window.clearInterval(timer);
+  }, [streamMode, activeRoom, isPlaying, tracks, clockOffsetMs, currentTrackId]);
+
+  const handleTuneInConstellationRoom = useCallback(
+    (roomArg?: ConstellationRoomState | null) => {
+      const targetRoom = roomArg || activeRoom;
+      if (!targetRoom) return;
+      const snap = computeConstellationRoomSnapshot(
+        tracks,
+        targetRoom,
+        Date.now() + clockOffsetMs
+      );
+      if (!snap) {
+        pushToast('Add at least one song to the room queue first!', 'error');
+        return;
+      }
+      lastRoomQueueTokenRef.current = `${targetRoom.slug}:${targetRoom.startedAtMs}:${snap.currentTrack.id}`;
+      setStreamMode('constellation-room');
+      setCurrentTrackId(snap.currentTrack.id);
+      setForcedSeek({ sec: snap.offsetSec, token: Date.now() });
+      setIsPlaying(!targetRoom.isPaused);
+    },
+    [activeRoom, tracks, clockOffsetMs, pushToast]
+  );
+
+  const handleCreateOrSaveConstellationRoom = useCallback(
+    async (input: SaveConstellationRoomInput): Promise<void> => {
+      if (!backend) throw new Error('Backend not ready.');
+      const saved = await backend.saveConstellationRoom(input);
+      setActiveRoom(saved);
+      if (input.accessCode !== undefined && input.accessCode !== null) {
+        setActiveRoomPasscode(input.accessCode);
+      }
+      const list = await backend
+        .listPublicConstellationRooms()
+        .catch(() => []);
+      setConstellationRooms(list);
+      handleTuneInConstellationRoom(saved);
+      pushToast(`Constellation Room "${saved.name}" is live!`);
+    },
+    [backend, handleTuneInConstellationRoom, pushToast]
+  );
+
+  const handleJoinConstellationRoom = useCallback(
+    async (slug: string, accessCode?: string): Promise<void> => {
+      if (!backend) return;
+      const room = await backend.heartbeatConstellationRoom({
+        slug,
+        clientId: stargazerClientId,
+        accessCode: accessCode ?? null,
+        guestName: currentUser?.username || null,
+        tunedIn: true,
+      });
+      setActiveRoom(room);
+      setActiveRoomPasscode(accessCode ?? null);
+      handleTuneInConstellationRoom(room);
+      pushToast(`Joined Constellation Room "${room.name}"!`);
+    },
+    [
+      backend,
+      stargazerClientId,
+      currentUser?.username,
+      handleTuneInConstellationRoom,
+      pushToast,
+    ]
+  );
+
+  const handleLeaveConstellationRoom = useCallback(async () => {
+    const leavingSlug = activeRoom?.slug;
+    const leavingCode = activeRoomPasscode;
+    setActiveRoom(null);
+    setActiveRoomPasscode(null);
+    if (streamMode === 'constellation-room') {
+      setIsPlaying(false);
+      setStreamMode('none');
+    }
+    if (backend && leavingSlug) {
+      await backend
+        .heartbeatConstellationRoom({
+          slug: leavingSlug,
+          clientId: stargazerClientId,
+          accessCode: leavingCode,
+          leaving: true,
+        })
+        .catch(() => {});
+    }
+  }, [
+    activeRoom?.slug,
+    activeRoomPasscode,
+    streamMode,
+    backend,
+    stargazerClientId,
+  ]);
+
+  const handleUpdateConstellationRoomPlayback = useCallback(
+    async (changes: {
+      queueTrackIds?: string[];
+      startedAtMs?: number;
+      isPaused?: boolean;
+      pausedOffsetSec?: number;
+      allowGuestDj?: boolean;
+    }) => {
+      if (!backend || !activeRoom) return;
+      const updated = await backend.updateConstellationRoomPlayback({
+        slug: activeRoom.slug,
+        clientId: stargazerClientId,
+        accessCode: activeRoomPasscode,
+        devPasscode: devPasscode || undefined,
+        ...changes,
+      });
+      setActiveRoom(updated);
+    },
+    [backend, activeRoom, stargazerClientId, activeRoomPasscode, devPasscode]
+  );
+
+  const handlePostConstellationRoomChat = useCallback(
+    async (body: string, guestName?: string) => {
+      if (!backend || !activeRoom) return;
+      const updated = await backend.postConstellationRoomChat({
+        slug: activeRoom.slug,
+        clientId: stargazerClientId,
+        body,
+        guestName: currentUser?.username || guestName?.trim() || 'Stargazer',
+        accessCode: activeRoomPasscode,
+      });
+      setActiveRoom(updated);
+    },
+    [backend, activeRoom, stargazerClientId, currentUser, activeRoomPasscode]
+  );
+
+  const handleSendConstellationRoomReaction = useCallback(
+    async (emoji: string) => {
+      if (!backend || !activeRoom) return;
+      const updated = await backend.sendConstellationRoomReaction({
+        slug: activeRoom.slug,
+        clientId: stargazerClientId,
+        emoji,
+        username: currentUser?.username || 'Stargazer',
+        accessCode: activeRoomPasscode,
+      });
+      setActiveRoom(updated);
+    },
+    [backend, activeRoom, stargazerClientId, currentUser, activeRoomPasscode]
+  );
+
+  const handleCloseConstellationRoom = useCallback(
+    async (slug: string) => {
+      if (!backend) return;
+      await backend.dissolveConstellationRoom({
+        slug,
+        clientId: stargazerClientId,
+        devPasscode: devPasscode || undefined,
+      });
+      if (activeRoom?.slug === slug) {
+        setActiveRoom(null);
+        setActiveRoomPasscode(null);
+        if (streamMode === 'constellation-room') {
+          setIsPlaying(false);
+          setStreamMode('none');
+        }
+      }
+      setConstellationRooms(await backend.listPublicConstellationRooms());
+      pushToast('Constellation Room closed.');
+    },
+    [
+      backend,
+      stargazerClientId,
+      devPasscode,
+      activeRoom?.slug,
+      streamMode,
+      pushToast,
+    ]
+  );
 
   // Client + Cloud-Synced Favourite toggle
   const handleToggleFavourite = useCallback(
@@ -2069,6 +2556,27 @@ export const App: React.FC = () => {
       ) {
         return false;
       }
+      if (
+        harmonicTrialEnabled &&
+        (harmonicEnergyFilter !== 'All' || harmonicTempoFilter !== 'All')
+      ) {
+        const sig = harmonicCache[t.id];
+        if (!sig) return false;
+        if (
+          harmonicEnergyFilter !== 'All' &&
+          sig.energy !== harmonicEnergyFilter
+        ) {
+          return false;
+        }
+        if (harmonicTempoFilter === 'downtempo' && sig.bpm >= 100) return false;
+        if (
+          harmonicTempoFilter === 'midtempo' &&
+          (sig.bpm < 100 || sig.bpm > 128)
+        ) {
+          return false;
+        }
+        if (harmonicTempoFilter === 'uptempo' && sig.bpm <= 128) return false;
+      }
       if (!q) return true;
       return (
         t.title.toLowerCase().includes(q) ||
@@ -2116,6 +2624,10 @@ export const App: React.FC = () => {
     searchQuery,
     sortBy,
     homeRandomSeed,
+    harmonicTrialEnabled,
+    harmonicCache,
+    harmonicEnergyFilter,
+    harmonicTempoFilter,
   ]);
 
   const totalPages = Math.max(1, Math.ceil(visibleTracks.length / pageSize));
@@ -2124,6 +2636,36 @@ export const App: React.FC = () => {
     const start = (safePage - 1) * pageSize;
     return visibleTracks.slice(start, start + pageSize);
   }, [visibleTracks, safePage, pageSize]);
+
+  // Trial 5: Background client-side BPM, Key & Energy analysis for current + visible tracks
+  useEffect(() => {
+    if (!harmonicTrialEnabled || tracks.length === 0) return;
+
+    let cancelled = false;
+    const candidates: Track[] = [];
+    const active = tracks.find((t) => t.id === currentTrackId);
+    if (active && !harmonicCache[active.id]) candidates.push(active);
+    for (const t of paginatedTracks) {
+      if (!harmonicCache[t.id] && !candidates.some((c) => c.id === t.id)) {
+        candidates.push(t);
+      }
+    }
+    if (candidates.length === 0) return;
+
+    (async () => {
+      for (const candidate of candidates.slice(0, 8)) {
+        if (cancelled) break;
+        const sig = await analyzeTrackHarmonicsClientSide(candidate);
+        if (sig && !cancelled) {
+          setHarmonicCache((prev) => ({ ...prev, [candidate.id]: sig }));
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [harmonicTrialEnabled, tracks, currentTrackId, paginatedTracks, harmonicCache]);
 
   // Player controls
   const currentTrack = useMemo(
@@ -2148,6 +2690,10 @@ export const App: React.FC = () => {
   const stepTrack = (direction: 1 | -1, endedNaturally = false) => {
     if (streamMode === 'global-synced') {
       handleTuneInGlobalStream();
+      return;
+    }
+    if (streamMode === 'constellation-room') {
+      handleTuneInConstellationRoom();
       return;
     }
 
@@ -2266,6 +2812,43 @@ export const App: React.FC = () => {
         setActiveTab('playlists');
       }
     }
+    if (target.roomSlug && backend) {
+      setActiveTab('streams');
+      const slug = target.roomSlug;
+      void (async () => {
+        try {
+          await handleJoinConstellationRoom(slug, undefined);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.includes('PASSCODE_REQUIRED')) {
+            const entered =
+              typeof window !== 'undefined'
+                ? window.prompt(
+                    `Constellation Room "${slug}" requires an invite code. Enter room code:`
+                  )
+                : null;
+            if (entered) {
+              try {
+                await handleJoinConstellationRoom(slug, entered.trim());
+              } catch (err2) {
+                pushToast(
+                  err2 instanceof Error
+                    ? err2.message.replace(/^PASSCODE_REQUIRED:/, '')
+                    : 'Invalid room passcode.',
+                  'error'
+                );
+              }
+            } else {
+              pushToast(
+                'Enter the invite passcode in Constellation Listening Rooms to join!',
+                'info'
+              );
+            }
+          }
+        }
+      })();
+      return;
+    }
     if (target.streamGlobal) {
       setActiveTab('streams');
       const snap = computeGlobalSyncedStreamState(
@@ -2293,6 +2876,12 @@ export const App: React.FC = () => {
       }
     }
   }, [loading, tracks, playlists, clockOffsetMs, globalStreamQueue]);
+
+  const cosmicWrappedReport = useMemo(
+    () => computeCosmicWrappedReport(tracks),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [tracks, wrappedTick, cosmicWrappedModalOpen]
+  );
 
   return (
     <div className="relative min-h-screen pb-48 text-purple-50">
@@ -2337,6 +2926,12 @@ export const App: React.FC = () => {
           onOpenDevModal={() => setDevModalOpen(true)}
           storageMode={backend?.mode || 'local'}
           streamMode={isPlaying ? streamMode : 'none'}
+          onOpenCosmicWrapped={() => setCosmicWrappedModalOpen(true)}
+          onOpenSanctuaryThemes={() => setSanctuaryThemeModalOpen(true)}
+          onOpenOfflineVault={() => setOfflineVaultModalOpen(true)}
+          offlineCachedCount={offlineCachedIdsSet.size}
+          harmonicTrialEnabled={harmonicTrialEnabled}
+          onToggleHarmonicTrial={handleToggleHarmonicTrial}
         />
 
         <main className="mx-auto max-w-[1440px] space-y-6 px-3 py-5 sm:space-y-7 sm:px-6 sm:py-8">
@@ -2394,9 +2989,38 @@ export const App: React.FC = () => {
                 setActiveTab('discover');
               }}
               onOpenUserProfile={(u) => setActiveProfileUsername(u)}
+              onOpenCosmicWrapped={() => setCosmicWrappedModalOpen(true)}
+              onOpenSanctuaryThemes={() => setSanctuaryThemeModalOpen(true)}
+              onOpenOfflineVault={() => setOfflineVaultModalOpen(true)}
+              offlineCachedCount={offlineCachedIdsSet.size}
             />
           ) : activeTab === 'streams' ? (
             <GalaxyStreamsView
+              constellationRoomsProps={{
+                publicRooms: constellationRooms,
+                activeRoom,
+                tracks,
+                playlists,
+                currentUser,
+                userAvatars: resolvedUserAvatars,
+                clockOffsetMs,
+                isTunedInRoom: streamMode === 'constellation-room' && isPlaying,
+                isDevMode,
+                stargazerClientId,
+                onCreateRoom: handleCreateOrSaveConstellationRoom,
+                onJoinRoom: handleJoinConstellationRoom,
+                onLeaveRoom: handleLeaveConstellationRoom,
+                onDissolveRoom: handleCloseConstellationRoom,
+                onTuneInActiveRoom: () => handleTuneInConstellationRoom(),
+                onStopRoomAudio: () => {
+                  setIsPlaying(false);
+                  setStreamMode('none');
+                },
+                onUpdateRoomPlayback: handleUpdateConstellationRoomPlayback,
+                onPostRoomChat: handlePostConstellationRoomChat,
+                onSendRoomReaction: handleSendConstellationRoomReaction,
+                onOpenUserProfile: (u: string) => setActiveProfileUsername(u),
+              }}
               tracks={tracks}
               playlists={playlists}
               favouriteTrackIds={favouriteTrackIds}
@@ -2480,6 +3104,8 @@ export const App: React.FC = () => {
               }}
               initialSelectedPlaylistId={deepLinkPlaylistId}
               onOpenUserProfile={(u) => setActiveProfileUsername(u)}
+              offlineCachedIds={offlineCachedIdsSet}
+              onCachePlaylistOffline={handleCachePlaylistOffline}
               onRequireAuth={() => setAuthModalOpen(true)}
             />
           ) : activeTab === 'community' ? (
@@ -2996,6 +3622,73 @@ export const App: React.FC = () => {
                 </div>
               )}
 
+              {/* Trial 5: Harmonic DJ Tempo & Energy Filter Bar */}
+              {harmonicTrialEnabled && (
+                <div className="galaxy-card flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border-emerald-400/30 bg-emerald-950/20 p-3">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/40 bg-emerald-500/20 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-200">
+                      <Activity className="h-3 w-3 text-emerald-300" />
+                      <span>Trial 5 · Harmonic DJ</span>
+                    </span>
+
+                    <select
+                      value={harmonicTempoFilter}
+                      onChange={(e) =>
+                        setHarmonicTempoFilter(
+                          e.target.value as
+                            | 'All'
+                            | 'downtempo'
+                            | 'midtempo'
+                            | 'uptempo'
+                        )
+                      }
+                      aria-label="Filter by BPM range"
+                      className="rounded-lg border border-emerald-400/30 bg-[#0c0824]/90 px-2.5 py-1 text-[11px] font-semibold text-emerald-100 focus:outline-none"
+                    >
+                      <option value="All">All Tempos (BPM)</option>
+                      <option value="downtempo">Downtempo (&lt; 100 BPM)</option>
+                      <option value="midtempo">Midtempo (100–128 BPM)</option>
+                      <option value="uptempo">Uptempo (129+ BPM)</option>
+                    </select>
+
+                    <select
+                      value={harmonicEnergyFilter}
+                      onChange={(e) =>
+                        setHarmonicEnergyFilter(
+                          e.target.value as 'All' | TrackEnergyLevel
+                        )
+                      }
+                      aria-label="Filter by Harmonic Energy"
+                      className="rounded-lg border border-emerald-400/30 bg-[#0c0824]/90 px-2.5 py-1 text-[11px] font-semibold text-emerald-100 focus:outline-none"
+                    >
+                      <option value="All">All Energies</option>
+                      <option value="chill">Chill</option>
+                      <option value="groove">Groove</option>
+                      <option value="high">High-Voltage</option>
+                    </select>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleApplyHarmonicMixOrder}
+                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/45 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-100 hover:bg-emerald-500/30"
+                      title="Order upcoming queue by Camelot wheel & smooth BPM step"
+                    >
+                      <Sparkles className="h-3 w-3 text-emerald-300" />
+                      <span>Harmonic Mix Queue</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleHarmonicTrial(false)}
+                      className="rounded-lg border border-purple-400/25 bg-[#120d31] px-2 py-1 text-[10px] font-semibold text-purple-200 hover:text-white"
+                    >
+                      Turn Off Trial
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Large-Catalog Precaution Banner (activates automatically when catalog exceeds page window) */}
               {visibleTracks.length > pageSize && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-400/30 bg-indigo-950/40 px-3.5 py-2.5 text-xs text-purple-100">
@@ -3115,6 +3808,11 @@ export const App: React.FC = () => {
                       onPlayNext={handlePlayNext}
                       onAddToQueue={handleAddToQueue}
                       onOpenUserProfile={(u) => setActiveProfileUsername(u)}
+                      isOfflineCached={offlineCachedIdsSet.has(track.id)}
+                      isOfflineBusy={offlineBusyTrackIds.has(track.id)}
+                      onToggleOfflineVault={handleToggleOfflineVaultTrack}
+                      harmonicSignature={harmonicCache[track.id] || null}
+                      harmonicTrialEnabled={harmonicTrialEnabled}
                       onRequireAuth={() => {
                         pushToast('Sign in or create a quick account first!');
                         setAuthModalOpen(true);
@@ -3250,8 +3948,15 @@ export const App: React.FC = () => {
         shuffle={shuffle}
         repeatMode={repeatMode}
         streamMode={streamMode}
+        activeRoomSlug={activeRoom?.slug || null}
         forcedSeek={forcedSeek}
-        onResyncGlobalStream={handleTuneInGlobalStream}
+        onResyncGlobalStream={() => {
+          if (streamMode === 'constellation-room') {
+            handleTuneInConstellationRoom();
+          } else {
+            handleTuneInGlobalStream();
+          }
+        }}
         onQuickPlayCatalog={() => {
           const pool = visibleTracks.length > 0 ? visibleTracks : tracks;
           if (pool.length === 0) return;
@@ -3277,9 +3982,55 @@ export const App: React.FC = () => {
         onClearQueue={handleClearQueue}
         onPlayContextTrack={handlePlayToggleTrack}
         onOpenUserProfile={(u) => setActiveProfileUsername(u)}
+        harmonicTrialEnabled={harmonicTrialEnabled}
+        onToggleHarmonicTrial={handleToggleHarmonicTrial}
+        harmonicSignatures={harmonicCache}
+        onApplyHarmonicFlow={handleApplyHarmonicMixOrder}
+        onWrappedUpdated={() => setWrappedTick((n) => n + 1)}
       />
 
       {/* Modals */}
+      <CosmicWrappedModal
+        open={cosmicWrappedModalOpen}
+        report={cosmicWrappedReport}
+        username={currentUser?.username || null}
+        onPlayTrack={handlePlayToggleTrack}
+        onResetStats={() => {
+          resetCosmicWrappedData();
+          setWrappedTick((n) => n + 1);
+          pushToast('Reset your local Cosmic Wrapped stats.');
+        }}
+        onClose={() => setCosmicWrappedModalOpen(false)}
+      />
+
+      <SanctuaryThemeModal
+        open={sanctuaryThemeModalOpen}
+        activeThemeId={sanctuaryThemeId}
+        starfieldReactive={starfieldReactive}
+        onSelectTheme={handleSelectSanctuaryTheme}
+        onToggleStarfieldReactive={handleToggleStarfieldReactive}
+        onClose={() => setSanctuaryThemeModalOpen(false)}
+      />
+
+      <OfflineVaultModal
+        open={offlineVaultModalOpen}
+        tracks={tracks}
+        favouriteTracks={tracks.filter((t) => favouriteTrackIds.has(t.id))}
+        manifest={offlineManifest}
+        onPlayTrack={handlePlayToggleTrack}
+        onRemoveTrackFromVault={async (trackId) => {
+          const next = await removeTrackFromOfflineVault(trackId);
+          setOfflineManifest(next);
+          pushToast('Removed song from Offline Starlight Vault.');
+        }}
+        onCacheTracksBatch={async (batch, onProgress) => {
+          const next = await cacheTracksBatchInOfflineVault(batch, onProgress);
+          setOfflineManifest(next);
+          pushToast(`Saved ${batch.length} songs into Offline Starlight Vault!`);
+        }}
+        onClearVault={handleClearOfflineVault}
+        onClose={() => setOfflineVaultModalOpen(false)}
+      />
       <StargazerProfileModal
         open={Boolean(activeProfileUsername)}
         username={activeProfileUsername}

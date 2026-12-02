@@ -2,14 +2,18 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Compass,
+  DownloadCloud,
   FileText,
+  Flame,
   ListMusic,
   ListPlus,
   MessageSquare,
+  Palette,
   Pause,
   Play,
   Radio,
   Sparkles,
+  Trophy,
 } from 'lucide-react';
 import {
   CommunityPost,
@@ -23,6 +27,10 @@ import {
   computeGlobalSyncedStreamState,
   GlobalStreamSnapshot,
 } from '../utils/galaxyStreamSync';
+import {
+  computeCosmicWrappedReport,
+  computeWeeklyNebulaCharts,
+} from '../utils/cosmicWrapped';
 import { formatDuration, generateGalaxyCoverSvg } from '../utils/galaxyArt';
 import { StreamMode } from './GalaxyStreamsView';
 import { HeroBanner } from './HeroBanner';
@@ -50,6 +58,10 @@ interface MainPageProps {
   onPlayToggleTrack: (track: Track) => void;
   onJumpToGenreInFeed: (genre: string) => void;
   onOpenUserProfile?: (username: string) => void;
+  onOpenCosmicWrapped?: () => void;
+  onOpenSanctuaryThemes?: () => void;
+  onOpenOfflineVault?: () => void;
+  offlineCachedCount?: number;
 }
 
 export const MainPage: React.FC<MainPageProps> = ({
@@ -74,6 +86,10 @@ export const MainPage: React.FC<MainPageProps> = ({
   onPlayToggleTrack,
   onJumpToGenreInFeed,
   onOpenUserProfile,
+  onOpenCosmicWrapped,
+  onOpenSanctuaryThemes,
+  onOpenOfflineVault,
+  offlineCachedCount = 0,
 }) => {
   const [liveSnapshot, setLiveSnapshot] =
     useState<GlobalStreamSnapshot | null>(() =>
@@ -471,6 +487,226 @@ export const MainPage: React.FC<MainPageProps> = ({
           </div>
         </div>
       )}
+
+      {/* Weekly Nebula Charts + Cosmic Wrapped & Sanctuary Customization Shelf */}
+      {tracks.length > 0 && (
+        <NebulaChartsAndWrappedShelf
+          tracks={tracks}
+          currentTrackId={currentTrackId}
+          isPlaying={isPlaying}
+          streamMode={streamMode}
+          onPlayToggleTrack={onPlayToggleTrack}
+          onOpenCosmicWrapped={onOpenCosmicWrapped}
+          onOpenSanctuaryThemes={onOpenSanctuaryThemes}
+          onOpenOfflineVault={onOpenOfflineVault}
+          offlineCachedCount={offlineCachedCount}
+        />
+      )}
+    </div>
+  );
+};
+
+const NebulaChartsAndWrappedShelf: React.FC<{
+  tracks: Track[];
+  currentTrackId: string | null;
+  isPlaying: boolean;
+  streamMode: StreamMode;
+  onPlayToggleTrack: (track: Track) => void;
+  onOpenCosmicWrapped?: () => void;
+  onOpenSanctuaryThemes?: () => void;
+  onOpenOfflineVault?: () => void;
+  offlineCachedCount: number;
+}> = ({
+  tracks,
+  currentTrackId,
+  isPlaying,
+  streamMode,
+  onPlayToggleTrack,
+  onOpenCosmicWrapped,
+  onOpenSanctuaryThemes,
+  onOpenOfflineVault,
+  offlineCachedCount,
+}) => {
+  const [chartTab, setChartTab] = useState<'weekly' | 'allTime' | 'personal'>(
+    'weekly'
+  );
+  const charts = useMemo(() => computeWeeklyNebulaCharts(tracks), [tracks]);
+  const wrapped = useMemo(() => computeCosmicWrappedReport(tracks), [tracks]);
+
+  const activeChartList: Track[] =
+    chartTab === 'weekly'
+      ? charts.trendingThisWeek.map((item) => item.track)
+      : chartTab === 'allTime'
+      ? charts.supernovaClassics
+      : charts.personalHeavyRotation.map((item) => item.track);
+
+  return (
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      {/* Left 8 cols: Weekly Nebula Charts */}
+      <div className="galaxy-glass space-y-3 rounded-3xl p-4 sm:p-5 lg:col-span-8">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-amber-300">
+              <Trophy className="h-3.5 w-3.5" />
+              <span>Nebula Charts</span>
+            </span>
+            <h2 className="font-heading text-base font-bold text-white sm:text-lg">
+              Trending Constellations &amp; Heavy Rotation
+            </h2>
+          </div>
+
+          <div className="flex flex-wrap gap-1 rounded-xl border border-purple-400/20 bg-[#0b0720]/85 p-1">
+            <button
+              type="button"
+              onClick={() => setChartTab('weekly')}
+              className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                chartTab === 'weekly'
+                  ? 'bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white'
+                  : 'text-purple-200/75 hover:text-white'
+              }`}
+            >
+              This Week
+            </button>
+            <button
+              type="button"
+              onClick={() => setChartTab('allTime')}
+              className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                chartTab === 'allTime'
+                  ? 'bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white'
+                  : 'text-purple-200/75 hover:text-white'
+              }`}
+            >
+              Most Liked
+            </button>
+            <button
+              type="button"
+              onClick={() => setChartTab('personal')}
+              className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                chartTab === 'personal'
+                  ? 'bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white'
+                  : 'text-purple-200/75 hover:text-white'
+              }`}
+            >
+              My Rotation
+            </button>
+          </div>
+        </div>
+
+        {activeChartList.length === 0 ? (
+          <p className="rounded-2xl border border-purple-400/15 bg-[#0c0824]/70 px-4 py-5 text-center text-xs text-purple-200/75">
+            Play any track in the sanctuary to populate your personal Heavy Rotation chart!
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {activeChartList.slice(0, 6).map((track, idx) => {
+              const active =
+                currentTrackId === track.id && streamMode === 'none' && isPlaying;
+              const cover =
+                track.coverUrl ||
+                generateGalaxyCoverSvg(
+                  `${track.id}:${track.title}:${track.uploaderUsername}`
+                );
+              return (
+                <button
+                  key={track.id}
+                  type="button"
+                  onClick={() => onPlayToggleTrack(track)}
+                  className={`flex items-center gap-2.5 rounded-2xl border p-2.5 text-left transition ${
+                    active
+                      ? 'border-sky-400/70 bg-sky-500/20'
+                      : 'border-purple-400/20 bg-[#0c0824]/80 hover:border-sky-400/45 hover:bg-[#130d35]'
+                  }`}
+                >
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-purple-500/20 text-[11px] font-extrabold text-amber-200">
+                    #{idx + 1}
+                  </span>
+                  <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded-xl border border-purple-300/25">
+                    <img
+                      src={cover}
+                      alt={track.title}
+                      className="h-full w-full object-cover"
+                    />
+                    <span className="absolute inset-0 flex items-center justify-center bg-[#060414]/50 text-white">
+                      {active ? (
+                        <Pause className="h-3.5 w-3.5 fill-current text-sky-300" />
+                      ) : (
+                        <Play className="ml-0.5 h-3.5 w-3.5 fill-current" />
+                      )}
+                    </span>
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs font-bold text-white">
+                      {track.title}
+                    </p>
+                    <p className="truncate text-[11px] text-sky-200/80">
+                      {track.artist || track.uploaderUsername} · {track.likes} likes
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Right 4 cols: Cosmic Wrapped & Sanctuary Customization Card */}
+      <div className="galaxy-glass flex flex-col justify-between gap-3 rounded-3xl p-4 sm:p-5 lg:col-span-4">
+        <div className="space-y-2">
+          <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-400/35 bg-fuchsia-500/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-fuchsia-200">
+            <Sparkles className="h-3 w-3" />
+            <span>Cosmic Wrapped</span>
+          </span>
+          <h3 className="font-heading text-base font-bold text-white">
+            {wrapped.archetype.badge} {wrapped.archetype.title}
+          </h3>
+          <p className="text-xs text-purple-200/80">
+            {wrapped.minutesTunedIn} mins tuned in · {wrapped.currentStreakDays}-day
+            streak
+            {wrapped.topGenres[0]
+              ? ` · Top genre: ${wrapped.topGenres[0].genre}`
+              : ''}
+          </p>
+        </div>
+
+        <div className="space-y-2">
+          {onOpenCosmicWrapped && (
+            <button
+              type="button"
+              onClick={onOpenCosmicWrapped}
+              className="galaxy-btn-primary flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-xs font-bold text-white"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Flame className="h-4 w-4 text-amber-200" />
+                <span>Open My Cosmic Wrapped</span>
+              </span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          )}
+
+          <div className="grid grid-cols-2 gap-2">
+            {onOpenSanctuaryThemes && (
+              <button
+                type="button"
+                onClick={onOpenSanctuaryThemes}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-purple-400/30 bg-[#120c30]/85 px-2.5 py-2 text-[11px] font-semibold text-purple-100 hover:border-sky-400/50 hover:text-white"
+              >
+                <Palette className="h-3.5 w-3.5 text-fuchsia-300" />
+                <span>Themes</span>
+              </button>
+            )}
+            {onOpenOfflineVault && (
+              <button
+                type="button"
+                onClick={onOpenOfflineVault}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-2.5 py-2 text-[11px] font-semibold text-emerald-200 hover:border-emerald-300/60 hover:bg-emerald-500/20"
+              >
+                <DownloadCloud className="h-3.5 w-3.5 text-emerald-300" />
+                <span>Vault ({offlineCachedCount})</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
     </div>
   );
 };

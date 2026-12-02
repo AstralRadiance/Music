@@ -2,6 +2,50 @@ import type { PatchNoteEntry } from '../types';
 
 export const BUILT_IN_PATCH_NOTES: PatchNoteEntry[] = [
   {
+    id: 'builtin-v2-2',
+    version: 'v2.2',
+    title:
+      'Dual-Deck Equal-Power Crossfade, Constellation Listening Rooms, Cosmic Wrapped, Sanctuary Themes, Offline Vault & Harmonic DJ Trial',
+    summary:
+      'Rebuilds song transitions with a seamless Ping-Pong Dual-Deck Web Audio Equal-Power Crossfade engine and ships five zero-cloud-storage-bloat Sanctuary expansions: Private & Invite-Only Ephemeral Constellation Listening Rooms (?room=...), Personal Cosmic Wrapped Listening Stats & Weekly Nebula Charts, 5 Custom Sanctuary Theme Palettes with Live Audio-Reactive Starfield Pulse, Selective Offline Starlight Vault PWA Caching on your device, and Toggleable Trial 5 Auto-BPM / Musical Key / Camelot Harmonic DJ Flow.',
+    highlights: [
+      'Dual-Deck Smooth Crossfade',
+      'Constellation Listening Rooms',
+      'Cosmic Wrapped & Nebula Charts',
+      'Sanctuary Themes & Offline Vault',
+      'Trial 5: Harmonic DJ BPM/Key',
+    ],
+    releasedAt: '2026-11-30T23:59:00.000Z',
+    authorUsername: 'Astral Radiance Team',
+    isBuiltIn: true,
+    changes: [
+      {
+        category: 'improvement',
+        text: 'Replaced choppy mid-fade audio cloning with a persistent Ping-Pong Dual-Deck (<audio> Deck A + Deck B) engine featuring standby next-track prebuffering, sample-accurate Web Audio GainNode equal-power cos/sin curves routed through the shared 5-Band EQ & Cosmic Reverb chain, and smooth crossfades on both natural song endings and Next/Previous skips.',
+      },
+      {
+        category: 'feature',
+        text: 'Added Ephemeral Constellation Listening Rooms (?room=slug) on the Galaxy Streams page with public or invite-only visibility, optional room passcodes, Host & Co-DJ synced queue/pause/skip controls, room chat, floating reactions, and automatic 2-hour idle cleanup so cloud storage stays untouched.',
+      },
+      {
+        category: 'feature',
+        text: 'Added Personal Cosmic Wrapped & Weekly Nebula Charts — tracking your Minutes Tuned In, Day Streak, Cosmic Listener Archetype, Top Songs, Top Genres, and Top Artists locally on your device, plus a Main Page Trending This Week / Most Liked / My Rotation chart shelf.',
+      },
+      {
+        category: 'feature',
+        text: 'Added 5 switchable Sanctuary Theme Palettes (Violet & Sapphire Classic, Crimson Supernova, Emerald Aurora, Golden Eclipse, Midnight OLED) and subtle Live Audio Bass Reactivity on the cosmic starfield canvas.',
+      },
+      {
+        category: 'feature',
+        text: 'Added the Offline Starlight Vault (Selective PWA Cache Storage + Service Worker) with 1-click Keep Offline buttons on song cards, playlists, and Favourites — stored 100% on your own device with 0 cloud storage impact.',
+      },
+      {
+        category: 'feature',
+        text: 'Added Toggleable Trial 5: Client-Side Auto-BPM, Musical Key & Camelot Wheel (1A–12B) + Energy Detector with Tempo/Energy feed filters and 1-click Harmonic Mix queue ordering inside the Queue Drawer.',
+      },
+    ],
+  },
+  {
     id: 'builtin-v2-1',
     version: 'v2.1',
     title:
