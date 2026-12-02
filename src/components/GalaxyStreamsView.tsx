@@ -1,22 +1,30 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Ban,
   Check,
   Hash,
   ListMusic,
+  ListPlus,
   Pause,
   Play,
+  Plus,
   Radio,
   RefreshCw,
   Search,
   ShieldCheck,
   Shuffle,
+  SkipForward,
   Sliders,
   Sparkles,
   Star,
+  Trash2,
   Users,
+  X,
+  Zap,
 } from 'lucide-react';
-import { Playlist, Track } from '../types';
+import { GlobalStreamQueueState, Playlist, Track } from '../types';
 import {
   computeGlobalSyncedStreamState,
   getPlaylistStreamStatus,
@@ -35,8 +43,23 @@ interface GalaxyStreamsViewProps {
   isPlaying: boolean;
   currentTrackId: string | null;
   disabledTrackIds: Set<string>;
+  globalStreamQueue?: GlobalStreamQueueState | null;
   isDevMode?: boolean;
   onToggleTrackGlobalStreamAsDev?: (track: Track) => Promise<void>;
+  onForcePlayNowAsDev?: (trackId: string) => Promise<void>;
+  onQueueNextTrackAsDev?: (trackId: string) => Promise<void>;
+  onQueueAppendTrackAsDev?: (trackId: string) => Promise<void>;
+  onQueuePlaylistAsDev?: (
+    playlist: Playlist,
+    playImmediately: boolean
+  ) => Promise<void>;
+  onReorderForcedQueueAsDev?: (
+    fromIndex: number,
+    toIndex: number
+  ) => Promise<void>;
+  onRemoveFromForcedQueueAsDev?: (upcomingIndex: number) => Promise<void>;
+  onSkipGlobalTrackAsDev?: () => Promise<void>;
+  onClearForcedQueueAsDev?: () => Promise<void>;
   onTuneInGlobalStream: () => void;
   onStopStream: () => void;
   onStartPersonalStream: () => void;
@@ -57,8 +80,17 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
   isPlaying,
   currentTrackId,
   disabledTrackIds,
+  globalStreamQueue = null,
   isDevMode = false,
   onToggleTrackGlobalStreamAsDev,
+  onForcePlayNowAsDev,
+  onQueueNextTrackAsDev,
+  onQueueAppendTrackAsDev,
+  onQueuePlaylistAsDev,
+  onReorderForcedQueueAsDev,
+  onRemoveFromForcedQueueAsDev,
+  onSkipGlobalTrackAsDev,
+  onClearForcedQueueAsDev,
   onTuneInGlobalStream,
   onStopStream,
   onStartPersonalStream,
@@ -73,22 +105,31 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
     streamMode === 'personal-random' ? 'personal' : 'global'
   );
   const [liveSnapshot, setLiveSnapshot] = useState<GlobalStreamSnapshot | null>(() =>
-    computeGlobalSyncedStreamState(tracks, Date.now() + clockOffsetMs)
+    computeGlobalSyncedStreamState(
+      tracks,
+      Date.now() + clockOffsetMs,
+      globalStreamQueue
+    )
   );
   const [trackFilter, setTrackFilter] = useState('');
   const [devGlobalSearch, setDevGlobalSearch] = useState('');
   const [busyGlobalTrackId, setBusyGlobalTrackId] = useState<string | null>(null);
+  const [busyQueueAction, setBusyQueueAction] = useState<string | null>(null);
 
   useEffect(() => {
     const tick = () => {
       setLiveSnapshot(
-        computeGlobalSyncedStreamState(tracks, Date.now() + clockOffsetMs)
+        computeGlobalSyncedStreamState(
+          tracks,
+          Date.now() + clockOffsetMs,
+          globalStreamQueue
+        )
       );
     };
     tick();
     const id = window.setInterval(tick, 250);
     return () => window.clearInterval(id);
-  }, [tracks, clockOffsetMs]);
+  }, [tracks, clockOffsetMs, globalStreamQueue]);
 
   const validTrackIdsSet = useMemo(() => new Set(tracks.map((t) => t.id)), [tracks]);
 
@@ -214,10 +255,18 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
 
                 <div className="relative z-10 space-y-5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-2 rounded-full border border-sky-400/45 bg-sky-500/20 px-3 py-1 text-xs font-bold text-sky-100">
-                      <span className="h-2 w-2 animate-ping rounded-full bg-sky-300" />
-                      LIVE ON AIR · SYNCED FOR ALL USERS
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-2 rounded-full border border-sky-400/45 bg-sky-500/20 px-3 py-1 text-xs font-bold text-sky-100">
+                        <span className="h-2 w-2 animate-ping rounded-full bg-sky-300" />
+                        LIVE ON AIR · SYNCED FOR ALL USERS
+                      </span>
+                      {liveSnapshot.isForcedNow && (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-400/50 bg-fuchsia-500/25 px-2.5 py-1 text-[11px] font-bold text-fuchsia-100">
+                          <Zap className="h-3 w-3 text-fuchsia-200" />
+                          <span>Dev Forced Queue</span>
+                        </span>
+                      )}
+                    </div>
                     <span className="inline-flex items-center gap-1.5 text-xs text-purple-200/80">
                       <Users className="h-3.5 w-3.5 text-purple-300" />
                       Global UTC Broadcast Cycle #{liveSnapshot.cycleNumber % 1000}
@@ -326,6 +375,30 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
                       </button>
                     )}
 
+                    {isDevMode && onSkipGlobalTrackAsDev && (
+                      <button
+                        type="button"
+                        disabled={busyQueueAction === 'skip'}
+                        onClick={async () => {
+                          setBusyQueueAction('skip');
+                          try {
+                            await onSkipGlobalTrackAsDev();
+                          } finally {
+                            setBusyQueueAction(null);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-2xl border border-fuchsia-400/45 bg-fuchsia-500/20 px-4 py-3 text-xs font-bold text-fuchsia-100 hover:bg-fuchsia-500/35 disabled:opacity-50"
+                        title="Developer Mode: Skip current song for all Global Stream listeners"
+                      >
+                        <SkipForward className="h-4 w-4 text-fuchsia-200" />
+                        <span>
+                          {busyQueueAction === 'skip'
+                            ? 'Skipping...'
+                            : 'Skip Song (All Listeners)'}
+                        </span>
+                      </button>
+                    )}
+
                     {isDevMode && onToggleTrackGlobalStreamAsDev && (
                       <button
                         type="button"
@@ -355,68 +428,197 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
                 </div>
               </div>
 
-              {/* Up Next on Global Synced Radio */}
+              {/* Up Next on Global Synced Radio (+ Developer Queue Ordering Controls) */}
               <div className="galaxy-card rounded-3xl p-5 sm:p-6">
-                <h4 className="font-heading mb-1 text-base font-bold text-white">
-                  Up Next for All Listeners
-                </h4>
-                <p className="mb-4 text-xs text-purple-300/75">
-                  Synchronized global schedule — everyone hears these songs together in real time.
-                </p>
+                <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="font-heading text-base font-bold text-white">
+                    Up Next for All Listeners
+                  </h4>
+                  {liveSnapshot.forcedUpcomingTracks.length > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-400/45 bg-fuchsia-500/20 px-2.5 py-0.5 text-[10px] font-bold text-fuchsia-200">
+                      <Zap className="h-3 w-3" />
+                      {liveSnapshot.forcedUpcomingTracks.length} Queued by Dev
+                    </span>
+                  )}
+                </div>
 
-                <div className="space-y-2.5">
-                  {liveSnapshot.upNextTracks.map((t, idx) => (
-                    <div
-                      key={`${t.id}-${idx}`}
-                      className="flex items-center gap-3 rounded-2xl border border-purple-400/15 bg-[#0c0824]/75 p-3"
-                    >
-                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-purple-500/20 text-xs font-bold text-sky-200">
-                        +{idx + 1}
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <p className="line-clamp-1 text-sm font-semibold text-white">
-                          {t.title}
-                        </p>
-                        <p className="truncate text-xs text-purple-300/75">
-                          {t.artist} · @{t.uploaderUsername}
-                        </p>
-                      </div>
-                      <span className="shrink-0 text-xs tabular-nums text-purple-300/70">
-                        {formatDuration(t.duration)}
-                      </span>
-                      {isDevMode && onToggleTrackGlobalStreamAsDev && (
-                        <button
-                          type="button"
-                          disabled={busyGlobalTrackId === t.id}
-                          onClick={async () => {
-                            setBusyGlobalTrackId(t.id);
-                            try {
-                              await onToggleTrackGlobalStreamAsDev(t);
-                            } finally {
-                              setBusyGlobalTrackId(null);
-                            }
-                          }}
-                          className="shrink-0 rounded-lg border border-amber-400/35 bg-amber-500/15 px-2 py-1 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/30 disabled:opacity-40"
-                          title="Developer Mode: Never play this song on Global Stream"
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-purple-300/75">
+                    Synchronized global schedule — everyone hears these songs together in real time.
+                  </p>
+                  {isDevMode &&
+                    (liveSnapshot.isForcedNow ||
+                      liveSnapshot.forcedUpcomingTracks.length > 0) &&
+                    onClearForcedQueueAsDev && (
+                      <button
+                        type="button"
+                        disabled={busyQueueAction === 'clear'}
+                        onClick={async () => {
+                          setBusyQueueAction('clear');
+                          try {
+                            await onClearForcedQueueAsDev();
+                          } finally {
+                            setBusyQueueAction(null);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-400/40 bg-rose-500/15 px-2.5 py-1 text-[10px] font-bold text-rose-200 hover:bg-rose-500/30 disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>
+                          {busyQueueAction === 'clear'
+                            ? 'Clearing...'
+                            : 'Clear Forced Queue'}
+                        </span>
+                      </button>
+                    )}
+                </div>
+
+                <div className="max-h-[26rem] space-y-2.5 overflow-y-auto pr-0.5">
+                  {liveSnapshot.upNextItems.map((item, idx) => {
+                    const t = item.track;
+                    const fIdx = item.forcedUpcomingIndex;
+                    const totalForcedUpcoming =
+                      liveSnapshot.forcedUpcomingTracks.length;
+                    return (
+                      <div
+                        key={`${t.id}-${idx}`}
+                        className={`flex flex-wrap items-center gap-2.5 rounded-2xl border p-3 ${
+                          item.isForced
+                            ? 'border-fuchsia-400/35 bg-fuchsia-950/25'
+                            : 'border-purple-400/15 bg-[#0c0824]/75'
+                        }`}
+                      >
+                        <span
+                          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${
+                            item.isForced
+                              ? 'bg-fuchsia-500/30 text-fuchsia-100'
+                              : 'bg-purple-500/20 text-sky-200'
+                          }`}
                         >
-                          {busyGlobalTrackId === t.id ? '...' : 'Hide'}
-                        </button>
-                      )}
-                    </div>
-                  ))}
+                          +{idx + 1}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="line-clamp-1 text-sm font-semibold text-white">
+                              {t.title}
+                            </p>
+                            {item.isForced && (
+                              <span className="rounded-full border border-fuchsia-400/40 bg-fuchsia-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-fuchsia-200">
+                                Queued
+                              </span>
+                            )}
+                          </div>
+                          <p className="truncate text-xs text-purple-300/75">
+                            {t.artist} · @{t.uploaderUsername}
+                          </p>
+                        </div>
+                        <span className="shrink-0 text-xs tabular-nums text-purple-300/70">
+                          {formatDuration(t.duration)}
+                        </span>
+
+                        {isDevMode && (
+                          <div className="flex shrink-0 items-center gap-1">
+                            {item.isForced &&
+                            typeof fIdx === 'number' &&
+                            onReorderForcedQueueAsDev &&
+                            onRemoveFromForcedQueueAsDev ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={fIdx === 0 || Boolean(busyQueueAction)}
+                                  onClick={async () => {
+                                    setBusyQueueAction(`up-${fIdx}`);
+                                    try {
+                                      await onReorderForcedQueueAsDev(
+                                        fIdx,
+                                        fIdx - 1
+                                      );
+                                    } finally {
+                                      setBusyQueueAction(null);
+                                    }
+                                  }}
+                                  className="rounded-lg border border-purple-400/30 bg-[#140e36] p-1 text-purple-200 hover:text-white disabled:opacity-30"
+                                  title="Move earlier in forced queue"
+                                >
+                                  <ArrowUp className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={
+                                    fIdx >= totalForcedUpcoming - 1 ||
+                                    Boolean(busyQueueAction)
+                                  }
+                                  onClick={async () => {
+                                    setBusyQueueAction(`down-${fIdx}`);
+                                    try {
+                                      await onReorderForcedQueueAsDev(
+                                        fIdx,
+                                        fIdx + 1
+                                      );
+                                    } finally {
+                                      setBusyQueueAction(null);
+                                    }
+                                  }}
+                                  className="rounded-lg border border-purple-400/30 bg-[#140e36] p-1 text-purple-200 hover:text-white disabled:opacity-30"
+                                  title="Move later in forced queue"
+                                >
+                                  <ArrowDown className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={Boolean(busyQueueAction)}
+                                  onClick={async () => {
+                                    setBusyQueueAction(`rm-${fIdx}`);
+                                    try {
+                                      await onRemoveFromForcedQueueAsDev(fIdx);
+                                    } finally {
+                                      setBusyQueueAction(null);
+                                    }
+                                  }}
+                                  className="rounded-lg border border-rose-400/35 bg-rose-500/15 p-1 text-rose-200 hover:bg-rose-500/30 disabled:opacity-40"
+                                  title="Remove from forced queue"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              </>
+                            ) : (
+                              onToggleTrackGlobalStreamAsDev && (
+                                <button
+                                  type="button"
+                                  disabled={busyGlobalTrackId === t.id}
+                                  onClick={async () => {
+                                    setBusyGlobalTrackId(t.id);
+                                    try {
+                                      await onToggleTrackGlobalStreamAsDev(t);
+                                    } finally {
+                                      setBusyGlobalTrackId(null);
+                                    }
+                                  }}
+                                  className="shrink-0 rounded-lg border border-amber-400/35 bg-amber-500/15 px-2 py-1 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/30 disabled:opacity-40"
+                                  title="Developer Mode: Never play this song on Global Stream"
+                                >
+                                  {busyGlobalTrackId === t.id ? '...' : 'Hide'}
+                                </button>
+                              )
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             </div>
           )}
 
-          {/* Developer Global Stream Track Visibility Controls */}
-          {isDevMode && onToggleTrackGlobalStreamAsDev && (
-            <div className="galaxy-card space-y-3.5 rounded-3xl border border-sky-400/30 p-5 sm:p-6">
+          {/* Developer Global Stream Queue Director + Track Visibility Controls */}
+          {isDevMode && (
+            <div className="galaxy-card space-y-4 rounded-3xl border border-sky-400/35 p-4 sm:p-6">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <ShieldCheck className="h-4 w-4 text-sky-300" />
                   <h4 className="font-heading text-sm font-bold text-white sm:text-base">
-                    Developer Global Stream Rotation Control
+                    Developer Global Stream Queue & Rotation Director
                   </h4>
                 </div>
                 <span className="rounded-full border border-purple-400/30 bg-purple-500/15 px-3 py-0.5 text-[11px] font-semibold text-purple-100">
@@ -426,8 +628,69 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
               </div>
 
               <p className="text-xs text-purple-200/75">
-                Toggle which songs can appear on the Global Live Synced Stream for all visitors. Excluded songs stay playable everywhere else on the site.
+                Force any song or playlist onto the Global Live Stream immediately (<strong>Play Now</strong>), queue upcoming next songs without interrupting the current song (<strong>+ Play Next</strong> / <strong>+ Queue</strong>), or permanently exclude songs from automatic Global rotation.
               </p>
+
+              {/* Quick Force / Queue Entire Playlists */}
+              {playlists.length > 0 && onQueuePlaylistAsDev && (
+                <div className="space-y-2 rounded-2xl border border-purple-400/20 bg-[#0b0722]/80 p-3">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-fuchsia-200">
+                    <ListMusic className="h-3.5 w-3.5 text-fuchsia-300" />
+                    Force or Queue an Entire Playlist on Global Stream
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {playlists
+                      .filter((pl) => pl.trackIds.length > 0)
+                      .map((pl) => (
+                        <div
+                          key={pl.id}
+                          className="flex flex-wrap items-center gap-1.5 rounded-xl border border-purple-400/25 bg-[#140e36]/85 px-2.5 py-1.5"
+                        >
+                          <span className="text-xs font-semibold text-white">
+                            {pl.name}{' '}
+                            <span className="text-[10px] text-purple-300/75">
+                              ({pl.trackIds.length})
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            disabled={Boolean(busyQueueAction)}
+                            onClick={async () => {
+                              setBusyQueueAction(`pl-now-${pl.id}`);
+                              try {
+                                await onQueuePlaylistAsDev(pl, true);
+                              } finally {
+                                setBusyQueueAction(null);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-fuchsia-600 to-purple-600 px-2 py-1 text-[10px] font-bold text-white hover:brightness-110 disabled:opacity-40"
+                            title="Immediately start broadcasting this playlist on the Global Stream"
+                          >
+                            <Zap className="h-3 w-3" />
+                            <span>Force Now</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(busyQueueAction)}
+                            onClick={async () => {
+                              setBusyQueueAction(`pl-next-${pl.id}`);
+                              try {
+                                await onQueuePlaylistAsDev(pl, false);
+                              } finally {
+                                setBusyQueueAction(null);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-sky-400/40 bg-sky-500/20 px-2 py-1 text-[10px] font-bold text-sky-100 hover:bg-sky-500/30 disabled:opacity-40"
+                            title="Append this playlist right after the currently playing song"
+                          >
+                            <ListPlus className="h-3 w-3" />
+                            <span>+ Queue Next</span>
+                          </button>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
 
               <div className="relative">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-purple-300/60" />
@@ -435,12 +698,12 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
                   type="text"
                   value={devGlobalSearch}
                   onChange={(e) => setDevGlobalSearch(e.target.value)}
-                  placeholder="Filter tracks to allow or exclude from Global Stream..."
+                  placeholder="Search tracks to Play Now, Queue Next, or Exclude from Global Stream..."
                   className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824] py-2 pl-8 pr-3 text-base text-white placeholder-purple-300/45 focus:border-sky-400 focus:outline-none sm:text-xs"
                 />
               </div>
 
-              <div className="max-h-60 space-y-1.5 overflow-y-auto pr-1">
+              <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
                 {tracks
                   .filter((t) => {
                     const q = devGlobalSearch.trim().toLowerCase();
@@ -448,7 +711,8 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
                     return (
                       t.title.toLowerCase().includes(q) ||
                       t.artist.toLowerCase().includes(q) ||
-                      t.uploaderUsername.toLowerCase().includes(q)
+                      t.uploaderUsername.toLowerCase().includes(q) ||
+                      t.genre.toLowerCase().includes(q)
                     );
                   })
                   .map((t) => {
@@ -456,54 +720,119 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
                     return (
                       <div
                         key={t.id}
-                        className="flex items-center justify-between gap-3 rounded-xl border border-purple-400/15 bg-[#0c0824]/80 px-3 py-2"
+                        className="flex flex-col justify-between gap-2 rounded-xl border border-purple-400/15 bg-[#0c0824]/85 px-3 py-2.5 sm:flex-row sm:items-center"
                       >
                         <div className="min-w-0">
                           <p className="truncate text-xs font-semibold text-white">
                             {t.title}
                           </p>
                           <p className="truncate text-[11px] text-purple-300/70">
-                            {t.artist} · @{t.uploaderUsername}
+                            {t.artist} · @{t.uploaderUsername} ·{' '}
+                            {formatDuration(t.duration)}
                           </p>
                         </div>
 
-                        <button
-                          type="button"
-                          disabled={busyGlobalTrackId === t.id}
-                          onClick={async () => {
-                            setBusyGlobalTrackId(t.id);
-                            try {
-                              await onToggleTrackGlobalStreamAsDev(t);
-                            } finally {
-                              setBusyGlobalTrackId(null);
-                            }
-                          }}
-                          className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition disabled:opacity-40 ${
-                            excluded
-                              ? 'border-amber-400/45 bg-amber-500/20 text-amber-100 hover:bg-amber-500/35'
-                              : 'border-emerald-400/40 bg-emerald-500/15 text-emerald-100 hover:bg-emerald-500/25'
-                          }`}
-                        >
-                          {excluded ? (
-                            <>
-                              <Ban className="h-3.5 w-3.5 text-amber-300" />
-                              <span>
-                                {busyGlobalTrackId === t.id
-                                  ? 'Saving...'
-                                  : 'Never on Global (Click to Allow)'}
-                              </span>
-                            </>
-                          ) : (
-                            <>
-                              <Radio className="h-3.5 w-3.5 text-emerald-300" />
-                              <span>
-                                {busyGlobalTrackId === t.id
-                                  ? 'Saving...'
-                                  : 'On Global Stream'}
-                              </span>
-                            </>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {onForcePlayNowAsDev && (
+                            <button
+                              type="button"
+                              disabled={Boolean(busyQueueAction)}
+                              onClick={async () => {
+                                setBusyQueueAction(`now-${t.id}`);
+                                try {
+                                  await onForcePlayNowAsDev(t.id);
+                                } finally {
+                                  setBusyQueueAction(null);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded-xl bg-gradient-to-r from-fuchsia-600 to-indigo-600 px-2.5 py-1.5 text-[11px] font-bold text-white shadow hover:brightness-110 disabled:opacity-40"
+                              title="Force this song to play RIGHT NOW for everyone on Global Stream"
+                            >
+                              <Zap className="h-3 w-3" />
+                              <span>Play Now</span>
+                            </button>
                           )}
-                        </button>
+
+                          {onQueueNextTrackAsDev && (
+                            <button
+                              type="button"
+                              disabled={Boolean(busyQueueAction)}
+                              onClick={async () => {
+                                setBusyQueueAction(`next-${t.id}`);
+                                try {
+                                  await onQueueNextTrackAsDev(t.id);
+                                } finally {
+                                  setBusyQueueAction(null);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded-xl border border-sky-400/45 bg-sky-500/20 px-2.5 py-1.5 text-[11px] font-bold text-sky-100 hover:bg-sky-500/35 disabled:opacity-40"
+                              title="Set this song to play immediately next (+1) after the current song finishes"
+                            >
+                              <Plus className="h-3 w-3 text-sky-300" />
+                              <span>Play Next</span>
+                            </button>
+                          )}
+
+                          {onQueueAppendTrackAsDev && (
+                            <button
+                              type="button"
+                              disabled={Boolean(busyQueueAction)}
+                              onClick={async () => {
+                                setBusyQueueAction(`end-${t.id}`);
+                                try {
+                                  await onQueueAppendTrackAsDev(t.id);
+                                } finally {
+                                  setBusyQueueAction(null);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded-xl border border-purple-400/35 bg-purple-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-purple-100 hover:bg-purple-500/30 disabled:opacity-40"
+                              title="Add to the end of the forced Global Stream queue"
+                            >
+                              <ListPlus className="h-3 w-3 text-purple-300" />
+                              <span>+ Queue</span>
+                            </button>
+                          )}
+
+                          {onToggleTrackGlobalStreamAsDev && (
+                            <button
+                              type="button"
+                              disabled={busyGlobalTrackId === t.id}
+                              onClick={async () => {
+                                setBusyGlobalTrackId(t.id);
+                                try {
+                                  await onToggleTrackGlobalStreamAsDev(t);
+                                } finally {
+                                  setBusyGlobalTrackId(null);
+                                }
+                              }}
+                              className={`inline-flex shrink-0 items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-bold transition disabled:opacity-40 ${
+                                excluded
+                                  ? 'border-amber-400/45 bg-amber-500/20 text-amber-100 hover:bg-amber-500/35'
+                                  : 'border-emerald-400/40 bg-emerald-500/15 text-emerald-100 hover:bg-emerald-500/25'
+                              }`}
+                            >
+                              {excluded ? (
+                                <>
+                                  <Ban className="h-3 w-3 text-amber-300" />
+                                  <span>
+                                    {busyGlobalTrackId === t.id
+                                      ? '...'
+                                      : 'Excluded'}
+                                  </span>
+                                </>
+                              ) : (
+                                <>
+                                  <Radio className="h-3 w-3 text-emerald-300" />
+                                  <span>
+                                    {busyGlobalTrackId === t.id
+                                      ? '...'
+                                      : 'Allowed'}
+                                  </span>
+                                </>
+                              )}
+                            </button>
+                          )}
+                        </div>
                       </div>
                     );
                   })}

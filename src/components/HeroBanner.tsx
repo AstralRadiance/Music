@@ -56,13 +56,13 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
             Upload individual tracks or whole music folders, tune in together on the global synchronized Galaxy Stream, or customize your own personal randomized stream.
           </p>
 
-          <div className="flex flex-wrap items-center gap-2.5 pt-1 sm:gap-3">
+          <div className="grid w-full grid-cols-2 gap-2 pt-1 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-3">
             <button
               type="button"
               onClick={onExploreFeed}
-              className="galaxy-btn-primary inline-flex items-center gap-2 rounded-2xl px-4 py-2.5 text-xs font-semibold text-white sm:px-5 sm:text-sm"
+              className="galaxy-btn-primary col-span-2 inline-flex items-center justify-center gap-2 rounded-2xl px-4 py-2.5 text-xs font-semibold text-white sm:col-span-1 sm:px-5 sm:text-sm"
             >
-              <Compass className="h-4 w-4" />
+              <Compass className="h-4 w-4 shrink-0" />
               <span>Explore Music Feed</span>
             </button>
 
@@ -70,39 +70,39 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
               <button
                 type="button"
                 onClick={onTuneInGlobalStream}
-                className="inline-flex items-center gap-2 rounded-2xl border border-sky-400/50 bg-sky-500/20 px-4 py-2.5 text-xs font-semibold text-sky-100 transition hover:border-sky-300 hover:bg-sky-500/30 sm:px-5 sm:text-sm"
+                className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-sky-400/50 bg-sky-500/20 px-3 py-2.5 text-xs font-semibold text-sky-100 transition hover:border-sky-300 hover:bg-sky-500/30 sm:gap-2 sm:px-5 sm:text-sm"
               >
-                <Radio className="h-4 w-4 text-sky-300" />
-                <span>Tune In: Live Galaxy Stream</span>
+                <Radio className="h-4 w-4 shrink-0 text-sky-300" />
+                <span className="truncate">Live Stream</span>
               </button>
             )}
 
             <button
               type="button"
               onClick={onOpenPersonalStream}
-              className="inline-flex items-center gap-2 rounded-2xl border border-sky-300/35 bg-sky-500/15 px-4 py-2.5 text-xs font-semibold text-sky-100 transition hover:border-sky-300/60 hover:bg-sky-500/25 sm:text-sm"
+              className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-sky-300/35 bg-sky-500/15 px-3 py-2.5 text-xs font-semibold text-sky-100 transition hover:border-sky-300/60 hover:bg-sky-500/25 sm:gap-2 sm:px-4 sm:text-sm"
             >
-              <Sliders className="h-4 w-4 text-sky-300" />
-              <span>My Personal Stream</span>
+              <Sliders className="h-4 w-4 shrink-0 text-sky-300" />
+              <span className="truncate">Personal Mix</span>
             </button>
 
             <button
               type="button"
               onClick={onOpenUpload}
-              className="inline-flex items-center gap-2 rounded-2xl border border-purple-300/30 bg-purple-500/15 px-4 py-2.5 text-xs font-semibold text-purple-100 transition hover:border-sky-300/50 hover:bg-purple-500/25 sm:text-sm"
+              className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-purple-300/30 bg-purple-500/15 px-3 py-2.5 text-xs font-semibold text-purple-100 transition hover:border-sky-300/50 hover:bg-purple-500/25 sm:gap-2 sm:px-4 sm:text-sm"
             >
-              <Upload className="h-4 w-4 text-purple-200" />
-              <span>Upload Music</span>
+              <Upload className="h-4 w-4 shrink-0 text-purple-200" />
+              <span className="truncate">Upload Music</span>
             </button>
 
             {!currentUser && (
               <button
                 type="button"
                 onClick={onOpenAuth}
-                className="inline-flex items-center gap-2 rounded-2xl border border-indigo-300/25 bg-indigo-500/10 px-4 py-2.5 text-xs font-medium text-indigo-100 transition hover:border-indigo-300/50 hover:bg-indigo-500/20 sm:text-sm"
+                className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-indigo-300/25 bg-indigo-500/10 px-3 py-2.5 text-xs font-medium text-indigo-100 transition hover:border-indigo-300/50 hover:bg-indigo-500/20 sm:gap-2 sm:px-4 sm:text-sm"
               >
-                <UserPlus className="h-4 w-4 text-sky-300" />
-                <span>Create Account</span>
+                <UserPlus className="h-4 w-4 shrink-0 text-sky-300" />
+                <span className="truncate">Create Account</span>
               </button>
             )}
           </div>

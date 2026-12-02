@@ -1333,5 +1333,72 @@ grant execute on function public.delete_patch_note_as_dev(
   uuid, text
 ) to anon, authenticated;
 
+-- Global Live Stream Forced Queue State & Developer RPC
+create table if not exists public.global_stream_state (
+  id text primary key default 'global' check (id = 'global'),
+  queue_track_ids text[] not null default '{}',
+  started_at_ms bigint not null default 0,
+  updated_by text not null default 'Developer',
+  updated_at timestamptz not null default now()
+);
+
+insert into public.global_stream_state (id, queue_track_ids, started_at_ms, updated_by)
+values ('global', '{}', 0, 'System')
+on conflict (id) do nothing;
+
+alter table public.global_stream_state enable row level security;
+
+drop policy if exists "Public can read global stream state" on public.global_stream_state;
+create policy "Public can read global stream state"
+  on public.global_stream_state for select
+  using (true);
+
+create or replace function public.set_global_stream_queue_as_dev(
+  p_dev_passcode text,
+  p_queue_track_ids text[] default '{}',
+  p_started_at_ms bigint default 0,
+  p_updated_by text default 'Developer'
+)
+returns public.global_stream_state
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_dev_salt constant text := '04803f7afd880d2c9b708b9bd831e00a';
+  v_dev_hash constant text := 'dac49a7ec9daec469e5a5a9c23a4d78e49edc42eb375356ef3a3e78b6346d9d0';
+  v_state public.global_stream_state;
+begin
+  if p_dev_passcode is null or btrim(p_dev_passcode) = '' or
+     encode(digest(v_dev_salt || ':' || btrim(p_dev_passcode), 'sha256'), 'hex') <> v_dev_hash then
+    raise exception 'Developer Mode passcode required to control the Global Stream queue';
+  end if;
+
+  insert into public.global_stream_state (
+    id, queue_track_ids, started_at_ms, updated_by, updated_at
+  )
+  values (
+    'global',
+    coalesce(p_queue_track_ids, '{}'),
+    coalesce(p_started_at_ms, 0),
+    coalesce(nullif(btrim(p_updated_by), ''), 'Developer'),
+    now()
+  )
+  on conflict (id) do update
+  set queue_track_ids = excluded.queue_track_ids,
+      started_at_ms = excluded.started_at_ms,
+      updated_by = excluded.updated_by,
+      updated_at = now()
+  returning * into v_state;
+
+  return v_state;
+end;
+$$;
+
+grant execute on function public.set_global_stream_queue_as_dev(
+  text, text[], bigint, text
+) to anon, authenticated;
+
+
 
 

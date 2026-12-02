@@ -2,6 +2,41 @@ import type { PatchNoteEntry } from '../types';
 
 export const BUILT_IN_PATCH_NOTES: PatchNoteEntry[] = [
   {
+    id: 'builtin-v1-9',
+    version: 'v1.9',
+    title:
+      'Explore Hub Menu, Pre-Play Volume Bar, Dev Global Queue Director & Mobile-Only UI',
+    summary:
+      'Adds a second hover/tap-expandable Explore Hub cosmic dropdown, a persistent Pre-Play Volume Dock to adjust volume before playing anything, Developer Global Stream forced queue & next-songs control, and a dedicated mobile-only layout that keeps every button crisp and unclipped without affecting desktop.',
+    highlights: [
+      'Explore Hub Menu',
+      'Pre-Play Volume',
+      'Dev Global Queue',
+      'Mobile-Only UI',
+    ],
+    releasedAt: '2026-11-30T22:30:00.000Z',
+    authorUsername: 'Astral Radiance Team',
+    isBuiltIn: true,
+    changes: [
+      {
+        category: 'feature',
+        text: 'Added the hover/tap-expandable Explore Hub dropdown menu grouping Playlists, Community, Music Needed, Patch Notes, and My Uploads alongside the main Cosmic Menu.',
+      },
+      {
+        category: 'feature',
+        text: 'Added a persistent Pre-Play Volume Bar at the bottom of the screen so listeners can dial in or mute their preferred volume before starting any song or stream.',
+      },
+      {
+        category: 'feature',
+        text: 'Added the Developer Global Stream Queue Director allowing Developers to force songs or playlists live immediately, queue upcoming next songs (+1 / +Queue), reorder or remove queued tracks, and skip songs for all listeners in sync.',
+      },
+      {
+        category: 'improvement',
+        text: 'Designed a dedicated mobile-only responsive navbar, hero button grid, wrapping filter pills, and expandable mobile player drawer so buttons never clip on phones while leaving the desktop UI completely untouched.',
+      },
+    ],
+  },
+  {
     id: 'builtin-v1-8',
     version: 'v1.8',
     title: 'Artist Filtering, Patch Notes Log & Clean Sub-Genre Organiser',

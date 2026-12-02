@@ -5,6 +5,7 @@ import {
   Disc3,
   FileText,
   Home,
+  Layers,
   ListMusic,
   ListPlus,
   LogOut,
@@ -32,6 +33,14 @@ export type ActiveTab =
   | 'requests'
   | 'patch-notes'
   | 'my-uploads';
+
+const HUB_TABS: ReadonlySet<ActiveTab> = new Set<ActiveTab>([
+  'playlists',
+  'community',
+  'requests',
+  'patch-notes',
+  'my-uploads',
+]);
 
 interface NavbarProps {
   activeTab: ActiveTab;
@@ -66,15 +75,44 @@ export const Navbar: React.FC<NavbarProps> = ({
   storageMode,
   streamMode,
 }) => {
+  // Right-side Account & Actions Expandable Box ("Cosmic Menu")
   const [menuExpanded, setMenuExpanded] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const closeTimerRef = useRef<number | null>(null);
   const lastPointerTypeRef = useRef<string>('touch');
 
+  // Second Expandable Box for Playlists, Community, Music Needed, Patch Notes, My Uploads
+  const [hubExpanded, setHubExpanded] = useState(false);
+  const desktopHubRef = useRef<HTMLDivElement | null>(null);
+  const mobileHubRef = useRef<HTMLDivElement | null>(null);
+  const hubCloseTimerRef = useRef<number | null>(null);
+  const hubLastPointerTypeRef = useRef<string>('touch');
+
   const userColors = currentUser
     ? getUserConstellationColor(currentUser.username)
     : null;
 
+  const isHubTabActive = HUB_TABS.has(activeTab);
+
+  const activeHubMeta = (() => {
+    switch (activeTab) {
+      case 'playlists':
+        return { label: 'Playlists', shortLabel: 'Playlists', icon: ListMusic };
+      case 'community':
+        return { label: 'Community', shortLabel: 'Community', icon: MessageSquare };
+      case 'requests':
+        return { label: 'Music Needed', shortLabel: 'Needed', icon: ListPlus };
+      case 'patch-notes':
+        return { label: 'Patch Notes', shortLabel: 'Patches', icon: FileText };
+      case 'my-uploads':
+        return { label: 'My Uploads', shortLabel: 'Uploads', icon: Disc3 };
+      default:
+        return { label: 'Explore Hub', shortLabel: 'Hub', icon: Layers };
+    }
+  })();
+  const ActiveHubIcon = activeHubMeta.icon;
+
+  // Timers for Cosmic Menu
   const clearCloseTimer = useCallback(() => {
     if (closeTimerRef.current !== null) {
       window.clearTimeout(closeTimerRef.current);
@@ -84,6 +122,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const openMenu = useCallback(() => {
     clearCloseTimer();
+    setHubExpanded(false);
     setMenuExpanded(true);
   }, [clearCloseTimer]);
 
@@ -94,22 +133,53 @@ export const Navbar: React.FC<NavbarProps> = ({
     }, 160);
   }, [clearCloseTimer]);
 
-  // Close expanded box when tapping/clicking outside or pressing Escape
+  // Timers for Hub Menu (Playlists, Community, Music Needed, Patch Notes, My Uploads)
+  const clearHubCloseTimer = useCallback(() => {
+    if (hubCloseTimerRef.current !== null) {
+      window.clearTimeout(hubCloseTimerRef.current);
+      hubCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const openHubMenu = useCallback(() => {
+    clearHubCloseTimer();
+    setMenuExpanded(false);
+    setHubExpanded(true);
+  }, [clearHubCloseTimer]);
+
+  const scheduleCloseHubMenu = useCallback(() => {
+    clearHubCloseTimer();
+    hubCloseTimerRef.current = window.setTimeout(() => {
+      setHubExpanded(false);
+    }, 160);
+  }, [clearHubCloseTimer]);
+
+  // Close expanded boxes when tapping/clicking outside or pressing Escape
   useEffect(() => {
-    if (!menuExpanded) return;
+    if (!menuExpanded && !hubExpanded) return;
 
     const handleOutsidePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node;
       if (
+        menuExpanded &&
         menuContainerRef.current &&
-        !menuContainerRef.current.contains(e.target as Node)
+        !menuContainerRef.current.contains(target)
       ) {
         setMenuExpanded(false);
+      }
+      if (hubExpanded) {
+        const insideDesktop = desktopHubRef.current?.contains(target);
+        const insideMobile = mobileHubRef.current?.contains(target);
+        if (!insideDesktop && !insideMobile) {
+          setHubExpanded(false);
+        }
       }
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setMenuExpanded(false);
+        setHubExpanded(false);
       }
     };
 
@@ -119,25 +189,163 @@ export const Navbar: React.FC<NavbarProps> = ({
       document.removeEventListener('pointerdown', handleOutsidePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [menuExpanded]);
+  }, [menuExpanded, hubExpanded]);
 
   useEffect(() => {
-    return () => clearCloseTimer();
-  }, [clearCloseTimer]);
+    return () => {
+      clearCloseTimer();
+      clearHubCloseTimer();
+    };
+  }, [clearCloseTimer, clearHubCloseTimer]);
 
   const runMenuChoice = (action: () => void) => {
     setMenuExpanded(false);
     action();
   };
 
+  const runHubChoice = (tab: ActiveTab) => {
+    setHubExpanded(false);
+    if (tab === 'my-uploads' && !currentUser) {
+      onOpenAuth();
+      return;
+    }
+    onTabChange(tab);
+  };
+
+  const renderHubChoicesList = () => (
+    <div className="galaxy-glass space-y-1.5 rounded-2xl border border-purple-400/40 bg-[#0d0929]/95 p-3 shadow-2xl shadow-black/75 backdrop-blur-2xl">
+      <div className="flex items-center justify-between px-1 pb-1">
+        <span className="text-[10px] font-bold uppercase tracking-wider text-purple-300/80">
+          Sanctuary Hub & Pages
+        </span>
+        <span className="text-[10px] text-sky-300/80">5 Destinations</span>
+      </div>
+
+      {/* 1. Playlists */}
+      <button
+        type="button"
+        onClick={() => runHubChoice('playlists')}
+        className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-left text-xs font-semibold transition ${
+          activeTab === 'playlists'
+            ? 'border-sky-400/60 bg-gradient-to-r from-purple-600/80 to-indigo-600/80 text-white shadow'
+            : 'border-purple-400/20 bg-[#140e35]/85 text-purple-100 hover:border-purple-300/50 hover:bg-purple-500/20 hover:text-white'
+        }`}
+      >
+        <span className="inline-flex items-center gap-2.5">
+          <ListMusic className="h-4 w-4 shrink-0 text-purple-300" />
+          <span>
+            <span className="block font-bold">Playlists</span>
+            <span className="block text-[10px] font-normal text-purple-200/75">
+              Curated collections & ordered semi-playlists
+            </span>
+          </span>
+        </span>
+      </button>
+
+      {/* 2. Community */}
+      <button
+        type="button"
+        onClick={() => runHubChoice('community')}
+        className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-left text-xs font-semibold transition ${
+          activeTab === 'community'
+            ? 'border-sky-400/60 bg-gradient-to-r from-purple-600/80 to-indigo-600/80 text-white shadow'
+            : 'border-purple-400/20 bg-[#140e35]/85 text-purple-100 hover:border-indigo-300/50 hover:bg-purple-500/20 hover:text-white'
+        }`}
+      >
+        <span className="inline-flex items-center gap-2.5">
+          <MessageSquare className="h-4 w-4 shrink-0 text-indigo-300" />
+          <span>
+            <span className="block font-bold">Community</span>
+            <span className="block text-[10px] font-normal text-purple-200/75">
+              Discussions, attached tracks & comments
+            </span>
+          </span>
+        </span>
+      </button>
+
+      {/* 3. Music Needed */}
+      <button
+        type="button"
+        onClick={() => runHubChoice('requests')}
+        className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-left text-xs font-semibold transition ${
+          activeTab === 'requests'
+            ? 'border-sky-400/60 bg-gradient-to-r from-purple-600/80 to-indigo-600/80 text-white shadow'
+            : 'border-purple-400/20 bg-[#140e35]/85 text-purple-100 hover:border-amber-300/50 hover:bg-purple-500/20 hover:text-white'
+        }`}
+      >
+        <span className="inline-flex items-center gap-2.5">
+          <ListPlus className="h-4 w-4 shrink-0 text-amber-300" />
+          <span>
+            <span className="block font-bold">Music Needed</span>
+            <span className="block text-[10px] font-normal text-purple-200/75">
+              Upvote & fulfill community song requests
+            </span>
+          </span>
+        </span>
+        {openRequestsCount > 0 && (
+          <span className="shrink-0 rounded-full bg-amber-400/25 px-2 py-0.5 text-[10px] font-bold text-amber-200">
+            {openRequestsCount} Open
+          </span>
+        )}
+      </button>
+
+      {/* 4. Patch Notes */}
+      <button
+        type="button"
+        onClick={() => runHubChoice('patch-notes')}
+        className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-left text-xs font-semibold transition ${
+          activeTab === 'patch-notes'
+            ? 'border-sky-400/60 bg-gradient-to-r from-purple-600/80 to-indigo-600/80 text-white shadow'
+            : 'border-purple-400/20 bg-[#140e35]/85 text-purple-100 hover:border-fuchsia-300/50 hover:bg-purple-500/20 hover:text-white'
+        }`}
+      >
+        <span className="inline-flex items-center gap-2.5">
+          <FileText className="h-4 w-4 shrink-0 text-fuchsia-300" />
+          <span>
+            <span className="block font-bold">Patch Notes</span>
+            <span className="block text-[10px] font-normal text-purple-200/75">
+              Complete release history & updates
+            </span>
+          </span>
+        </span>
+        <span className="shrink-0 rounded-full bg-fuchsia-500/20 px-2 py-0.5 text-[10px] font-bold text-fuchsia-200">
+          v1.9
+        </span>
+      </button>
+
+      {/* 5. My Uploads */}
+      <button
+        type="button"
+        onClick={() => runHubChoice('my-uploads')}
+        className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-left text-xs font-semibold transition ${
+          activeTab === 'my-uploads'
+            ? 'border-sky-400/60 bg-gradient-to-r from-purple-600/80 to-indigo-600/80 text-white shadow'
+            : 'border-purple-400/20 bg-[#140e35]/85 text-purple-100 hover:border-pink-300/50 hover:bg-purple-500/20 hover:text-white'
+        }`}
+      >
+        <span className="inline-flex items-center gap-2.5">
+          <Disc3 className="h-4 w-4 shrink-0 text-pink-300" />
+          <span>
+            <span className="block font-bold">My Uploads</span>
+            <span className="block text-[10px] font-normal text-purple-200/75">
+              {currentUser
+                ? `Manage songs uploaded by @${currentUser.username}`
+                : 'Sign in to view & manage your uploaded songs'}
+            </span>
+          </span>
+        </span>
+      </button>
+    </div>
+  );
+
   return (
-    <header className="sticky top-0 z-30 border-b border-purple-400/15 bg-[#08061a]/85 backdrop-blur-xl">
-      <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
+    <header className="sticky top-0 z-30 border-b border-purple-400/15 bg-[#08061a]/90 backdrop-blur-xl">
+      <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2 px-3 py-2 sm:gap-3 sm:px-6 sm:py-3">
         {/* Brand Emblem -> Navigates to Main Page */}
         <button
           type="button"
           onClick={() => onTabChange('home')}
-          className="group flex min-w-0 items-center gap-2.5 text-left focus:outline-none sm:gap-3"
+          className="group flex min-w-0 flex-1 items-center gap-2 text-left focus:outline-none md:flex-initial sm:gap-3"
         >
           <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-purple-500/30 via-indigo-500/30 to-sky-500/30 p-1.5 ring-1 ring-purple-300/30 transition group-hover:ring-sky-300/60 sm:h-10 sm:w-10">
             <svg viewBox="0 0 64 64" className="h-7 w-7 sm:h-8 sm:w-8">
@@ -166,8 +374,8 @@ export const Navbar: React.FC<NavbarProps> = ({
             </svg>
           </div>
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="font-galaxy-brand truncate bg-gradient-to-r from-purple-200 via-indigo-200 to-sky-200 bg-clip-text text-base font-bold tracking-wide text-transparent sm:text-xl">
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              <span className="font-galaxy-brand truncate bg-gradient-to-r from-purple-200 via-indigo-200 to-sky-200 bg-clip-text text-sm font-bold tracking-wide text-transparent sm:text-xl">
                 Astral Radiance
               </span>
               {storageMode === 'supabase' && (
@@ -182,12 +390,12 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
         </button>
 
-        {/* Navigation Tabs */}
-        <nav className="order-3 flex w-full items-center gap-1 overflow-x-auto rounded-2xl border border-purple-400/15 bg-[#120d30]/75 p-1 xl:order-2 xl:w-auto">
+        {/* ================= DESKTOP NAVIGATION BAR (md and up — untouched desktop ergonomics + Hub Hover Dropdown) ================= */}
+        <nav className="hidden items-center gap-1 rounded-2xl border border-purple-400/15 bg-[#120d30]/75 p-1 md:order-2 md:flex">
           <button
             type="button"
             onClick={() => onTabChange('home')}
-            className={`flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition sm:text-sm ${
+            className={`flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-3.5 py-1.5 text-sm font-medium transition ${
               activeTab === 'home'
                 ? 'bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white shadow-sm shadow-purple-900/50'
                 : 'text-purple-200/75 hover:bg-purple-500/10 hover:text-white'
@@ -200,7 +408,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           <button
             type="button"
             onClick={() => onTabChange('discover')}
-            className={`flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition sm:text-sm ${
+            className={`flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-3.5 py-1.5 text-sm font-medium transition ${
               activeTab === 'discover'
                 ? 'bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white shadow-sm shadow-purple-900/50'
                 : 'text-purple-200/75 hover:bg-purple-500/10 hover:text-white'
@@ -213,7 +421,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           <button
             type="button"
             onClick={() => onTabChange('streams')}
-            className={`flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition sm:text-sm ${
+            className={`flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-3.5 py-1.5 text-sm font-medium transition ${
               activeTab === 'streams'
                 ? 'bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white shadow-sm shadow-purple-900/50'
                 : 'text-purple-200/75 hover:bg-purple-500/10 hover:text-white'
@@ -226,80 +434,70 @@ export const Navbar: React.FC<NavbarProps> = ({
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={() => onTabChange('playlists')}
-            className={`flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition sm:text-sm ${
-              activeTab === 'playlists'
-                ? 'bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white shadow-sm shadow-purple-900/50'
-                : 'text-purple-200/75 hover:bg-purple-500/10 hover:text-white'
-            }`}
+          {/* Expandable Hub Dropdown (Playlists, Community, Music Needed, Patch Notes, My Uploads) */}
+          <div
+            ref={desktopHubRef}
+            onPointerEnter={(e) => {
+              if (e.pointerType === 'mouse') {
+                openHubMenu();
+              }
+            }}
+            onPointerLeave={(e) => {
+              if (e.pointerType === 'mouse') {
+                scheduleCloseHubMenu();
+              }
+            }}
+            className="relative"
           >
-            <ListMusic className="h-4 w-4 shrink-0 text-purple-300" />
-            <span>Playlists</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onTabChange('community')}
-            className={`flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition sm:text-sm ${
-              activeTab === 'community'
-                ? 'bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white shadow-sm shadow-purple-900/50'
-                : 'text-purple-200/75 hover:bg-purple-500/10 hover:text-white'
-            }`}
-          >
-            <MessageSquare className="h-4 w-4 shrink-0 text-indigo-300" />
-            <span>Community</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onTabChange('requests')}
-            className={`flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition sm:text-sm ${
-              activeTab === 'requests'
-                ? 'bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white shadow-sm shadow-purple-900/50'
-                : 'text-purple-200/75 hover:bg-purple-500/10 hover:text-white'
-            }`}
-          >
-            <ListPlus className="h-4 w-4 shrink-0 text-amber-300" />
-            <span>Music Needed</span>
-            {openRequestsCount > 0 && (
-              <span className="rounded-full bg-amber-400/25 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
-                {openRequestsCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onTabChange('patch-notes')}
-            className={`flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition sm:text-sm ${
-              activeTab === 'patch-notes'
-                ? 'bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white shadow-sm shadow-purple-900/50'
-                : 'text-purple-200/75 hover:bg-purple-500/10 hover:text-white'
-            }`}
-          >
-            <FileText className="h-4 w-4 shrink-0 text-fuchsia-300" />
-            <span>Patch Notes</span>
-          </button>
-
-          {currentUser && (
             <button
               type="button"
-              onClick={() => onTabChange('my-uploads')}
-              className={`flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition sm:text-sm ${
-                activeTab === 'my-uploads'
+              aria-expanded={hubExpanded}
+              aria-haspopup="true"
+              onPointerDown={(e) => {
+                hubLastPointerTypeRef.current = e.pointerType || 'touch';
+              }}
+              onClick={() => {
+                if (hubLastPointerTypeRef.current === 'mouse') {
+                  openHubMenu();
+                } else {
+                  setHubExpanded((prev) => !prev);
+                }
+              }}
+              className={`flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-3.5 py-1.5 text-sm font-medium transition ${
+                isHubTabActive
                   ? 'bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white shadow-sm shadow-purple-900/50'
+                  : hubExpanded
+                  ? 'bg-purple-500/20 text-white'
                   : 'text-purple-200/75 hover:bg-purple-500/10 hover:text-white'
               }`}
             >
-              <Disc3 className="h-4 w-4 shrink-0 text-pink-300" />
-              <span>My Uploads</span>
+              <ActiveHubIcon className="h-4 w-4 shrink-0 text-purple-200" />
+              <span>{activeHubMeta.label}</span>
+              {openRequestsCount > 0 && (
+                <span className="rounded-full bg-amber-400/25 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
+                  {openRequestsCount}
+                </span>
+              )}
+              <ChevronDown
+                className={`h-3.5 w-3.5 shrink-0 text-sky-300 transition-transform duration-200 ${
+                  hubExpanded ? 'rotate-180' : ''
+                }`}
+              />
             </button>
-          )}
+
+            <div
+              className={`absolute left-1/2 top-full z-50 w-80 -translate-x-1/2 origin-top pt-2 transition-all duration-200 ${
+                hubExpanded
+                  ? 'pointer-events-auto translate-y-0 scale-100 opacity-100'
+                  : 'pointer-events-none -translate-y-1 scale-95 opacity-0'
+              }`}
+            >
+              {renderHubChoicesList()}
+            </div>
+          </div>
         </nav>
 
-        {/* Top-Right Expandable Action Box (Expands on Cursor Hover OR Single Tap on Mobile) */}
+        {/* ================= TOP-RIGHT EXPANDABLE COSMIC MENU BOX ================= */}
         <div
           ref={menuContainerRef}
           onPointerEnter={(e) => {
@@ -312,9 +510,8 @@ export const Navbar: React.FC<NavbarProps> = ({
               scheduleCloseMenu();
             }
           }}
-          className="relative order-2 xl:order-3"
+          className="relative shrink-0 md:order-3"
         >
-          {/* Compact Top-Right Box Trigger */}
           <button
             type="button"
             aria-expanded={menuExpanded}
@@ -327,10 +524,11 @@ export const Navbar: React.FC<NavbarProps> = ({
               if (lastPointerTypeRef.current === 'mouse') {
                 openMenu();
               } else {
+                setHubExpanded(false);
                 setMenuExpanded((prev) => !prev);
               }
             }}
-            className={`flex min-h-10 items-center gap-2 rounded-2xl border px-3 py-1.5 text-xs font-semibold transition sm:px-3.5 sm:text-sm ${
+            className={`flex min-h-9 items-center gap-1.5 rounded-2xl border px-2.5 py-1.5 text-xs font-semibold transition sm:min-h-10 sm:gap-2 sm:px-3.5 sm:text-sm ${
               menuExpanded
                 ? 'border-sky-400/70 bg-gradient-to-r from-purple-900/90 via-indigo-900/90 to-sky-900/85 text-white shadow-lg shadow-purple-950/70'
                 : 'border-purple-400/30 bg-[#140e36]/90 text-purple-100 shadow-md hover:border-sky-400/55 hover:text-white'
@@ -351,8 +549,8 @@ export const Navbar: React.FC<NavbarProps> = ({
               </span>
             )}
 
-            <span className="max-w-[110px] truncate sm:max-w-[145px]">
-              {currentUser ? `@${currentUser.username}` : 'Cosmic Menu'}
+            <span className="max-w-[92px] truncate sm:max-w-[145px]">
+              {currentUser ? `@${currentUser.username}` : 'Menu'}
             </span>
 
             {isDevMode && (
@@ -365,21 +563,21 @@ export const Navbar: React.FC<NavbarProps> = ({
             )}
 
             <ChevronDown
-              className={`h-4 w-4 shrink-0 text-sky-300 transition-transform duration-200 ${
+              className={`h-3.5 w-3.5 shrink-0 text-sky-300 transition-transform duration-200 sm:h-4 sm:w-4 ${
                 menuExpanded ? 'rotate-180' : ''
               }`}
             />
           </button>
 
-          {/* Expanded Choices Box */}
+          {/* Expanded Choices Box — Full-width safe sheet on mobile, anchored popover on desktop */}
           <div
-            className={`absolute right-0 top-full z-50 w-72 max-w-[calc(100vw-1.5rem)] origin-top-right pt-2 transition-all duration-200 sm:w-80 ${
+            className={`fixed left-3 right-3 top-[3.65rem] z-50 max-h-[80dvh] overflow-y-auto origin-top-right pt-1 transition-all duration-200 md:absolute md:left-auto md:right-0 md:top-full md:w-80 md:max-w-[calc(100vw-1.5rem)] md:pt-2 ${
               menuExpanded
                 ? 'pointer-events-auto translate-y-0 scale-100 opacity-100'
                 : 'pointer-events-none -translate-y-1 scale-95 opacity-0'
             }`}
           >
-            <div className="galaxy-glass space-y-2 rounded-2xl border border-sky-400/40 bg-[#0d0929]/95 p-3 shadow-2xl shadow-black/70 backdrop-blur-2xl">
+            <div className="galaxy-glass space-y-2 rounded-2xl border border-sky-400/40 bg-[#0d0929]/95 p-3 shadow-2xl shadow-black/75 backdrop-blur-2xl">
               {/* Account Status Header inside Expanded Box */}
               <div className="flex items-center justify-between gap-2 rounded-xl border border-purple-400/20 bg-[#150f3a]/85 px-3 py-2">
                 {currentUser ? (
@@ -511,7 +709,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     <span>Patch Notes & Changelog</span>
                   </span>
                   <span className="rounded-full bg-fuchsia-500/20 px-2 py-0.5 text-[10px] font-bold text-fuchsia-200">
-                    v1.8
+                    v1.9
                   </span>
                 </button>
 
@@ -572,14 +770,119 @@ export const Navbar: React.FC<NavbarProps> = ({
             </div>
           </div>
         </div>
+
+        {/* ================= MOBILE-ONLY 4-SLOT GRID NAVIGATION (md:hidden — 100% of buttons visible on phones!) ================= */}
+        <nav
+          aria-label="Mobile navigation"
+          className="grid w-full grid-cols-4 gap-1 rounded-2xl border border-purple-400/20 bg-[#120d30]/90 p-1 md:hidden"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setHubExpanded(false);
+              onTabChange('home');
+            }}
+            className={`flex min-h-10 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold transition ${
+              activeTab === 'home'
+                ? 'bg-gradient-to-r from-purple-600/90 to-indigo-600/90 text-white shadow'
+                : 'text-purple-200/80 active:bg-purple-500/20'
+            }`}
+          >
+            <Home className="h-4 w-4 shrink-0 text-purple-200" />
+            <span className="truncate">Main</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setHubExpanded(false);
+              onTabChange('discover');
+            }}
+            className={`flex min-h-10 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold transition ${
+              activeTab === 'discover'
+                ? 'bg-gradient-to-r from-purple-600/90 to-indigo-600/90 text-white shadow'
+                : 'text-purple-200/80 active:bg-purple-500/20'
+            }`}
+          >
+            <Compass className="h-4 w-4 shrink-0 text-sky-300" />
+            <span className="truncate">Feed</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setHubExpanded(false);
+              onTabChange('streams');
+            }}
+            className={`relative flex min-h-10 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold transition ${
+              activeTab === 'streams'
+                ? 'bg-gradient-to-r from-purple-600/90 to-indigo-600/90 text-white shadow'
+                : 'text-purple-200/80 active:bg-purple-500/20'
+            }`}
+          >
+            <Radio className="h-4 w-4 shrink-0 text-sky-300" />
+            <span className="truncate">Streams</span>
+            {streamMode !== 'none' && (
+              <span className="absolute right-2 top-1.5 h-2 w-2 rounded-full bg-sky-300" />
+            )}
+          </button>
+
+          {/* Mobile Hub Dropdown Trigger (Playlists, Community, Music Needed, Patch Notes, My Uploads) */}
+          <div ref={mobileHubRef} className="relative">
+            <button
+              type="button"
+              aria-expanded={hubExpanded}
+              aria-haspopup="true"
+              onClick={() => {
+                setMenuExpanded(false);
+                setHubExpanded((prev) => !prev);
+              }}
+              className={`relative flex min-h-10 w-full flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] font-semibold transition ${
+                isHubTabActive
+                  ? 'bg-gradient-to-r from-purple-600/90 to-indigo-600/90 text-white shadow'
+                  : hubExpanded
+                  ? 'bg-purple-500/25 text-white'
+                  : 'text-purple-200/80 active:bg-purple-500/20'
+              }`}
+            >
+              <span className="inline-flex items-center gap-0.5">
+                <ActiveHubIcon className="h-4 w-4 shrink-0 text-purple-200" />
+                <ChevronDown
+                  className={`h-3 w-3 text-sky-300 transition-transform duration-200 ${
+                    hubExpanded ? 'rotate-180' : ''
+                  }`}
+                />
+              </span>
+              <span className="max-w-full truncate">{activeHubMeta.shortLabel}</span>
+              {openRequestsCount > 0 && (
+                <span className="absolute right-1.5 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-400/90 px-1 text-[9px] font-extrabold text-slate-950">
+                  {openRequestsCount}
+                </span>
+              )}
+            </button>
+
+            <div
+              className={`fixed left-3 right-3 top-[6.6rem] z-50 max-h-[75dvh] overflow-y-auto origin-top transition-all duration-200 ${
+                hubExpanded
+                  ? 'pointer-events-auto translate-y-0 scale-100 opacity-100'
+                  : 'pointer-events-none -translate-y-1 scale-95 opacity-0'
+              }`}
+            >
+              {renderHubChoicesList()}
+            </div>
+          </div>
+        </nav>
       </div>
 
       {/* Developer Mode Banner Strip */}
       {isDevMode && (
-        <div className="border-t border-sky-400/25 bg-gradient-to-r from-sky-950/80 via-indigo-950/85 to-purple-950/80 px-3 py-1.5 text-center text-[11px] text-sky-200 sm:text-xs">
+        <div className="border-t border-sky-400/25 bg-gradient-to-r from-sky-950/80 via-indigo-950/85 to-purple-950/80 px-3 py-1 text-center text-[10px] text-sky-200 sm:py-1.5 sm:text-xs">
           <span className="inline-flex items-center gap-1.5 font-medium">
-            <Sparkles className="h-3.5 w-3.5 shrink-0 text-sky-300" />
-            Developer Mode Unlocked — Free editing & moderation enabled across tracks, playlists, posts & requests.
+            <Sparkles className="h-3 w-3 shrink-0 text-sky-300 sm:h-3.5 sm:w-3.5" />
+            <span className="sm:hidden">Dev Mode Active — Full moderation & stream queue unlocked</span>
+            <span className="hidden sm:inline">
+              Developer Mode Unlocked — Free editing, Global Stream queue control & moderation enabled.
+            </span>
           </span>
         </div>
       )}

@@ -215,6 +215,13 @@ export interface CreatePatchNoteInput {
   authorUsername?: string;
 }
 
+export interface GlobalStreamQueueState {
+  queueTrackIds: string[];
+  startedAtMs: number;
+  updatedBy: string;
+  updatedAt: string;
+}
+
 export interface MusicBackend {
   readonly mode: StorageMode;
   getCurrentSession(): Promise<AuthSession | null>;
@@ -291,5 +298,13 @@ export interface MusicBackend {
     devPasscode: string
   ): Promise<PatchNoteEntry>;
   deletePatchNote(noteId: string, devPasscode: string): Promise<void>;
+
+  getGlobalStreamQueue(): Promise<GlobalStreamQueueState>;
+  setGlobalStreamQueue(
+    queueTrackIds: string[],
+    startedAtMs: number,
+    devPasscode: string,
+    updatedBy?: string
+  ): Promise<GlobalStreamQueueState>;
 }
 

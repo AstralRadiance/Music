@@ -946,10 +946,10 @@ test('Astral Radiance Music API — accounts, uploads, cover art, edit permissio
     '../src/data/patchNotesHistory.ts'
   );
   assert.ok(
-    Array.isArray(BUILT_IN_PATCH_NOTES) && BUILT_IN_PATCH_NOTES.length >= 9,
-    'Should include built-in release history v1.0 through v1.8'
+    Array.isArray(BUILT_IN_PATCH_NOTES) && BUILT_IN_PATCH_NOTES.length >= 10,
+    'Should include built-in release history v1.0 through v1.9'
   );
-  assert.equal(BUILT_IN_PATCH_NOTES[0].version, 'v1.8');
+  assert.equal(BUILT_IN_PATCH_NOTES[0].version, 'v1.9');
 
   const initPatchRes = await fetch(`${baseUrl}/api/patch-notes`);
   assert.equal(initPatchRes.status, 200);
@@ -1011,4 +1011,152 @@ test('Astral Radiance Music API — accounts, uploads, cover art, edit permissio
   const afterDelPatchRes = await fetch(`${baseUrl}/api/patch-notes`);
   const afterDelPatchData = await afterDelPatchRes.json();
   assert.equal(afterDelPatchData.patchNotes.length, 0);
+
+  // 14. Developer Global Stream Forced Queue API & Sync Engine
+  const initStreamQueueRes = await fetch(`${baseUrl}/api/stream/queue`);
+  assert.equal(initStreamQueueRes.status, 200);
+  const { queue: initStreamQueue } = await initStreamQueueRes.json();
+  assert.deepEqual(initStreamQueue.queueTrackIds, []);
+
+  // Unauthorized queue update rejected with 403
+  const unauthQueueRes = await fetch(`${baseUrl}/api/stream/queue`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      queueTrackIds: ['t-1', 't-2'],
+      startedAtMs: 1000000,
+    }),
+  });
+  assert.equal(unauthQueueRes.status, 403);
+
+  // Authorized Developer queue update succeeds
+  const setQueueRes = await fetch(`${baseUrl}/api/stream/queue`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Dev-Passcode': unitTestDevSecret,
+    },
+    body: JSON.stringify({
+      queueTrackIds: ['track-b', 'track-c'],
+      startedAtMs: 500000,
+      updatedBy: 'Astral Dev',
+    }),
+  });
+  assert.equal(setQueueRes.status, 200);
+  const { queue: savedQueue } = await setQueueRes.json();
+  assert.deepEqual(savedQueue.queueTrackIds, ['track-b', 'track-c']);
+  assert.equal(savedQueue.startedAtMs, 500000);
+  assert.equal(savedQueue.updatedBy, 'Astral Dev');
+
+  // Verify deterministic forced-queue Global Stream math
+  const {
+    buildForcePlayNowQueue,
+    buildUpdatedUpcomingGlobalQueue,
+  } = await import('../src/utils/galaxyStreamSync.ts');
+
+  const mockTracks = [
+    {
+      id: 'track-a',
+      title: 'Aurora Overture',
+      artist: 'Nova',
+      genre: 'Ambient',
+      duration: 60,
+      uploaderId: 'u1',
+      uploaderUsername: 'nova',
+      audioUrl: '/a.mp3',
+      likesCount: 0,
+      dislikesCount: 0,
+      userVote: 0,
+      createdAt: '2026-11-30T00:00:00Z',
+    },
+    {
+      id: 'track-b',
+      title: 'Nebula Waltz',
+      artist: 'Lyra',
+      genre: 'Synthwave',
+      duration: 90,
+      uploaderId: 'u1',
+      uploaderUsername: 'nova',
+      audioUrl: '/b.mp3',
+      likesCount: 0,
+      dislikesCount: 0,
+      userVote: 0,
+      createdAt: '2026-11-30T00:01:00Z',
+    },
+    {
+      id: 'track-c',
+      title: 'Starlight Finale',
+      artist: 'Orion',
+      genre: 'Electronic',
+      duration: 120,
+      uploaderId: 'u1',
+      uploaderUsername: 'nova',
+      audioUrl: '/c.mp3',
+      likesCount: 0,
+      dislikesCount: 0,
+      userVote: 0,
+      createdAt: '2026-11-30T00:02:00Z',
+    },
+  ];
+
+  // Force track-c to play NOW while preserving upcoming forced tracks
+  const forcedNow = buildForcePlayNowQueue('track-c', mockTracks, 1_000_000, {
+    queueTrackIds: ['track-a', 'track-b'],
+    startedAtMs: 990_000, // 10s into track-a, so track-b is upcoming
+    updatedAt: '2026-11-30T00:00:00Z',
+  });
+  assert.deepEqual(forcedNow.queueTrackIds, ['track-c', 'track-b']);
+  assert.equal(forcedNow.startedAtMs, 1_000_000);
+
+  // Check snapshot 30s after force-play-now: should be 30s into track-c, with track-b queued +1
+  const snapAt30s = computeGlobalSyncedStreamState(mockTracks, 1_030_000, {
+    ...forcedNow,
+    updatedAt: '2026-11-30T00:00:00Z',
+  });
+  assert.ok(snapAt30s);
+  assert.equal(snapAt30s.currentTrack.id, 'track-c');
+  assert.equal(Math.round(snapAt30s.offsetSec), 30);
+  assert.equal(snapAt30s.isForcedNow, true);
+  assert.equal(snapAt30s.upNextItems[0].track.id, 'track-b');
+  assert.equal(snapAt30s.upNextItems[0].isForced, true);
+
+  // Check snapshot 135s after force-play-now: track-c (120s) finished -> 15s into track-b!
+  const snapAt135s = computeGlobalSyncedStreamState(mockTracks, 1_135_000, {
+    ...forcedNow,
+    updatedAt: '2026-11-30T00:00:00Z',
+  });
+  assert.ok(snapAt135s);
+  assert.equal(snapAt135s.currentTrack.id, 'track-b');
+  assert.equal(Math.round(snapAt135s.offsetSec), 15);
+  assert.equal(snapAt135s.isForcedNow, true);
+
+  // Check snapshot 250s after force-play-now (beyond 120+90=210s): seamlessly resumes automatic rotation
+  const snapAfterQueue = computeGlobalSyncedStreamState(mockTracks, 1_250_000, {
+    ...forcedNow,
+    updatedAt: '2026-11-30T00:00:00Z',
+  });
+  assert.ok(snapAfterQueue);
+  assert.equal(snapAfterQueue.isForcedNow, false);
+
+  // Queueing a next song while automatic rotation is playing keeps current song at its live offset!
+  const baseAutoSnap = computeGlobalSyncedStreamState(mockTracks, 2_000_000, null);
+  assert.ok(baseAutoSnap);
+  const queuedNext = buildUpdatedUpcomingGlobalQueue(
+    (prev) => ['track-b', ...prev],
+    mockTracks,
+    2_000_000,
+    null
+  );
+  const afterQueueNextSnap = computeGlobalSyncedStreamState(mockTracks, 2_000_000, {
+    ...queuedNext,
+    updatedAt: '2026-11-30T00:00:00Z',
+  });
+  assert.ok(afterQueueNextSnap);
+  assert.equal(afterQueueNextSnap.currentTrack.id, baseAutoSnap.currentTrack.id);
+  assert.equal(
+    Math.round(afterQueueNextSnap.offsetSec),
+    Math.round(baseAutoSnap.offsetSec)
+  );
+  assert.equal(afterQueueNextSnap.upNextItems[0].track.id, 'track-b');
+  assert.equal(afterQueueNextSnap.upNextItems[0].isForced, true);
 });
