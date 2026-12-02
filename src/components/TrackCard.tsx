@@ -50,6 +50,8 @@ interface TrackCardProps {
   ) => Promise<void>;
   onQuickCreatePlaylistWithTrack: (name: string, trackId: string) => Promise<void>;
   onFilterByUploader: (username: string) => void;
+  onFilterByArtist?: (artist: string) => void;
+  activeArtist?: string | null;
   onFilterByGenre?: (genre: string) => void;
   onFilterBySubGenre?: (subGenre: string) => void;
   activeSubGenres?: string[];
@@ -76,6 +78,8 @@ export const TrackCard: React.FC<TrackCardProps> = ({
   onToggleTrackInPlaylist,
   onQuickCreatePlaylistWithTrack,
   onFilterByUploader,
+  onFilterByArtist,
+  activeArtist,
   onFilterByGenre,
   onFilterBySubGenre,
   activeSubGenres = [],
@@ -297,9 +301,32 @@ export const TrackCard: React.FC<TrackCardProps> = ({
           </h3>
 
           <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
-            <p className="truncate font-medium text-sky-200/90">
-              {track.artist || track.uploaderUsername}
-            </p>
+            {onFilterByArtist ? (
+              <button
+                type="button"
+                onClick={() =>
+                  onFilterByArtist(
+                    (track.artist || track.uploaderUsername).trim()
+                  )
+                }
+                title={`Filter songs by artist: ${
+                  track.artist || track.uploaderUsername
+                }`}
+                className={`truncate rounded-md px-1 -mx-1 py-0.5 font-medium transition cursor-pointer ${
+                  activeArtist &&
+                  activeArtist.toLowerCase() ===
+                    (track.artist || track.uploaderUsername).trim().toLowerCase()
+                    ? 'bg-sky-500/25 text-sky-100 ring-1 ring-sky-400/50'
+                    : 'text-sky-200/90 hover:bg-sky-500/15 hover:text-white'
+                }`}
+              >
+                {track.artist || track.uploaderUsername}
+              </button>
+            ) : (
+              <p className="truncate font-medium text-sky-200/90">
+                {track.artist || track.uploaderUsername}
+              </p>
+            )}
             {hasSharedEditors && (
               <span
                 className="inline-flex items-center gap-0.5 rounded border border-sky-400/25 bg-sky-500/10 px-1.5 py-0.5 text-[9px] font-semibold text-sky-200"

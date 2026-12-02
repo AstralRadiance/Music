@@ -277,6 +277,7 @@ function loadOrCreateDb() {
       const parsed = JSON.parse(fs.readFileSync(DB_PATH, 'utf8'));
       if (!Array.isArray(parsed.posts)) parsed.posts = [...DEFAULT_STARTER_POSTS];
       if (!Array.isArray(parsed.requests)) parsed.requests = [...DEFAULT_STARTER_REQUESTS];
+      if (!Array.isArray(parsed.patchNotes)) parsed.patchNotes = [];
       return parsed;
     } catch {
       // recreate if corrupted
@@ -419,6 +420,7 @@ function loadOrCreateDb() {
     ],
     posts: [...DEFAULT_STARTER_POSTS],
     requests: [...DEFAULT_STARTER_REQUESTS],
+    patchNotes: [],
   };
 
   fs.writeFileSync(DB_PATH, JSON.stringify(initialDb, null, 2));
@@ -1560,6 +1562,95 @@ export function createMusicApiApp() {
         quotaLabel: 'Server Disk Storage',
       },
     });
+  });
+
+  app.get('/api/patch-notes', (_req, res) => {
+    const notes = [...(db.patchNotes || [])].sort((a, b) =>
+      String(b.releasedAt || '').localeCompare(String(a.releasedAt || ''))
+    );
+    res.json({ patchNotes: notes });
+  });
+
+  app.post('/api/patch-notes', (req, res) => {
+    const devCheck = checkDevHeader(req, res);
+    if (devCheck.handled) return;
+    if (!devCheck.valid) {
+      return res.status(403).json({
+        error: 'Developer Mode passcode required to publish patch notes.',
+      });
+    }
+
+    const version = String(req.body?.version || '').trim();
+    const title = String(req.body?.title || '').trim();
+    const summary = String(req.body?.summary || '').trim();
+    const authorUsername =
+      String(req.body?.authorUsername || '').trim() || 'Developer';
+
+    if (!version || !title) {
+      return res
+        .status(400)
+        .json({ error: 'Version and title are required for a patch note.' });
+    }
+
+    const highlights = Array.isArray(req.body?.highlights)
+      ? req.body.highlights
+          .map((h) => String(h || '').trim())
+          .filter(Boolean)
+          .slice(0, 8)
+      : [];
+
+    const validCategories = new Set([
+      'feature',
+      'improvement',
+      'cloud',
+      'developer',
+    ]);
+    const changes = Array.isArray(req.body?.changes)
+      ? req.body.changes
+          .map((item) => ({
+            category: validCategories.has(item?.category)
+              ? item.category
+              : 'feature',
+            text: String(item?.text || '').trim(),
+          }))
+          .filter((item) => item.text.length > 0)
+      : [];
+
+    const note = {
+      id: `patch-${crypto.randomBytes(8).toString('hex')}`,
+      version,
+      title,
+      summary,
+      highlights,
+      changes,
+      authorUsername,
+      releasedAt: new Date().toISOString(),
+    };
+
+    if (!Array.isArray(db.patchNotes)) db.patchNotes = [];
+    db.patchNotes.unshift(note);
+    saveDb();
+    res.status(201).json({ patchNote: note });
+  });
+
+  app.delete('/api/patch-notes/:id', (req, res) => {
+    const devCheck = checkDevHeader(req, res);
+    if (devCheck.handled) return;
+    if (!devCheck.valid) {
+      return res.status(403).json({
+        error: 'Developer Mode passcode required to delete patch notes.',
+      });
+    }
+
+    const noteId = String(req.params.id || '');
+    if (!Array.isArray(db.patchNotes)) db.patchNotes = [];
+    const idx = db.patchNotes.findIndex((n) => n.id === noteId);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Patch note not found.' });
+    }
+    db.patchNotes.splice(idx, 1);
+    saveDb();
+    res.json({ deleted: true });
   });
 
   return app;

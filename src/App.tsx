@@ -15,6 +15,7 @@ import {
   Sparkles,
   Star,
   Upload,
+  User as UserIcon,
   X,
   Zap,
 } from 'lucide-react';
@@ -24,9 +25,11 @@ import {
   CommunityPost,
   CreateCommunityPostInput,
   CreateMusicRequestInput,
+  CreatePatchNoteInput,
   CreatePlaylistInput,
   MusicBackend,
   MusicRequest,
+  PatchNoteEntry,
   Playlist,
   Track,
   UpdatePlaylistInput,
@@ -35,6 +38,7 @@ import {
   User,
   VoteValue,
 } from './types';
+import { BUILT_IN_PATCH_NOTES } from './data/patchNotesHistory';
 import { verifyDeveloperPasscode } from './config/security';
 import { initializeBackend, saveCloudConfig } from './services/storageAdapter';
 import { IndexedDbBackend } from './services/indexedDbBackend';
@@ -76,6 +80,7 @@ import {
 import { PlaylistView } from './components/PlaylistView';
 import { CommunityPage } from './components/CommunityPage';
 import { MusicRequestsPage } from './components/MusicRequestsPage';
+import { PatchNotesPage } from './components/PatchNotesPage';
 import { GalaxyStreamsView, StreamMode } from './components/GalaxyStreamsView';
 import { DevModeModal } from './components/DevModeModal';
 import { GalaxyPlayer, RepeatMode } from './components/GalaxyPlayer';
@@ -116,6 +121,9 @@ export const App: React.FC = () => {
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [posts, setPosts] = useState<CommunityPost[]>([]);
   const [requests, setRequests] = useState<MusicRequest[]>([]);
+  const [patchNotes, setPatchNotes] = useState<PatchNoteEntry[]>(
+    () => BUILT_IN_PATCH_NOTES
+  );
 
   // Client-based Favourites (browser localStorage)
   const [favouriteTrackIds, setFavouriteTrackIds] = useState<Set<string>>(() =>
@@ -136,6 +144,7 @@ export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<ActiveTab>('home');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedGenre, setSelectedGenre] = useState<string>('All');
+  const [selectedArtist, setSelectedArtist] = useState<string>('All');
   const [selectedSubGenres, setSelectedSubGenres] = useState<string[]>([]);
   const [subGenreMatchMode, setSubGenreMatchMode] = useState<'any' | 'all'>('any');
   const [onlyUntaggedSubGenres, setOnlyUntaggedSubGenres] = useState(false);
@@ -196,20 +205,28 @@ export const App: React.FC = () => {
   }, []);
 
   const refreshAllData = useCallback(async (activeBackend: MusicBackend) => {
-    const [session, loadedTracks, loadedPlaylists, loadedPosts, loadedRequests] =
-      await Promise.all([
-        activeBackend.getCurrentSession(),
-        activeBackend.listTracks(),
-        activeBackend.listPlaylists(),
-        activeBackend.listCommunityPosts(),
-        activeBackend.listMusicRequests(),
-      ]);
+    const [
+      session,
+      loadedTracks,
+      loadedPlaylists,
+      loadedPosts,
+      loadedRequests,
+      loadedPatchNotes,
+    ] = await Promise.all([
+      activeBackend.getCurrentSession(),
+      activeBackend.listTracks(),
+      activeBackend.listPlaylists(),
+      activeBackend.listCommunityPosts(),
+      activeBackend.listMusicRequests(),
+      activeBackend.listPatchNotes(),
+    ]);
     const user = session?.user ?? null;
     setCurrentUser(user);
     setTracks(loadedTracks);
     setPlaylists(loadedPlaylists);
     setPosts(loadedPosts);
     setRequests(loadedRequests);
+    setPatchNotes(loadedPatchNotes);
 
     const prefs = loadPersonalStreamPrefs(user?.id ?? null);
     setDisabledTrackIds(new Set(prefs.disabledTrackIds));
@@ -275,6 +292,7 @@ export const App: React.FC = () => {
   }, [
     searchQuery,
     selectedGenre,
+    selectedArtist,
     selectedSubGenres,
     subGenreMatchMode,
     onlyUntaggedSubGenres,
@@ -1056,6 +1074,27 @@ export const App: React.FC = () => {
     pushToast('Music request removed.');
   };
 
+  const handleCreatePatchNote = async (input: CreatePatchNoteInput) => {
+    if (!backend || !devPasscode) return;
+    await backend.createPatchNote(input, devPasscode);
+    setPatchNotes(await backend.listPatchNotes());
+    pushToast(`Published patch note ${input.version}!`);
+  };
+
+  const handleDeletePatchNote = async (noteId: string) => {
+    if (!backend || !devPasscode) return;
+    try {
+      await backend.deletePatchNote(noteId, devPasscode);
+      setPatchNotes(await backend.listPatchNotes());
+      pushToast('Custom patch note deleted.');
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'Could not delete patch note.',
+        'error'
+      );
+    }
+  };
+
   // Mass Edit handler (Main Genre, Sub-Genre Tags, Composer Name, and Edit Permissions)
   const handleApplyBulkEdit = async (
     changes: BulkEditTracksChanges,
@@ -1199,16 +1238,46 @@ export const App: React.FC = () => {
     );
   };
 
-  const handleToggleSubGenreFilter = useCallback((tag: string) => {
-    setOnlyUntaggedSubGenres(false);
-    setSelectedSubGenres((prev) => {
-      const exists = prev.some((item) => item.toLowerCase() === tag.toLowerCase());
-      if (exists) {
-        return prev.filter((item) => item.toLowerCase() !== tag.toLowerCase());
-      }
-      return [...prev, tag];
-    });
+  const handleSelectGenre = useCallback((nextGenre: string) => {
+    setSelectedGenre(nextGenre);
+    if (nextGenre === 'All') {
+      // Clear sub-genre filters when viewing all available music so hidden sub-genre pills don't silently filter tracks
+      setSelectedSubGenres([]);
+      setOnlyUntaggedSubGenres(false);
+    }
   }, []);
+
+  const handleSelectArtist = useCallback((artistName: string) => {
+    const cleaned = artistName.trim();
+    if (!cleaned || cleaned === 'All') {
+      setSelectedArtist('All');
+      return;
+    }
+    setSelectedArtist((prev) =>
+      prev.toLowerCase() === cleaned.toLowerCase() ? 'All' : cleaned
+    );
+  }, []);
+
+  const handleToggleSubGenreFilter = useCallback(
+    (tag: string, trackGenre?: string) => {
+      if (selectedGenre === 'All' && trackGenre) {
+        setSelectedGenre(trackGenre);
+      }
+      setOnlyUntaggedSubGenres(false);
+      setSelectedSubGenres((prev) => {
+        const exists = prev.some(
+          (item) => item.toLowerCase() === tag.toLowerCase()
+        );
+        if (exists) {
+          return prev.filter(
+            (item) => item.toLowerCase() !== tag.toLowerCase()
+          );
+        }
+        return [...prev, tag];
+      });
+    },
+    [selectedGenre]
+  );
 
   // Filtered & sorted tracks (searching across ALL tracks in catalog)
   const genres = useMemo(() => {
@@ -1221,6 +1290,69 @@ export const App: React.FC = () => {
       counts,
     };
   }, [tracks]);
+
+  // Artists / Composers available across scoped tracks
+  const artistsOverview = useMemo(() => {
+    const artistMap = new Map<string, { label: string; count: number }>();
+    let totalInScope = 0;
+
+    for (const t of tracks) {
+      if (
+        activeTab === 'my-uploads' &&
+        (!currentUser || t.uploaderId !== currentUser.id)
+      ) {
+        continue;
+      }
+      if (onlyFavouritesFilter && !favouriteTrackIds.has(t.id)) {
+        continue;
+      }
+      if (
+        uploaderFilter &&
+        t.uploaderUsername.toLowerCase() !== uploaderFilter.toLowerCase()
+      ) {
+        continue;
+      }
+      if (selectedGenre !== 'All' && t.genre !== selectedGenre) {
+        continue;
+      }
+      totalInScope++;
+      const rawArtist = (t.artist || t.uploaderUsername || 'Unknown Artist').trim();
+      const lower = rawArtist.toLowerCase();
+      const prev = artistMap.get(lower);
+      artistMap.set(lower, {
+        label: prev ? prev.label : rawArtist,
+        count: (prev?.count || 0) + 1,
+      });
+    }
+
+    if (
+      selectedArtist !== 'All' &&
+      !artistMap.has(selectedArtist.toLowerCase())
+    ) {
+      artistMap.set(selectedArtist.toLowerCase(), {
+        label: selectedArtist,
+        count: 0,
+      });
+    }
+
+    const list = Array.from(artistMap.values()).sort(
+      (a, b) => b.count - a.count || a.label.localeCompare(b.label)
+    );
+
+    return {
+      list,
+      totalInScope,
+    };
+  }, [
+    tracks,
+    activeTab,
+    currentUser,
+    onlyFavouritesFilter,
+    favouriteTrackIds,
+    uploaderFilter,
+    selectedGenre,
+    selectedArtist,
+  ]);
 
   // Sub-genre tags available within the active tab/genre scope
   const subGenreOverview = useMemo(() => {
@@ -1308,7 +1440,14 @@ export const App: React.FC = () => {
       if (selectedGenre !== 'All' && t.genre !== selectedGenre) {
         return false;
       }
+      if (selectedArtist !== 'All') {
+        const trackArtist = (t.artist || t.uploaderUsername || '').trim();
+        if (trackArtist.toLowerCase() !== selectedArtist.toLowerCase()) {
+          return false;
+        }
+      }
       if (
+        selectedGenre !== 'All' &&
         !trackMatchesSubGenreFilter(
           t.subGenres,
           selectedSubGenres,
@@ -1358,6 +1497,7 @@ export const App: React.FC = () => {
     favouriteTrackIds,
     uploaderFilter,
     selectedGenre,
+    selectedArtist,
     selectedSubGenres,
     subGenreMatchMode,
     onlyUntaggedSubGenres,
@@ -1539,7 +1679,7 @@ export const App: React.FC = () => {
               }}
               onPlayToggleTrack={handlePlayToggleTrack}
               onJumpToGenreInFeed={(g) => {
-                setSelectedGenre(g);
+                handleSelectGenre(g);
                 setActiveTab('discover');
               }}
             />
@@ -1642,6 +1782,14 @@ export const App: React.FC = () => {
               }}
               onPlayToggleTrack={handlePlayToggleTrack}
               onRequireAuth={() => setAuthModalOpen(true)}
+            />
+          ) : activeTab === 'patch-notes' ? (
+            <PatchNotesPage
+              patchNotes={patchNotes}
+              isDeveloper={isDevMode}
+              currentUsername={currentUser?.username}
+              onCreatePatchNote={handleCreatePatchNote}
+              onDeletePatchNote={handleDeletePatchNote}
             />
           ) : (
             <section className="space-y-4">
@@ -1758,6 +1906,20 @@ export const App: React.FC = () => {
                       </button>
                     </span>
                   )}
+
+                  {selectedArtist !== 'All' && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-fuchsia-400/45 bg-fuchsia-500/20 px-3 py-1 text-xs font-semibold text-fuchsia-100">
+                      Artist: {selectedArtist}
+                      <button
+                        type="button"
+                        onClick={() => setSelectedArtist('All')}
+                        className="hover:text-white"
+                        aria-label="Clear artist filter"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -1844,11 +2006,15 @@ export const App: React.FC = () => {
                 </div>
               </div>
 
-              {/* Genre & Sub-Genre Tag Organiser Bar */}
+              {/* Genre, Artist & Contextual Sub-Genre Organiser Bar */}
               {(genres.list.length > 1 ||
-                subGenreOverview.tags.length > 0 ||
-                selectedSubGenres.length > 0 ||
-                onlyUntaggedSubGenres) && (
+                artistsOverview.list.length > 0 ||
+                selectedArtist !== 'All' ||
+                (selectedGenre !== 'All' &&
+                  (subGenreOverview.tags.length > 0 ||
+                    selectedSubGenres.length > 0 ||
+                    onlyUntaggedSubGenres ||
+                    subGenreOverview.untaggedCount > 0))) && (
                 <div className="galaxy-card space-y-2.5 rounded-2xl p-3 sm:p-3.5">
                   {/* Primary Genre Filter Row */}
                   {genres.list.length > 1 && (
@@ -1865,7 +2031,7 @@ export const App: React.FC = () => {
                           <button
                             key={g}
                             type="button"
-                            onClick={() => setSelectedGenre(g)}
+                            onClick={() => handleSelectGenre(g)}
                             className={`shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition ${
                               selectedGenre === g
                                 ? 'border-sky-400/60 bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white shadow-sm'
@@ -1882,42 +2048,52 @@ export const App: React.FC = () => {
                     </div>
                   )}
 
-                  {/* Sub-Genre Tags Organiser Row */}
-                  {(subGenreOverview.tags.length > 0 ||
-                    selectedSubGenres.length > 0 ||
-                    onlyUntaggedSubGenres ||
-                    subGenreOverview.untaggedCount > 0) && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-purple-400/15 pt-2.5">
+                  {/* Artist / Composer Filter Row */}
+                  {(artistsOverview.list.length > 0 ||
+                    selectedArtist !== 'All') && (
+                    <div
+                      className={`flex flex-wrap items-center justify-between gap-2 ${
+                        genres.list.length > 1
+                          ? 'border-t border-purple-400/15 pt-2.5'
+                          : ''
+                      }`}
+                    >
                       <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible">
-                        <span className="mr-1 inline-flex shrink-0 items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-sky-300/85">
-                          <Hash className="h-3 w-3" />
-                          <span>Sub-Genres:</span>
+                        <span className="mr-1 inline-flex shrink-0 items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-fuchsia-300/85">
+                          <UserIcon className="h-3 w-3" />
+                          <span>Artist:</span>
                         </span>
 
-                        {subGenreOverview.tags.length === 0 && (
-                          <span className="text-[11px] text-purple-300/65">
-                            No sub-genre tags added yet — edit a song or use{' '}
-                            <strong className="text-sky-200">Select Multiple → Mass Edit</strong>{' '}
-                            to organise!
+                        <button
+                          type="button"
+                          onClick={() => setSelectedArtist('All')}
+                          className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                            selectedArtist === 'All'
+                              ? 'border-fuchsia-400/65 bg-fuchsia-500/25 text-fuchsia-100 shadow-sm'
+                              : 'border-purple-400/20 bg-[#120d31]/65 text-purple-200/75 hover:border-fuchsia-300/40 hover:text-white'
+                          }`}
+                        >
+                          <span>All Artists</span>
+                          <span className="ml-1 text-[10px] opacity-70">
+                            ({artistsOverview.totalInScope})
                           </span>
-                        )}
+                        </button>
 
-                        {subGenreOverview.tags.map(({ label, count }) => {
-                          const active = selectedSubGenres.some(
-                            (s) => s.toLowerCase() === label.toLowerCase()
-                          );
+                        {artistsOverview.list.slice(0, 14).map(({ label, count }) => {
+                          const active =
+                            selectedArtist.toLowerCase() ===
+                            label.toLowerCase();
                           return (
                             <button
                               key={label}
                               type="button"
-                              onClick={() => handleToggleSubGenreFilter(label)}
-                              className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                              onClick={() => handleSelectArtist(label)}
+                              className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
                                 active
-                                  ? 'border-sky-400/70 bg-sky-500/25 text-sky-100 shadow-sm'
-                                  : 'border-sky-400/20 bg-[#0d0926]/80 text-sky-200/80 hover:border-sky-300/50 hover:text-white'
+                                  ? 'border-fuchsia-400/70 bg-gradient-to-r from-fuchsia-600/80 to-indigo-600/80 text-white shadow-sm'
+                                  : 'border-purple-400/20 bg-[#0d0926]/80 text-purple-100/85 hover:border-fuchsia-300/45 hover:text-white'
                               }`}
                             >
-                              <span className="text-sky-300">#</span>
                               <span>{label}</span>
                               <span className="text-[10px] opacity-70">
                                 ({count})
@@ -1925,63 +2101,157 @@ export const App: React.FC = () => {
                             </button>
                           );
                         })}
-
-                        {subGenreOverview.untaggedCount > 0 &&
-                          subGenreOverview.tags.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOnlyUntaggedSubGenres((prev) => {
-                                  const next = !prev;
-                                  if (next) setSelectedSubGenres([]);
-                                  return next;
-                                });
-                              }}
-                              title="Show songs that don't have any sub-genre tags yet"
-                              className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
-                                onlyUntaggedSubGenres
-                                  ? 'border-amber-400/65 bg-amber-500/25 text-amber-100'
-                                  : 'border-purple-400/20 bg-[#0d0926]/55 text-purple-300/70 hover:border-amber-300/40 hover:text-amber-100'
-                              }`}
-                            >
-                              <span>Untagged ({subGenreOverview.untaggedCount})</span>
-                            </button>
-                          )}
                       </div>
 
-                      {(selectedSubGenres.length > 0 || onlyUntaggedSubGenres) && (
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          {selectedSubGenres.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setSubGenreMatchMode((m) =>
-                                  m === 'any' ? 'all' : 'any'
-                                )
-                              }
-                              className="rounded-lg border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 text-[10px] font-bold text-sky-200 hover:bg-sky-500/25"
-                              title="Switch between matching ANY selected sub-genre or ALL selected sub-genres"
-                            >
-                              {subGenreMatchMode === 'any'
-                                ? 'Match: Any Tag'
-                                : 'Match: All Tags'}
-                            </button>
-                          )}
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {artistsOverview.list.length > 6 && (
+                          <select
+                            value={
+                              selectedArtist === 'All'
+                                ? 'All'
+                                : artistsOverview.list.find(
+                                    (a) =>
+                                      a.label.toLowerCase() ===
+                                      selectedArtist.toLowerCase()
+                                  )?.label || selectedArtist
+                            }
+                            onChange={(e) =>
+                              setSelectedArtist(e.target.value || 'All')
+                            }
+                            aria-label="Filter by artist"
+                            className="rounded-lg border border-purple-400/25 bg-[#120d31]/90 px-2.5 py-1 text-[11px] font-medium text-purple-100 focus:border-fuchsia-400 focus:outline-none"
+                          >
+                            <option value="All">
+                              All Artists ({artistsOverview.list.length})
+                            </option>
+                            {artistsOverview.list.map(({ label, count }) => (
+                              <option key={label} value={label}>
+                                {label} ({count})
+                              </option>
+                            ))}
+                          </select>
+                        )}
+
+                        {selectedArtist !== 'All' && (
                           <button
                             type="button"
-                            onClick={() => {
-                              setSelectedSubGenres([]);
-                              setOnlyUntaggedSubGenres(false);
-                            }}
+                            onClick={() => setSelectedArtist('All')}
                             className="inline-flex items-center gap-1 rounded-lg border border-purple-400/25 bg-[#120d31] px-2 py-0.5 text-[10px] font-semibold text-purple-200 hover:border-rose-400/40 hover:text-rose-200"
                           >
                             <X className="h-3 w-3" />
-                            <span>Clear Tags</span>
+                            <span>Clear Artist</span>
                           </button>
-                        </div>
-                      )}
+                        )}
+                      </div>
                     </div>
                   )}
+
+                  {/* Sub-Genre Tags Organiser Row — Hidden when viewing All music (selectedGenre === 'All') */}
+                  {selectedGenre !== 'All' &&
+                    (subGenreOverview.tags.length > 0 ||
+                      selectedSubGenres.length > 0 ||
+                      onlyUntaggedSubGenres ||
+                      subGenreOverview.untaggedCount > 0) && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-purple-400/15 pt-2.5">
+                        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible">
+                          <span className="mr-1 inline-flex shrink-0 items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-sky-300/85">
+                            <Hash className="h-3 w-3" />
+                            <span>Sub-Genres:</span>
+                          </span>
+
+                          {subGenreOverview.tags.length === 0 && (
+                            <span className="text-[11px] text-purple-300/65">
+                              No sub-genre tags added yet — edit a song or use{' '}
+                              <strong className="text-sky-200">
+                                Select Multiple → Mass Edit
+                              </strong>{' '}
+                              to organise!
+                            </span>
+                          )}
+
+                          {subGenreOverview.tags.map(({ label, count }) => {
+                            const active = selectedSubGenres.some(
+                              (s) => s.toLowerCase() === label.toLowerCase()
+                            );
+                            return (
+                              <button
+                                key={label}
+                                type="button"
+                                onClick={() => handleToggleSubGenreFilter(label)}
+                                className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                                  active
+                                    ? 'border-sky-400/70 bg-sky-500/25 text-sky-100 shadow-sm'
+                                    : 'border-sky-400/20 bg-[#0d0926]/80 text-sky-200/80 hover:border-sky-300/50 hover:text-white'
+                                }`}
+                              >
+                                <span className="text-sky-300">#</span>
+                                <span>{label}</span>
+                                <span className="text-[10px] opacity-70">
+                                  ({count})
+                                </span>
+                              </button>
+                            );
+                          })}
+
+                          {subGenreOverview.untaggedCount > 0 &&
+                            subGenreOverview.tags.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOnlyUntaggedSubGenres((prev) => {
+                                    const next = !prev;
+                                    if (next) setSelectedSubGenres([]);
+                                    return next;
+                                  });
+                                }}
+                                title="Show songs that don't have any sub-genre tags yet"
+                                className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
+                                  onlyUntaggedSubGenres
+                                    ? 'border-amber-400/65 bg-amber-500/25 text-amber-100'
+                                    : 'border-purple-400/20 bg-[#0d0926]/55 text-purple-300/70 hover:border-amber-300/40 hover:text-amber-100'
+                                }`}
+                              >
+                                <span>
+                                  Untagged ({subGenreOverview.untaggedCount})
+                                </span>
+                              </button>
+                            )}
+                        </div>
+
+                        {(selectedSubGenres.length > 0 ||
+                          onlyUntaggedSubGenres) && (
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {selectedSubGenres.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSubGenreMatchMode((m) =>
+                                    m === 'any' ? 'all' : 'any'
+                                  )
+                                }
+                                className="rounded-lg border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 text-[10px] font-bold text-sky-200 hover:bg-sky-500/25"
+                                title="Switch between matching ANY selected sub-genre or ALL selected sub-genres"
+                              >
+                                {subGenreMatchMode === 'any'
+                                  ? 'Match: Any Tag'
+                                  : 'Match: All Tags'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedSubGenres([]);
+                                setOnlyUntaggedSubGenres(false);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-purple-400/25 bg-[#120d31] px-2 py-0.5 text-[10px] font-semibold text-purple-200 hover:border-rose-400/40 hover:text-rose-200"
+                            >
+                              <X className="h-3 w-3" />
+                              <span>Clear Tags</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
                 </div>
               )}
 
@@ -2083,11 +2353,19 @@ export const App: React.FC = () => {
                         setActiveTab('discover');
                         setUploaderFilter(u);
                       }}
+                      onFilterByArtist={handleSelectArtist}
+                      activeArtist={
+                        selectedArtist !== 'All' ? selectedArtist : null
+                      }
                       onFilterByGenre={(g) => {
-                        setSelectedGenre((prev) => (prev === g ? 'All' : g));
+                        handleSelectGenre(selectedGenre === g ? 'All' : g);
                       }}
-                      onFilterBySubGenre={handleToggleSubGenreFilter}
-                      activeSubGenres={selectedSubGenres}
+                      onFilterBySubGenre={(sg) =>
+                        handleToggleSubGenreFilter(sg, track.genre || 'Cosmic')
+                      }
+                      activeSubGenres={
+                        selectedGenre !== 'All' ? selectedSubGenres : []
+                      }
                       onRequireAuth={() => {
                         pushToast('Sign in or create a quick account first!');
                         setAuthModalOpen(true);

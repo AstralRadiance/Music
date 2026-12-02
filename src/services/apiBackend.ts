@@ -4,9 +4,11 @@ import {
   CommunityPost,
   CreateCommunityPostInput,
   CreateMusicRequestInput,
+  CreatePatchNoteInput,
   CreatePlaylistInput,
   MusicBackend,
   MusicRequest,
+  PatchNoteEntry,
   Playlist,
   Track,
   UpdatePlaylistInput,
@@ -15,6 +17,7 @@ import {
   User,
   VoteValue,
 } from '../types';
+import { BUILT_IN_PATCH_NOTES } from '../data/patchNotesHistory';
 
 const API_SESSION_KEY = 'astral_server_session_v1';
 
@@ -517,5 +520,35 @@ export class ApiBackend implements MusicBackend {
       },
     });
     return res.stats;
+  }
+
+  async listPatchNotes(): Promise<PatchNoteEntry[]> {
+    const res = await this.request<{ patchNotes: PatchNoteEntry[] }>('/patch-notes');
+    const custom = Array.isArray(res.patchNotes) ? res.patchNotes : [];
+    return [...custom, ...BUILT_IN_PATCH_NOTES];
+  }
+
+  async createPatchNote(
+    input: CreatePatchNoteInput,
+    devPasscode: string
+  ): Promise<PatchNoteEntry> {
+    const res = await this.request<{ patchNote: PatchNoteEntry }>('/patch-notes', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Dev-Passcode': devPasscode,
+      },
+      body: JSON.stringify(input),
+    });
+    return res.patchNote;
+  }
+
+  async deletePatchNote(noteId: string, devPasscode: string): Promise<void> {
+    await this.request(`/patch-notes/${encodeURIComponent(noteId)}`, {
+      method: 'DELETE',
+      headers: {
+        'X-Dev-Passcode': devPasscode,
+      },
+    });
   }
 }

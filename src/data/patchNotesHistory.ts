@@ -1,0 +1,276 @@
+import type { PatchNoteEntry } from '../types';
+
+export const BUILT_IN_PATCH_NOTES: PatchNoteEntry[] = [
+  {
+    id: 'builtin-v1-8',
+    version: 'v1.8',
+    title: 'Artist Filtering, Patch Notes Log & Clean Sub-Genre Organiser',
+    summary:
+      'Introduces dedicated Artist / Composer filtering alongside search, an interactive Patch Notes log with live Developer publishing, and cleaner Sub-Genre bar visibility when browsing all music.',
+    highlights: [
+      'Artist Filter',
+      'Patch Notes Feature',
+      'Contextual Sub-Genre Bar',
+    ],
+    releasedAt: '2026-11-30T21:00:00.000Z',
+    authorUsername: 'Astral Radiance Team',
+    isBuiltIn: true,
+    changes: [
+      {
+        category: 'feature',
+        text: 'Added dedicated Artist / Composer filter pills in the Feed organiser bar plus clickable artist names on song cards, while keeping full artist search in the search bar.',
+      },
+      {
+        category: 'feature',
+        text: 'Added the Patch Notes page showcasing the complete release history of Astral Radiance Music, with category filtering, search, and Developer Mode live patch-note publishing.',
+      },
+      {
+        category: 'improvement',
+        text: 'Updated the #Sub-Genres organiser bar to stay hidden when viewing "All" music and appear contextually once a specific Main Genre is selected.',
+      },
+    ],
+  },
+  {
+    id: 'builtin-v1-7',
+    version: 'v1.7',
+    title: 'Main Sanctuary Page, Expandable Top-Right Menu & Full Mass Edit',
+    summary:
+      'Adds a dedicated Main landing page, turns the top-right action bar into a hover/tap-expandable cosmic box, and upgrades Multi-Select to mass-edit Main Genres, Composers, Sub-Genres, and Edit Permissions.',
+    highlights: [
+      'Main Page',
+      'Expandable Action Box',
+      'Multi-Select Mass Edit',
+    ],
+    releasedAt: '2026-11-30T19:45:00.000Z',
+    authorUsername: 'Astral Radiance Team',
+    isBuiltIn: true,
+    changes: [
+      {
+        category: 'feature',
+        text: 'Created a dedicated Main page containing the "Share & Stream Music Across the Violet & Sapphire Cosmos" box, live Global Stream status, sanctuary portals, and genre constellations.',
+      },
+      {
+        category: 'improvement',
+        text: 'Consolidated the top-right button row into a single cosmic menu box that smoothly expands on cursor hover (desktop) or a single tap (mobile) with all actions inside.',
+      },
+      {
+        category: 'feature',
+        text: 'Expanded Multi-Select Mass Edit to batch-change Main Genre tags, Sub-Genre tags, Composer / Artist names, and Song Edit Permissions across selected tracks simultaneously.',
+      },
+    ],
+  },
+  {
+    id: 'builtin-v1-6',
+    version: 'v1.6',
+    title: 'Sub-Genre Tags & Global Live Stream Developer Rotation Control',
+    summary:
+      'Brings multi-tag #Sub-Genres organisation across uploads, edits, and streams, plus Developer controls to permanently exclude specific songs from the Global Live Stream.',
+    highlights: [
+      '#Sub-Genre Tags',
+      'Global Stream Exclusions',
+      'Personal Stream Tag Toggles',
+    ],
+    releasedAt: '2026-11-30T18:30:00.000Z',
+    authorUsername: 'Astral Radiance Team',
+    isBuiltIn: true,
+    changes: [
+      {
+        category: 'feature',
+        text: 'Added #Sub-Genre tags (up to 8 per song) with smart context-aware presets (including Game/OST sub-genres), Untagged track detection, and Match Any / Match All filtering.',
+      },
+      {
+        category: 'feature',
+        text: 'Added "Toggle by Sub-Genre Tag" controls in My Personal Stream to enable or disable entire sub-genres in custom shuffles.',
+      },
+      {
+        category: 'developer',
+        text: 'Allowed Developers to mark specific songs to never appear on the Global Live Synced Stream via Galaxy Streams, the Moderation Console, or the Edit Song modal.',
+      },
+    ],
+  },
+  {
+    id: 'builtin-v1-5',
+    version: 'v1.5',
+    title: 'Supabase Cloud Sync, Smart MP3 Compression & Storage Telemetry',
+    summary:
+      'Connects Astral Radiance to live Supabase Cloud storage and PostgreSQL, adds automatic playability-verified MP3/cover compression, lower-bitrate recompression, and Developer account/storage management.',
+    highlights: [
+      'Supabase Cloud Sync',
+      'MP3 Audio Compressor',
+      'Backend Storage Gauge',
+      'Edit-Menu Recompression',
+    ],
+    releasedAt: '2026-11-30T16:00:00.000Z',
+    authorUsername: 'Astral Radiance Team',
+    isBuiltIn: true,
+    changes: [
+      {
+        category: 'cloud',
+        text: 'Provisioned and connected live Supabase Cloud database & storage bucket so accounts, uploaded songs, playlists, community posts, and requests sync globally across visitors.',
+      },
+      {
+        category: 'cloud',
+        text: 'Added automatic browser-side MP3 audio & WebP cover art compression on upload (64 / 96 / 128 kbps presets with OfflineAudioContext resampling and bitstream playability verification).',
+      },
+      {
+        category: 'feature',
+        text: 'Added lower-bitrate audio recompression inside the Edit Song modal with automatic guards preventing re-encoding tracks already at or below the target bitrate.',
+      },
+      {
+        category: 'developer',
+        text: 'Added a live Backend Storage Space Left gauge and Registered Users account deletion with storage cleanup inside the Developer Mode Console.',
+      },
+    ],
+  },
+  {
+    id: 'builtin-v1-4',
+    version: 'v1.4',
+    title: 'Community Lounge, Music Needed Board & Ordered Semi-Playlists',
+    summary:
+      'Expands Astral Radiance into a collaborative music hub with community discussions, upvotable song requests, structured semi-playlists, and Developer user directory tools.',
+    highlights: [
+      'Community Page',
+      'Music Needed Requests',
+      'Ordered Semi-Playlists',
+    ],
+    releasedAt: '2026-11-30T13:30:00.000Z',
+    authorUsername: 'Astral Radiance Team',
+    isBuiltIn: true,
+    changes: [
+      {
+        category: 'feature',
+        text: 'Built the Community Lounge for sharing cosmic thoughts, attaching playable songs to posts, liking posts, and commenting.',
+      },
+      {
+        category: 'feature',
+        text: 'Built the Music Needed board where users can request missing tracks, upvote requests, and fulfill requests directly via upload or existing catalog tracks.',
+      },
+      {
+        category: 'feature',
+        text: 'Upgraded Playlists with named, reorderable Semi-Playlists (Acts / Chapters) and drag-free track ordering controls.',
+      },
+      {
+        category: 'developer',
+        text: 'Added the Registered Users tab in Developer Mode showing account creation dates, upload/playlist counts, and uploader feed filtering.',
+      },
+    ],
+  },
+  {
+    id: 'builtin-v1-3',
+    version: 'v1.3',
+    title: 'Song & Playlist Cover Art, Collaborator Permissions & Client Favourites',
+    summary:
+      'Introduces custom profile pictures for songs and playlists, granular @username collaborator edit permissions, randomized paginated feeds, and browser-saved ★ Favourites.',
+    highlights: [
+      'Custom Cover Art',
+      'Collaborator Edit Access',
+      'Client ★ Favourites',
+      'Large-Catalog Pagination',
+    ],
+    releasedAt: '2026-11-30T11:30:00.000Z',
+    authorUsername: 'Astral Radiance Team',
+    isBuiltIn: true,
+    changes: [
+      {
+        category: 'feature',
+        text: 'Added custom cover image uploads (with procedural galaxy SVG fallbacks) for both individual songs and playlists.',
+      },
+      {
+        category: 'feature',
+        text: 'Added granular Edit Permissions allowing uploaders and playlist owners to grant edit rights to specific @usernames or any signed-in user.',
+      },
+      {
+        category: 'feature',
+        text: 'Added one-click ★ Browser Favourites with instant filtering, Play Favs queue launch, and Personal Stream preset integration.',
+      },
+      {
+        category: 'improvement',
+        text: 'Added configurable 1–6 files-per-row grid layout (defaulting to 4 per row with full-width song titles), randomized feed reshuffling, and smooth pagination for large catalogs.',
+      },
+    ],
+  },
+  {
+    id: 'builtin-v1-2',
+    version: 'v1.2',
+    title: 'Dual Galaxy Streams: Global Live Synced Radio & Personal Custom Shuffle',
+    summary:
+      'Launches two ways to stream continuously: a UTC-synchronized Global Live Stream heard together by all listeners, and a customizable Personal Stream.',
+    highlights: [
+      'Global Live Synced Stream',
+      'Personal Custom Stream',
+      'Server Clock Calibration',
+    ],
+    releasedAt: '2026-11-30T10:15:00.000Z',
+    authorUsername: 'Astral Radiance Team',
+    isBuiltIn: true,
+    changes: [
+      {
+        category: 'feature',
+        text: 'Created the Global Live Galaxy Stream using deterministic UTC cycle scheduling and server clock calibration so every listener hears the exact same song and timestamp together.',
+      },
+      {
+        category: 'feature',
+        text: 'Created My Personal Stream allowing each listener to toggle whole playlists, Favourites, or individual songs into a custom non-repeating randomized mix.',
+      },
+    ],
+  },
+  {
+    id: 'builtin-v1-1',
+    version: 'v1.1',
+    title: 'Folder & Batch Music Uploads, Pre-Upload Preview & Multi-Select Playlists',
+    summary:
+      'Streamlines uploading entire albums or folders at once with an interactive pre-upload audio previewer and multi-track playlist batching.',
+    highlights: [
+      'Folder & Batch Uploads',
+      'Pre-Upload Audio Preview',
+      'Multi-Select to Playlist',
+    ],
+    releasedAt: '2026-11-29T20:00:00.000Z',
+    authorUsername: 'Astral Radiance Team',
+    isBuiltIn: true,
+    changes: [
+      {
+        category: 'feature',
+        text: 'Added drag-and-drop and directory-picker support for uploading entire music folders or multi-file batches with automatic filename metadata parsing and optional auto-playlist creation.',
+      },
+      {
+        category: 'feature',
+        text: 'Added a built-in pre-upload audio preview player inside the Upload Modal so creators can audition queued files before publishing.',
+      },
+      {
+        category: 'feature',
+        text: 'Added Multi-Select mode on the music grid to add multiple tracks to existing or brand-new playlists in a single click.',
+      },
+    ],
+  },
+  {
+    id: 'builtin-v1-0',
+    version: 'v1.0',
+    title: 'Astral Radiance Launch — Whimsical Violet & Sapphire Music Sanctuary',
+    summary:
+      'Initial launch featuring open account creation, @uploader attribution, like/dislike voting, persistent cosmic audio visualizer player, and cryptographic Developer Mode.',
+    highlights: [
+      'Open Account Creation',
+      'Persistent Cosmic Player',
+      'Likes & Dislikes',
+      'Developer Mode',
+    ],
+    releasedAt: '2026-11-28T18:00:00.000Z',
+    authorUsername: 'Astral Radiance Team',
+    isBuiltIn: true,
+    changes: [
+      {
+        category: 'feature',
+        text: 'Designed the whimsical purple, indigo, and sapphire galaxy UI with animated starfield canvas, mobile-responsive controls, and persistent bottom audio player + visualizer.',
+      },
+      {
+        category: 'feature',
+        text: 'Implemented open account registration with case-insensitive duplicate username protection, @uploader attribution on every song, and like/dislike voting.',
+      },
+      {
+        category: 'developer',
+        text: 'Implemented cryptographic SHA-256 salted Developer Mode authentication unlocking site-wide moderation without exposing secrets in the public repository.',
+      },
+    ],
+  },
+];

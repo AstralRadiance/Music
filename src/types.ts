@@ -183,6 +183,38 @@ export interface BackendStorageStats {
   quotaLabel: string;
 }
 
+export type PatchNoteCategory =
+  | 'feature'
+  | 'improvement'
+  | 'cloud'
+  | 'developer';
+
+export interface PatchNoteChangeItem {
+  category: PatchNoteCategory;
+  text: string;
+}
+
+export interface PatchNoteEntry {
+  id: string;
+  version: string;
+  title: string;
+  summary: string;
+  highlights: string[];
+  changes: PatchNoteChangeItem[];
+  authorUsername: string;
+  releasedAt: string;
+  isBuiltIn?: boolean;
+}
+
+export interface CreatePatchNoteInput {
+  version: string;
+  title: string;
+  summary: string;
+  highlights?: string[];
+  changes: PatchNoteChangeItem[];
+  authorUsername?: string;
+}
+
 export interface MusicBackend {
   readonly mode: StorageMode;
   getCurrentSession(): Promise<AuthSession | null>;
@@ -252,5 +284,12 @@ export interface MusicBackend {
   listRegisteredUsers(devPasscode: string): Promise<User[]>;
   deleteRegisteredUser(userId: string, devPasscode: string): Promise<void>;
   getStorageStats(devPasscode: string): Promise<BackendStorageStats>;
+
+  listPatchNotes(): Promise<PatchNoteEntry[]>;
+  createPatchNote(
+    input: CreatePatchNoteInput,
+    devPasscode: string
+  ): Promise<PatchNoteEntry>;
+  deletePatchNote(noteId: string, devPasscode: string): Promise<void>;
 }
 
