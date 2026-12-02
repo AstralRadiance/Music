@@ -1,7 +1,9 @@
-import React from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ChevronDown,
   Compass,
   Disc3,
+  Home,
   ListMusic,
   ListPlus,
   LogOut,
@@ -21,6 +23,7 @@ import { getUserConstellationColor } from '../utils/galaxyArt';
 import { StreamMode } from './GalaxyStreamsView';
 
 export type ActiveTab =
+  | 'home'
   | 'discover'
   | 'streams'
   | 'playlists'
@@ -61,17 +64,77 @@ export const Navbar: React.FC<NavbarProps> = ({
   storageMode,
   streamMode,
 }) => {
+  const [menuExpanded, setMenuExpanded] = useState(false);
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const lastPointerTypeRef = useRef<string>('touch');
+
   const userColors = currentUser
     ? getUserConstellationColor(currentUser.username)
     : null;
 
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  const openMenu = useCallback(() => {
+    clearCloseTimer();
+    setMenuExpanded(true);
+  }, [clearCloseTimer]);
+
+  const scheduleCloseMenu = useCallback(() => {
+    clearCloseTimer();
+    closeTimerRef.current = window.setTimeout(() => {
+      setMenuExpanded(false);
+    }, 160);
+  }, [clearCloseTimer]);
+
+  // Close expanded box when tapping/clicking outside or pressing Escape
+  useEffect(() => {
+    if (!menuExpanded) return;
+
+    const handleOutsidePointerDown = (e: PointerEvent) => {
+      if (
+        menuContainerRef.current &&
+        !menuContainerRef.current.contains(e.target as Node)
+      ) {
+        setMenuExpanded(false);
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMenuExpanded(false);
+      }
+    };
+
+    document.addEventListener('pointerdown', handleOutsidePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutsidePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [menuExpanded]);
+
+  useEffect(() => {
+    return () => clearCloseTimer();
+  }, [clearCloseTimer]);
+
+  const runMenuChoice = (action: () => void) => {
+    setMenuExpanded(false);
+    action();
+  };
+
   return (
     <header className="sticky top-0 z-30 border-b border-purple-400/15 bg-[#08061a]/85 backdrop-blur-xl">
       <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
-        {/* Brand Emblem */}
+        {/* Brand Emblem -> Navigates to Main Page */}
         <button
           type="button"
-          onClick={() => onTabChange('discover')}
+          onClick={() => onTabChange('home')}
           className="group flex min-w-0 items-center gap-2.5 text-left focus:outline-none sm:gap-3"
         >
           <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-purple-500/30 via-indigo-500/30 to-sky-500/30 p-1.5 ring-1 ring-purple-300/30 transition group-hover:ring-sky-300/60 sm:h-10 sm:w-10">
@@ -119,6 +182,19 @@ export const Navbar: React.FC<NavbarProps> = ({
 
         {/* Navigation Tabs */}
         <nav className="order-3 flex w-full items-center gap-1 overflow-x-auto rounded-2xl border border-purple-400/15 bg-[#120d30]/75 p-1 xl:order-2 xl:w-auto">
+          <button
+            type="button"
+            onClick={() => onTabChange('home')}
+            className={`flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition sm:text-sm ${
+              activeTab === 'home'
+                ? 'bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white shadow-sm shadow-purple-900/50'
+                : 'text-purple-200/75 hover:bg-purple-500/10 hover:text-white'
+            }`}
+          >
+            <Home className="h-4 w-4 shrink-0 text-purple-200" />
+            <span>Main</span>
+          </button>
+
           <button
             type="button"
             onClick={() => onTabChange('discover')}
@@ -197,7 +273,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               type="button"
               onClick={() => onTabChange('my-uploads')}
               className={`flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition sm:text-sm ${
-              activeTab === 'my-uploads'
+                activeTab === 'my-uploads'
                   ? 'bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white shadow-sm shadow-purple-900/50'
                   : 'text-purple-200/75 hover:bg-purple-500/10 hover:text-white'
               }`}
@@ -208,85 +284,44 @@ export const Navbar: React.FC<NavbarProps> = ({
           )}
         </nav>
 
-        {/* Search + Actions */}
-        <div className="order-2 flex items-center gap-1.5 sm:gap-2 xl:order-3">
-          <div className="relative hidden 2xl:block">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-purple-300/60" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Search songs, @uploaders..."
-              aria-label="Search music tracks"
-              className="w-48 rounded-xl border border-purple-400/20 bg-[#120d31]/80 py-1.5 pl-8 pr-7 text-xs text-purple-50 placeholder-purple-300/45 focus:border-sky-400/60 focus:outline-none"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => onSearchChange('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-purple-300/60 hover:text-white"
-                aria-label="Clear search"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={onOpenUpload}
-            aria-label="Upload Music"
-            className="galaxy-btn-primary flex min-h-9 items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-white sm:px-3.5 sm:text-sm"
-          >
-            <Upload className="h-4 w-4" />
-            <span className="hidden sm:inline">Upload</span>
-          </button>
-
-          {currentUser && (
-            <button
-              type="button"
-              onClick={onOpenEditPermissions}
-              title="Configure who can edit your music uploads"
-              aria-label="Configure edit permissions"
-              className="flex min-h-9 items-center gap-1 rounded-xl border border-purple-400/25 bg-[#130e33]/80 px-2.5 py-2 text-xs font-medium text-purple-200 transition hover:border-sky-400/50 hover:text-white"
-            >
-              <UserCheck className="h-4 w-4 text-sky-300" />
-              <span className="hidden lg:inline">Permissions</span>
-            </button>
-          )}
-
-          {/* Developer Mode Button */}
-          <button
-            type="button"
-            onClick={onOpenDevModal}
-            aria-label={isDevMode ? 'Developer Mode Active' : 'Developer Mode'}
-            title={
-              isDevMode
-                ? 'Developer Mode Active — Click to open Moderation & Cloud Console'
-                : 'Unlock Developer Mode'
+        {/* Top-Right Expandable Action Box (Expands on Cursor Hover OR Single Tap on Mobile) */}
+        <div
+          ref={menuContainerRef}
+          onPointerEnter={(e) => {
+            if (e.pointerType === 'mouse') {
+              openMenu();
             }
-            className={`flex min-h-9 items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-medium transition ${
-              isDevMode
-                ? 'border-sky-400/60 bg-gradient-to-r from-sky-500/25 to-purple-500/30 text-sky-200 shadow-sm shadow-sky-500/20'
-                : 'border-purple-400/20 bg-[#130e33]/75 text-purple-300/80 hover:border-purple-300/40 hover:text-white'
+          }}
+          onPointerLeave={(e) => {
+            if (e.pointerType === 'mouse') {
+              scheduleCloseMenu();
+            }
+          }}
+          className="relative order-2 xl:order-3"
+        >
+          {/* Compact Top-Right Box Trigger */}
+          <button
+            type="button"
+            aria-expanded={menuExpanded}
+            aria-haspopup="true"
+            aria-label="Open Actions & Account Menu"
+            onPointerDown={(e) => {
+              lastPointerTypeRef.current = e.pointerType || 'touch';
+            }}
+            onClick={() => {
+              if (lastPointerTypeRef.current === 'mouse') {
+                openMenu();
+              } else {
+                setMenuExpanded((prev) => !prev);
+              }
+            }}
+            className={`flex min-h-10 items-center gap-2 rounded-2xl border px-3 py-1.5 text-xs font-semibold transition sm:px-3.5 sm:text-sm ${
+              menuExpanded
+                ? 'border-sky-400/70 bg-gradient-to-r from-purple-900/90 via-indigo-900/90 to-sky-900/85 text-white shadow-lg shadow-purple-950/70'
+                : 'border-purple-400/30 bg-[#140e36]/90 text-purple-100 shadow-md hover:border-sky-400/55 hover:text-white'
             }`}
           >
-            {isDevMode ? (
-              <>
-                <ShieldCheck className="h-4 w-4 text-sky-300" />
-                <span className="hidden md:inline">Dev Active</span>
-              </>
-            ) : (
-              <>
-                <Shield className="h-4 w-4 text-purple-300/80" />
-                <span className="hidden md:inline">Dev</span>
-              </>
-            )}
-          </button>
-
-          {/* Auth Controls */}
-          {currentUser ? (
-            <div className="flex min-h-9 items-center gap-1.5 rounded-xl border border-purple-400/25 bg-[#150f38]/85 py-1 pl-2 pr-1.5">
+            {currentUser ? (
               <span
                 className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white shadow-inner"
                 style={{
@@ -295,29 +330,215 @@ export const Navbar: React.FC<NavbarProps> = ({
               >
                 {currentUser.username.slice(0, 1).toUpperCase()}
               </span>
-              <span className="hidden max-w-[96px] truncate text-xs font-medium text-purple-100 sm:inline md:max-w-[125px]">
-                @{currentUser.username}
+            ) : (
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-purple-500 to-sky-500 text-white">
+                <Sparkles className="h-3.5 w-3.5" />
               </span>
-              <button
-                type="button"
-                onClick={onLogout}
-                title="Sign out"
-                aria-label="Sign out"
-                className="rounded-lg p-1 text-purple-300/70 transition hover:bg-purple-500/20 hover:text-white"
+            )}
+
+            <span className="max-w-[110px] truncate sm:max-w-[145px]">
+              {currentUser ? `@${currentUser.username}` : 'Cosmic Menu'}
+            </span>
+
+            {isDevMode && (
+              <span
+                className="inline-flex items-center rounded-full border border-sky-400/50 bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-bold text-sky-200"
+                title="Developer Mode Active"
               >
-                <LogOut className="h-3.5 w-3.5" />
-              </button>
+                Dev
+              </span>
+            )}
+
+            <ChevronDown
+              className={`h-4 w-4 shrink-0 text-sky-300 transition-transform duration-200 ${
+                menuExpanded ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          {/* Expanded Choices Box */}
+          <div
+            className={`absolute right-0 top-full z-50 w-72 max-w-[calc(100vw-1.5rem)] origin-top-right pt-2 transition-all duration-200 sm:w-80 ${
+              menuExpanded
+                ? 'pointer-events-auto translate-y-0 scale-100 opacity-100'
+                : 'pointer-events-none -translate-y-1 scale-95 opacity-0'
+            }`}
+          >
+            <div className="galaxy-glass space-y-2 rounded-2xl border border-sky-400/40 bg-[#0d0929]/95 p-3 shadow-2xl shadow-black/70 backdrop-blur-2xl">
+              {/* Account Status Header inside Expanded Box */}
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-purple-400/20 bg-[#150f3a]/85 px-3 py-2">
+                {currentUser ? (
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
+                      style={{
+                        background: `linear-gradient(135deg, ${userColors?.from}, ${userColors?.to})`,
+                      }}
+                    >
+                      {currentUser.username.slice(0, 1).toUpperCase()}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-bold text-white">
+                        @{currentUser.username}
+                      </p>
+                      <p className="text-[10px] text-purple-300/75">
+                        Signed in · Ready to share
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-white">
+                      Guest Stargazer
+                    </p>
+                    <p className="text-[10px] text-purple-300/75">
+                      Sign in to upload & save playlists
+                    </p>
+                  </div>
+                )}
+
+                {storageMode === 'supabase' && (
+                  <span className="shrink-0 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2 py-0.5 text-[9px] font-semibold text-emerald-200">
+                    Cloud
+                  </span>
+                )}
+              </div>
+
+              {/* Quick Catalog Search Inside Expanded Box */}
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-purple-300/65" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => {
+                    onSearchChange(e.target.value);
+                    if (
+                      activeTab !== 'discover' &&
+                      activeTab !== 'my-uploads' &&
+                      e.target.value.trim()
+                    ) {
+                      onTabChange('discover');
+                    }
+                  }}
+                  placeholder="Quick search songs, #tags, @users..."
+                  aria-label="Search music tracks"
+                  className="w-full rounded-xl border border-purple-400/25 bg-[#0a0720] py-2 pl-8 pr-7 text-base text-purple-50 placeholder-purple-300/45 focus:border-sky-400 focus:outline-none sm:text-xs"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => onSearchChange('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-purple-300/70 hover:text-white"
+                    aria-label="Clear search"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {/* All Choices */}
+              <div className="space-y-1.5 pt-0.5">
+                {/* 1. Upload Music */}
+                <button
+                  type="button"
+                  onClick={() => runMenuChoice(onOpenUpload)}
+                  className="galaxy-btn-primary flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-xs font-bold text-white"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Upload className="h-4 w-4 shrink-0" />
+                    <span>Upload Music or Folder</span>
+                  </span>
+                  <span className="text-[10px] font-medium text-sky-100/90">
+                    MP3 / Audio
+                  </span>
+                </button>
+
+                {/* 2. My Uploads (when signed in) */}
+                {currentUser && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      runMenuChoice(() => onTabChange('my-uploads'))
+                    }
+                    className="flex w-full items-center justify-between rounded-xl border border-purple-400/20 bg-[#140e35]/85 px-3.5 py-2.5 text-left text-xs font-semibold text-purple-100 transition hover:border-sky-400/45 hover:bg-purple-500/20 hover:text-white"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Disc3 className="h-4 w-4 shrink-0 text-pink-300" />
+                      <span>My Uploaded Music</span>
+                    </span>
+                  </button>
+                )}
+
+                {/* 3. Edit Permissions (when signed in) */}
+                {currentUser && (
+                  <button
+                    type="button"
+                    onClick={() => runMenuChoice(onOpenEditPermissions)}
+                    className="flex w-full items-center justify-between rounded-xl border border-purple-400/20 bg-[#140e35]/85 px-3.5 py-2.5 text-left text-xs font-semibold text-purple-100 transition hover:border-sky-400/45 hover:bg-purple-500/20 hover:text-white"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <UserCheck className="h-4 w-4 shrink-0 text-sky-300" />
+                      <span>Upload Edit Permissions</span>
+                    </span>
+                  </button>
+                )}
+
+                {/* 4. Developer Mode */}
+                <button
+                  type="button"
+                  onClick={() => runMenuChoice(onOpenDevModal)}
+                  className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-left text-xs font-semibold transition ${
+                    isDevMode
+                      ? 'border-sky-400/55 bg-gradient-to-r from-sky-500/25 to-purple-500/25 text-sky-100'
+                      : 'border-purple-400/20 bg-[#140e35]/85 text-purple-200 hover:border-purple-300/45 hover:bg-purple-500/20 hover:text-white'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    {isDevMode ? (
+                      <ShieldCheck className="h-4 w-4 shrink-0 text-sky-300" />
+                    ) : (
+                      <Shield className="h-4 w-4 shrink-0 text-purple-300" />
+                    )}
+                    <span>
+                      {isDevMode
+                        ? 'Developer Console (Active)'
+                        : 'Developer Mode'}
+                    </span>
+                  </span>
+                  {isDevMode && (
+                    <span className="rounded-full bg-sky-400/25 px-2 py-0.5 text-[10px] font-bold text-sky-200">
+                      Unlocked
+                    </span>
+                  )}
+                </button>
+
+                {/* 5. Join / Sign In OR Sign Out */}
+                {currentUser ? (
+                  <button
+                    type="button"
+                    onClick={() => runMenuChoice(onLogout)}
+                    className="flex w-full items-center justify-between rounded-xl border border-rose-400/25 bg-rose-950/35 px-3.5 py-2.5 text-left text-xs font-semibold text-rose-200 transition hover:border-rose-400/50 hover:bg-rose-500/25 hover:text-white"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <LogOut className="h-4 w-4 shrink-0 text-rose-300" />
+                      <span>Sign Out (@{currentUser.username})</span>
+                    </span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => runMenuChoice(onOpenAuth)}
+                    className="flex w-full items-center justify-between rounded-xl border border-sky-400/35 bg-sky-500/15 px-3.5 py-2.5 text-left text-xs font-bold text-sky-100 transition hover:border-sky-300/60 hover:bg-sky-500/25 hover:text-white"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <UserIcon className="h-4 w-4 shrink-0 text-sky-300" />
+                      <span>Join / Sign In</span>
+                    </span>
+                  </button>
+                )}
+              </div>
             </div>
-          ) : (
-            <button
-              type="button"
-              onClick={onOpenAuth}
-              className="flex min-h-9 items-center gap-1.5 rounded-xl border border-purple-300/30 bg-purple-500/15 px-2.5 py-2 text-xs font-semibold text-purple-100 transition hover:border-sky-300/50 hover:bg-purple-500/25 sm:px-3 sm:text-sm"
-            >
-              <UserIcon className="h-4 w-4 text-purple-200" />
-              <span>Join</span>
-            </button>
-          )}
+          </div>
         </div>
       </div>
 
