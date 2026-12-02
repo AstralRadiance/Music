@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Ban,
   CheckCircle2,
+  FileText,
   Image as ImageIcon,
   Pencil,
   Plus,
@@ -57,6 +58,7 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
   const [genre, setGenre] = useState('');
   const [subGenres, setSubGenres] = useState<string[]>([]);
   const [description, setDescription] = useState('');
+  const [lyrics, setLyrics] = useState('');
 
   // Song profile picture editing
   const [coverFile, setCoverFile] = useState<File | null>(null);
@@ -86,6 +88,7 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   const coverInputRef = useRef<HTMLInputElement | null>(null);
+  const lrcInputRef = useRef<HTMLInputElement | null>(null);
 
   // Populate form when opening modal for a track
   useEffect(() => {
@@ -95,6 +98,7 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
       setGenre(track.genre || 'Cosmic');
       setSubGenres(track.subGenres || []);
       setDescription(track.description || '');
+      setLyrics(track.lyrics || '');
       setAllowedEditors(track.allowedEditors || []);
       setAllowAnyoneToEdit(Boolean(track.allowAnyoneToEdit));
       setExcludeFromGlobalStream(Boolean(track.excludeFromGlobalStream));
@@ -181,6 +185,7 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
       genre: genre.trim() || 'Cosmic',
       subGenres: normalizeSubGenres(subGenres),
       description: description.trim(),
+      lyrics: lyrics.trim(),
       coverFile,
       removeCover,
       ...(canConfigurePerms
@@ -645,6 +650,43 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Optional track description..."
               className="w-full resize-none rounded-xl border border-purple-400/25 bg-[#0c0824] px-3.5 py-2 text-base text-white placeholder-purple-300/40 focus:border-sky-400 focus:outline-none sm:text-xs"
+            />
+          </div>
+
+          <div className="space-y-1.5 rounded-2xl border border-purple-400/20 bg-[#0b0722]/85 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-purple-100">
+                <FileText className="h-3.5 w-3.5 text-indigo-300" />
+                Observatory Lyrics / Synced .LRC
+              </label>
+              <input
+                ref={lrcInputRef}
+                type="file"
+                accept=".lrc,.txt,text/plain"
+                onChange={async (e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!f) return;
+                  const txt = await f.text();
+                  setLyrics(txt.slice(0, 20000));
+                }}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => lrcInputRef.current?.click()}
+                className="rounded-lg border border-indigo-400/35 bg-indigo-500/15 px-2.5 py-1 text-[10px] font-bold text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-40"
+              >
+                Import .LRC / .TXT
+              </button>
+            </div>
+            <textarea
+              rows={4}
+              value={lyrics}
+              onChange={(e) => setLyrics(e.target.value)}
+              placeholder="Paste plain lyrics or [00:12.50] timestamped .lrc lines for Observatory Mode..."
+              className="w-full resize-y rounded-xl border border-purple-400/25 bg-[#0c0824] px-3 py-2 font-mono text-xs text-white placeholder-purple-300/40 focus:border-sky-400 focus:outline-none"
             />
           </div>
 

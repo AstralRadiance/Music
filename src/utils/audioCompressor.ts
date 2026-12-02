@@ -91,6 +91,235 @@ export interface AudioCompressionResult {
   wasCompressed: boolean;
   durationSec: number;
   summaryNote: string;
+  trimmedSilenceSec?: number;
+}
+
+export interface AudioProcessingOptions {
+  trimSilence?: boolean;
+  silenceThresholdDb?: number; // default -45 dB
+  fadeInSec?: number; // e.g. 0 to 3s
+  fadeOutSec?: number; // e.g. 0 to 4s
+}
+
+export interface DuplicateTrackMatch {
+  trackId: string;
+  title: string;
+  artist: string;
+  uploaderUsername: string;
+  reason: string;
+}
+
+function normalizeSongComparisonKey(raw: string): string {
+  return (raw || '')
+    .toLowerCase()
+    .replace(/\.[^/.]+$/, '')
+    .replace(/\((official|audio|lyric|lyrics|video|hd|hq|remastered|visualizer)[^)]*\)/gi, '')
+    .replace(/\[(official|audio|lyric|lyrics|video|hd|hq|remastered|visualizer)[^\]]*\]/gi, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/**
+ * Pre-upload Duplicate Song Detector: checks candidate upload metadata/filename/duration
+ * against existing catalog tracks so uploaders don't accidentally re-upload duplicates.
+ */
+export function detectDuplicateTracks(
+  candidate: {
+    title: string;
+    artist?: string;
+    fileName?: string;
+    durationSec?: number;
+  },
+  existingTracks: ReadonlyArray<{
+    id: string;
+    title: string;
+    artist: string;
+    fileName: string;
+    duration: number;
+    uploaderUsername: string;
+  }>
+): DuplicateTrackMatch[] {
+  const candTitle = normalizeSongComparisonKey(candidate.title);
+  const candArtist = normalizeSongComparisonKey(candidate.artist || '');
+  const candFile = normalizeSongComparisonKey(candidate.fileName || '');
+  const candDur = Number(candidate.durationSec || 0);
+
+  if (!candTitle && !candFile) return [];
+
+  const matches: DuplicateTrackMatch[] = [];
+
+  for (const t of existingTracks) {
+    const exTitle = normalizeSongComparisonKey(t.title);
+    const exArtist = normalizeSongComparisonKey(t.artist);
+    const exFile = normalizeSongComparisonKey(t.fileName);
+    const exDur = Number(t.duration || 0);
+
+    let reason: string | null = null;
+
+    if (candTitle && exTitle && candTitle === exTitle) {
+      if (candArtist && exArtist && candArtist === exArtist) {
+        reason = 'Same title & artist';
+      } else if (
+        candDur > 3 &&
+        exDur > 3 &&
+        Math.abs(candDur - exDur) <= 2.5
+      ) {
+        reason = 'Same title & matching duration';
+      } else if (!candArtist) {
+        reason = 'Exact title match';
+      }
+    }
+
+    if (!reason && candFile && exFile && candFile.length >= 5 && candFile === exFile) {
+      reason = 'Matching audio filename';
+    }
+
+    if (reason) {
+      matches.push({
+        trackId: t.id,
+        title: t.title,
+        artist: t.artist,
+        uploaderUsername: t.uploaderUsername,
+        reason,
+      });
+    }
+  }
+
+  return matches.slice(0, 4);
+}
+
+/**
+ * Applies pre-upload leading/trailing silence trimming and smooth cosine/linear
+ * fade-in / fade-out directly on a decoded AudioBuffer.
+ */
+export function applySilenceTrimAndFades(
+  buffer: AudioBuffer,
+  options?: AudioProcessingOptions
+): {
+  buffer: AudioBuffer;
+  trimmedSilenceSec: number;
+  wasModified: boolean;
+} {
+  if (!options) {
+    return { buffer, trimmedSilenceSec: 0, wasModified: false };
+  }
+
+  const doTrim = Boolean(options.trimSilence);
+  const fadeInSec = Math.max(0, Math.min(8, Number(options.fadeInSec || 0)));
+  const fadeOutSec = Math.max(0, Math.min(8, Number(options.fadeOutSec || 0)));
+
+  if (!doTrim && fadeInSec <= 0 && fadeOutSec <= 0) {
+    return { buffer, trimmedSilenceSec: 0, wasModified: false };
+  }
+
+  const sr = buffer.sampleRate;
+  const numCh = buffer.numberOfChannels;
+  const totalSamples = buffer.length;
+  if (totalSamples < sr * 0.4) {
+    return { buffer, trimmedSilenceSec: 0, wasModified: false };
+  }
+
+  let startSample = 0;
+  let endSample = totalSamples;
+
+  if (doTrim) {
+    const db = Number.isFinite(options.silenceThresholdDb)
+      ? Number(options.silenceThresholdDb)
+      : -45;
+    const linearThreshold = Math.pow(10, db / 20); // ~0.0056 for -45dB
+    const padSamples = Math.floor(sr * 0.04); // keep 40ms natural breath pad
+
+    let firstActive = -1;
+    let lastActive = -1;
+
+    for (let i = 0; i < totalSamples; i++) {
+      let active = false;
+      for (let ch = 0; ch < numCh; ch++) {
+        if (Math.abs(buffer.getChannelData(ch)[i]) >= linearThreshold) {
+          active = true;
+          break;
+        }
+      }
+      if (active) {
+        firstActive = i;
+        break;
+      }
+    }
+
+    for (let i = totalSamples - 1; i >= 0; i--) {
+      let active = false;
+      for (let ch = 0; ch < numCh; ch++) {
+        if (Math.abs(buffer.getChannelData(ch)[i]) >= linearThreshold) {
+          active = true;
+          break;
+        }
+      }
+      if (active) {
+        lastActive = i;
+        break;
+      }
+    }
+
+    if (firstActive >= 0 && lastActive > firstActive) {
+      const candidateStart = Math.max(0, firstActive - padSamples);
+      const candidateEnd = Math.min(totalSamples, lastActive + padSamples);
+      // Only trim if at least 120ms of dead air is removed and >= 0.4s audio remains
+      if (
+        candidateEnd - candidateStart >= Math.floor(sr * 0.4) &&
+        candidateStart + (totalSamples - candidateEnd) >= Math.floor(sr * 0.12)
+      ) {
+        startSample = candidateStart;
+        endSample = candidateEnd;
+      }
+    }
+  }
+
+  const newLength = endSample - startSample;
+  const trimmedSamples = totalSamples - newLength;
+  const trimmedSilenceSec = trimmedSamples / sr;
+  const needsFade = fadeInSec > 0.01 || fadeOutSec > 0.01;
+
+  if (trimmedSamples === 0 && !needsFade) {
+    return { buffer, trimmedSilenceSec: 0, wasModified: false };
+  }
+
+  const offline = new OfflineAudioContext(numCh, newLength, sr);
+  const outBuf = offline.createBuffer(numCh, newLength, sr);
+
+  const fadeInSamples = Math.min(
+    Math.floor(newLength * 0.45),
+    Math.floor(fadeInSec * sr)
+  );
+  const fadeOutSamples = Math.min(
+    Math.floor(newLength * 0.45),
+    Math.floor(fadeOutSec * sr)
+  );
+
+  for (let ch = 0; ch < numCh; ch++) {
+    const src = buffer.getChannelData(ch);
+    const dst = outBuf.getChannelData(ch);
+    dst.set(src.subarray(startSample, endSample));
+
+    if (fadeInSamples > 1) {
+      for (let i = 0; i < fadeInSamples; i++) {
+        const gain = 0.5 * (1 - Math.cos((Math.PI * i) / fadeInSamples));
+        dst[i] *= gain;
+      }
+    }
+    if (fadeOutSamples > 1) {
+      for (let i = 0; i < fadeOutSamples; i++) {
+        const idx = newLength - 1 - i;
+        const gain = 0.5 * (1 - Math.cos((Math.PI * i) / fadeOutSamples));
+        dst[idx] *= gain;
+      }
+    }
+  }
+
+  return {
+    buffer: outBuf,
+    trimmedSilenceSec,
+    wasModified: true,
+  };
 }
 
 const BITRATES_MPEG1_L3 = [
@@ -626,7 +855,8 @@ export async function compressAudioFileForUpload(
   file: File,
   preset: AudioCompressionPreset,
   fallbackDurationSec = 0,
-  onProgress?: (fraction: number) => void
+  onProgress?: (fraction: number) => void,
+  processingOptions?: AudioProcessingOptions
 ): Promise<AudioCompressionResult> {
   const originalBytes = file.size;
   const rawBuffer = await file.arrayBuffer();
@@ -644,6 +874,13 @@ export async function compressAudioFileForUpload(
     AUDIO_COMPRESSION_PRESETS.find((p) => p.id === preset) ||
     AUDIO_COMPRESSION_PRESETS[1];
 
+  const wantsDspProcessing = Boolean(
+    processingOptions &&
+      (processingOptions.trimSilence ||
+        (processingOptions.fadeInSec && processingOptions.fadeInSec > 0) ||
+        (processingOptions.fadeOutSec && processingOptions.fadeOutSec > 0))
+  );
+
   let audioCtx: AudioContext | null = null;
   const getDecoder = (): ((buf: ArrayBuffer) => Promise<AudioBuffer>) => {
     return async (buf: ArrayBuffer) => {
@@ -659,7 +896,7 @@ export async function compressAudioFileForUpload(
   };
 
   try {
-    if (presetInfo.kbps === null) {
+    if (presetInfo.kbps === null && !wantsDspProcessing) {
       // Strip tags only mode
       if (detected.isGenuineMp3 && strippedUint8.byteLength < originalBytes) {
         const strippedFile = new File(
@@ -701,16 +938,18 @@ export async function compressAudioFileForUpload(
       };
     }
 
-    // Step 2: Decode audio via Web Audio API and encode to target MP3 kbps
-    const targetKbps = presetInfo.kbps;
+    // Step 2: Decode audio via Web Audio API, optionally trim silence & apply fades, and encode to target MP3 kbps
+    const targetKbps = presetInfo.kbps ?? 128;
     const decodeAudio = getDecoder();
-    const decoded = await decodeAudio(rawBuffer.slice(0));
+    const rawDecoded = await decodeAudio(rawBuffer.slice(0));
+    const dspResult = applySilenceTrimAndFades(rawDecoded, processingOptions);
+    const decoded = dspResult.buffer;
     const durationSec = decoded.duration || fallbackDurationSec || 0;
     const inputPeak = measureBufferSignalPeak(decoded);
     const expectAudibleSignal = inputPeak > 0.003;
 
-    // Smart short-circuit: if already a genuine MP3 at or below target bitrate, keep stripped/original MP3!
-    if (detected.isGenuineMp3 && durationSec > 0) {
+    // Smart short-circuit: ONLY if DSP did not modify the waveform and already a genuine MP3 at or below target bitrate
+    if (!dspResult.wasModified && detected.isGenuineMp3 && durationSec > 0) {
       const currentEffectiveKbps =
         (strippedUint8.byteLength * 8) / durationSec / 1000;
       if (currentEffectiveKbps <= targetKbps * 1.06) {
@@ -808,7 +1047,10 @@ export async function compressAudioFileForUpload(
       ? strippedUint8.byteLength
       : originalBytes;
 
-    if (totalEncodedBytes > 0 && totalEncodedBytes < baselineBytes * 0.98) {
+    if (
+      totalEncodedBytes > 0 &&
+      (dspResult.wasModified || totalEncodedBytes < baselineBytes * 0.98)
+    ) {
       const merged = new Uint8Array(totalEncodedBytes);
       let cursor = 0;
       for (const part of mp3Parts) {
@@ -837,19 +1079,26 @@ export async function compressAudioFileForUpload(
 
         if (playable) {
           onProgress?.(1);
-          const savedBytes = originalBytes - compressedFile.size;
+          const savedBytes = Math.max(0, originalBytes - compressedFile.size);
+          const trimNote =
+            dspResult.trimmedSilenceSec >= 0.1
+              ? `Trimmed ${dspResult.trimmedSilenceSec.toFixed(1)}s silence · `
+              : dspResult.wasModified
+                ? 'Applied fades · '
+                : '';
           return {
             file: compressedFile,
             originalBytes,
             finalBytes: compressedFile.size,
             savedBytes,
-            savedPercent: Math.max(
-              1,
-              Math.round((savedBytes / originalBytes) * 100)
-            ),
-            wasCompressed: true,
+            savedPercent:
+              savedBytes > 0
+                ? Math.max(1, Math.round((savedBytes / originalBytes) * 100))
+                : 0,
+            wasCompressed: savedBytes > 0 || dspResult.wasModified,
             durationSec,
-            summaryNote: `Compressed to ${targetKbps} kbps MP3`,
+            trimmedSilenceSec: dspResult.trimmedSilenceSec,
+            summaryNote: `${trimNote}Compressed to ${targetKbps} kbps MP3`,
           };
         }
       }

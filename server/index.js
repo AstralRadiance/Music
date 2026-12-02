@@ -507,6 +507,7 @@ export function createMusicApiApp() {
       genre: rec.genre,
       subGenres: normalizeSubGenresServer(rec.subGenres),
       description: rec.description,
+      lyrics: typeof rec.lyrics === 'string' ? rec.lyrics : '',
       uploaderId: rec.uploaderId,
       uploaderUsername: rec.uploaderUsername,
       allowedEditors: rec.allowedEditors || [],
@@ -588,6 +589,25 @@ export function createMusicApiApp() {
       id: u.id,
       username: u.username,
       ...(avatarUrl ? { avatarUrl } : {}),
+      bio: typeof u.bio === 'string' ? u.bio : '',
+      ...(u.pinnedTrackId ? { pinnedTrackId: u.pinnedTrackId } : {}),
+      favouriteTrackIds: Array.isArray(u.favouriteTrackIds)
+        ? u.favouriteTrackIds
+        : [],
+      createdAt: u.createdAt,
+    };
+  }
+
+  function serializePublicUserProfile(u) {
+    const avatarUrl = u.storedAvatarFile
+      ? `./uploads/${u.storedAvatarFile}`
+      : u.avatarDataUrl || undefined;
+    return {
+      id: u.id,
+      username: u.username,
+      ...(avatarUrl ? { avatarUrl } : {}),
+      bio: typeof u.bio === 'string' ? u.bio : '',
+      ...(u.pinnedTrackId ? { pinnedTrackId: u.pinnedTrackId } : {}),
       createdAt: u.createdAt,
     };
   }
@@ -612,6 +632,58 @@ export function createMusicApiApp() {
       }
     }
     res.json({ avatars });
+  });
+
+  app.get('/api/users/profiles', (_req, res) => {
+    const sorted = [...(db.users || [])].sort(
+      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+    );
+    res.json({
+      profiles: sorted.map((u) => serializePublicUserProfile(u)),
+    });
+  });
+
+  app.put('/api/auth/profile', (req, res) => {
+    const user = getSessionUser(req);
+    if (!user) {
+      return res
+        .status(401)
+        .json({ error: 'Please sign in to edit your profile.' });
+    }
+    if (typeof req.body?.bio === 'string') {
+      user.bio = req.body.bio.trim().slice(0, 280);
+    }
+    if (parseMaybeBool(req.body?.clearPinnedTrack) === true) {
+      user.pinnedTrackId = null;
+    } else if (typeof req.body?.pinnedTrackId === 'string') {
+      user.pinnedTrackId = req.body.pinnedTrackId.trim() || null;
+    }
+    saveDb();
+    res.json({ user: serializeUser(user) });
+  });
+
+  app.put('/api/auth/favourites', (req, res) => {
+    const user = getSessionUser(req);
+    if (!user) {
+      return res
+        .status(401)
+        .json({ error: 'Please sign in to sync favourites.' });
+    }
+    const raw = Array.isArray(req.body?.favouriteTrackIds)
+      ? req.body.favouriteTrackIds
+      : [];
+    const seen = new Set();
+    const cleaned = [];
+    for (const item of raw) {
+      const id = String(item || '').trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      cleaned.push(id);
+      if (cleaned.length >= 2000) break;
+    }
+    user.favouriteTrackIds = cleaned;
+    saveDb();
+    res.json({ favouriteTrackIds: cleaned });
   });
 
   app.get('/api/auth/me', (req, res) => {
@@ -783,6 +855,7 @@ export function createMusicApiApp() {
         genre: String(req.body?.genre || '').trim() || 'Cosmic',
         subGenres: parsedSubGenres,
         description: String(req.body?.description || '').trim(),
+        lyrics: String(req.body?.lyrics || '').slice(0, 20000),
         uploaderId: user.id,
         uploaderUsername: user.username,
         allowedEditors: parsedEditors,
@@ -891,6 +964,9 @@ export function createMusicApiApp() {
     }
     if (typeof req.body?.description === 'string') {
       rec.description = req.body.description.trim();
+    }
+    if (typeof req.body?.lyrics === 'string') {
+      rec.lyrics = req.body.lyrics.slice(0, 20000);
     }
 
     if (uploadedAudio) {
@@ -1742,19 +1818,77 @@ export function createMusicApiApp() {
     res.json({ deleted: true });
   });
 
-  app.get('/api/stream/queue', (_req, res) => {
-    const q = db.globalStreamQueue || {
-      queueTrackIds: [],
-      startedAtMs: 0,
-      updatedBy: 'System',
-      updatedAt: new Date().toISOString(),
+  function ensureGlobalStreamHub() {
+    if (!db.globalStreamQueue || typeof db.globalStreamQueue !== 'object') {
+      db.globalStreamQueue = {
+        queueTrackIds: [],
+        startedAtMs: 0,
+        updatedBy: 'System',
+        updatedAt: new Date().toISOString(),
+        chatMessages: [],
+        recentReactions: [],
+        activeListeners: {},
+        voteRoundKey: '',
+        nextSongVotes: {},
+        lockedRoundKey: '',
+      };
+    }
+    const q = db.globalStreamQueue;
+    if (!Array.isArray(q.queueTrackIds)) q.queueTrackIds = [];
+    if (!Array.isArray(q.chatMessages)) q.chatMessages = [];
+    if (!Array.isArray(q.recentReactions)) q.recentReactions = [];
+    if (!q.activeListeners || typeof q.activeListeners !== 'object') {
+      q.activeListeners = {};
+    }
+    if (!q.nextSongVotes || typeof q.nextSongVotes !== 'object') {
+      q.nextSongVotes = {};
+    }
+    if (typeof q.voteRoundKey !== 'string') q.voteRoundKey = '';
+    if (typeof q.lockedRoundKey !== 'string') q.lockedRoundKey = '';
+    return q;
+  }
+
+  function pruneAndSerializeGlobalStreamHub() {
+    const q = ensureGlobalStreamHub();
+    const nowMs = Date.now();
+    const nextListeners = {};
+    for (const [cid, entry] of Object.entries(q.activeListeners || {})) {
+      if (
+        entry &&
+        typeof entry === 'object' &&
+        Number(entry.lastSeenMs || 0) > nowMs - 25000
+      ) {
+        nextListeners[cid] = entry;
+      }
+    }
+    q.activeListeners = nextListeners;
+    q.recentReactions = (q.recentReactions || [])
+      .filter((r) => Number(r?.createdAtMs || 0) > nowMs - 25000)
+      .slice(-40);
+    q.chatMessages = (q.chatMessages || []).slice(-80);
+
+    return {
+      queueTrackIds: Array.isArray(q.queueTrackIds) ? q.queueTrackIds : [],
+      startedAtMs: Number(q.startedAtMs || 0),
+      updatedBy: String(q.updatedBy || 'Developer'),
+      updatedAt: String(q.updatedAt || new Date().toISOString()),
+      chatMessages: q.chatMessages,
+      recentReactions: q.recentReactions,
+      activeListeners: Object.values(q.activeListeners),
+      voteRoundKey: q.voteRoundKey || '',
+      nextSongVotes: { ...(q.nextSongVotes || {}) },
+      lockedRoundKey: q.lockedRoundKey || '',
     };
+  }
+
+  app.get('/api/stream/queue', (_req, res) => {
+    const hub = pruneAndSerializeGlobalStreamHub();
     res.json({
       queue: {
-        queueTrackIds: Array.isArray(q.queueTrackIds) ? q.queueTrackIds : [],
-        startedAtMs: Number(q.startedAtMs || 0),
-        updatedBy: String(q.updatedBy || 'Developer'),
-        updatedAt: String(q.updatedAt || new Date().toISOString()),
+        queueTrackIds: hub.queueTrackIds,
+        startedAtMs: hub.startedAtMs,
+        updatedBy: hub.updatedBy,
+        updatedAt: hub.updatedAt,
       },
     });
   });
@@ -1777,14 +1911,204 @@ export function createMusicApiApp() {
     const startedAtMs = Math.max(0, Math.round(Number(req.body?.startedAtMs || 0)));
     const updatedBy = String(req.body?.updatedBy || '').trim() || 'Developer';
 
-    db.globalStreamQueue = {
-      queueTrackIds: rawIds,
-      startedAtMs: rawIds.length > 0 ? startedAtMs : 0,
-      updatedBy,
-      updatedAt: new Date().toISOString(),
-    };
+    const q = ensureGlobalStreamHub();
+    q.queueTrackIds = rawIds;
+    q.startedAtMs = rawIds.length > 0 ? startedAtMs : 0;
+    q.updatedBy = updatedBy;
+    q.updatedAt = new Date().toISOString();
     saveDb();
-    res.json({ queue: db.globalStreamQueue });
+    res.json({
+      queue: {
+        queueTrackIds: q.queueTrackIds,
+        startedAtMs: q.startedAtMs,
+        updatedBy: q.updatedBy,
+        updatedAt: q.updatedAt,
+      },
+    });
+  });
+
+  app.get('/api/stream/hub', (_req, res) => {
+    res.json({ hub: pruneAndSerializeGlobalStreamHub() });
+  });
+
+  app.post('/api/stream/heartbeat', (req, res) => {
+    const q = ensureGlobalStreamHub();
+    const clientId = String(req.body?.clientId || '')
+      .trim()
+      .slice(0, 64);
+    const leaving = parseMaybeBool(req.body?.leaving) === true;
+    if (clientId) {
+      if (leaving) {
+        delete q.activeListeners[clientId];
+      } else {
+        const sessionUser = getSessionUser(req);
+        const serializedSession = sessionUser ? serializeUser(sessionUser) : null;
+        const username =
+          serializedSession?.username ||
+          String(req.body?.username || '').trim().slice(0, 24) ||
+          undefined;
+        const avatarUrl =
+          serializedSession?.avatarUrl ||
+          String(req.body?.avatarUrl || '').trim() ||
+          undefined;
+        q.activeListeners[clientId] = {
+          clientId,
+          ...(username ? { username } : {}),
+          ...(avatarUrl ? { avatarUrl } : {}),
+          tunedIn: parseMaybeBool(req.body?.tunedIn) !== false,
+          lastSeenMs: Date.now(),
+        };
+      }
+    }
+    res.json({ hub: pruneAndSerializeGlobalStreamHub() });
+  });
+
+  app.post('/api/stream/chat', (req, res) => {
+    const body = String(req.body?.body || '')
+      .trim()
+      .slice(0, 280);
+    if (!body) {
+      return res.status(400).json({ error: 'Chat message cannot be empty.' });
+    }
+    const q = ensureGlobalStreamHub();
+    const user = getSessionUser(req);
+    const serialized = user ? serializeUser(user) : null;
+    const clientId = String(req.body?.clientId || 'anon')
+      .trim()
+      .slice(0, 32);
+    const guestName =
+      String(req.body?.guestName || '')
+        .trim()
+        .slice(0, 24) || 'Stargazer';
+
+    const msg = {
+      id: `gmsg-${crypto.randomBytes(6).toString('hex')}`,
+      authorId: serialized ? serialized.id : `guest:${clientId}`,
+      authorUsername: serialized ? serialized.username : guestName,
+      ...(serialized?.avatarUrl ? { avatarUrl: serialized.avatarUrl } : {}),
+      isGuest: !serialized,
+      body,
+      createdAt: new Date().toISOString(),
+    };
+    q.chatMessages.push(msg);
+    q.chatMessages = q.chatMessages.slice(-80);
+    saveDb();
+    res.status(201).json({ hub: pruneAndSerializeGlobalStreamHub() });
+  });
+
+  app.delete('/api/stream/chat', (req, res) => {
+    const devCheck = checkDevHeader(req, res);
+    if (devCheck.handled) return;
+    const isDev = devCheck.valid;
+    const user = getSessionUser(req);
+    const clearAll = parseMaybeBool(req.body?.clearAll) === true;
+    const messageId = String(req.body?.messageId || '').trim();
+    const q = ensureGlobalStreamHub();
+
+    if (clearAll) {
+      if (!isDev) {
+        return res
+          .status(403)
+          .json({ error: 'Developer Mode required to clear Global Stream chat.' });
+      }
+      q.chatMessages = [];
+      saveDb();
+      return res.json({ hub: pruneAndSerializeGlobalStreamHub() });
+    }
+
+    q.chatMessages = q.chatMessages.filter((m) => {
+      if (m.id !== messageId) return true;
+      if (isDev || (user && m.authorId === user.id)) return false;
+      return true;
+    });
+    saveDb();
+    res.json({ hub: pruneAndSerializeGlobalStreamHub() });
+  });
+
+  app.post('/api/stream/reaction', (req, res) => {
+    const q = ensureGlobalStreamHub();
+    const emoji = String(req.body?.emoji || '✨')
+      .trim()
+      .slice(0, 8);
+    const user = getSessionUser(req);
+    const username =
+      user?.username ||
+      String(req.body?.username || '')
+        .trim()
+        .slice(0, 24) ||
+      undefined;
+    q.recentReactions.push({
+      id: `rxn-${crypto.randomBytes(5).toString('hex')}`,
+      emoji: emoji || '✨',
+      ...(username ? { username } : {}),
+      createdAtMs: Date.now(),
+    });
+    q.recentReactions = q.recentReactions.slice(-40);
+    res.json({ hub: pruneAndSerializeGlobalStreamHub() });
+  });
+
+  app.post('/api/stream/vote', (req, res) => {
+    const q = ensureGlobalStreamHub();
+    const clientId = String(req.body?.clientId || '')
+      .trim()
+      .slice(0, 64);
+    const roundKey = String(req.body?.roundKey || '')
+      .trim()
+      .slice(0, 140);
+    const trackId = String(req.body?.trackId || '').trim();
+    if (!clientId || !roundKey) {
+      return res.status(400).json({ error: 'Invalid vote parameters.' });
+    }
+    if (q.voteRoundKey !== roundKey) {
+      q.voteRoundKey = roundKey;
+      q.nextSongVotes = {};
+    }
+    if (!trackId || q.nextSongVotes[clientId] === trackId) {
+      delete q.nextSongVotes[clientId];
+    } else {
+      q.nextSongVotes[clientId] = trackId;
+    }
+    saveDb();
+    res.json({ hub: pruneAndSerializeGlobalStreamHub() });
+  });
+
+  app.post('/api/stream/promote-winner', (req, res) => {
+    const q = ensureGlobalStreamHub();
+    const roundKey = String(req.body?.roundKey || '').trim();
+    const currentTrackId = String(req.body?.currentTrackId || '').trim();
+    const currentStartedAtMs = Math.max(
+      0,
+      Math.round(Number(req.body?.currentStartedAtMs || 0))
+    );
+    const candidateIds = Array.isArray(req.body?.candidateIds)
+      ? req.body.candidateIds.map((id) => String(id || '').trim()).filter(Boolean)
+      : [];
+
+    if (!roundKey || q.lockedRoundKey === roundKey || q.voteRoundKey !== roundKey) {
+      return res.json({ hub: pruneAndSerializeGlobalStreamHub() });
+    }
+
+    let winner = null;
+    let bestCount = 0;
+    for (const cand of candidateIds) {
+      const cnt = Object.values(q.nextSongVotes || {}).filter(
+        (v) => v === cand
+      ).length;
+      if (cnt > bestCount) {
+        bestCount = cnt;
+        winner = cand;
+      }
+    }
+
+    if (winner && bestCount > 0 && currentTrackId) {
+      q.queueTrackIds = [currentTrackId, winner];
+      q.startedAtMs = currentStartedAtMs;
+      q.updatedBy = 'Community Vote';
+      q.updatedAt = new Date().toISOString();
+      q.lockedRoundKey = roundKey;
+      saveDb();
+    }
+    res.json({ hub: pruneAndSerializeGlobalStreamHub() });
   });
 
   return app;

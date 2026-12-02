@@ -42,6 +42,7 @@ interface MusicRequestsPageProps {
   onDeleteRequest: (requestId: string, asDev: boolean) => Promise<void>;
   onUploadForRequest: (request: MusicRequest) => void;
   onPlayToggleTrack: (track: Track) => void;
+  onOpenUserProfile?: (username: string) => void;
   onRequireAuth: () => void;
 }
 
@@ -73,6 +74,7 @@ export const MusicRequestsPage: React.FC<MusicRequestsPageProps> = ({
   onDeleteRequest,
   onUploadForRequest,
   onPlayToggleTrack,
+  onOpenUserProfile,
   onRequireAuth,
 }) => {
   const [formOpen, setFormOpen] = useState(false);
@@ -451,16 +453,28 @@ export const MusicRequestsPage: React.FC<MusicRequestsPageProps> = ({
                       />
                       <span>
                         Requested by{' '}
-                        <strong className="text-purple-100">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenUserProfile?.(req.requesterUsername)
+                          }
+                          className="font-bold text-purple-100 hover:text-sky-200 hover:underline"
+                        >
                           @{req.requesterUsername}
-                        </strong>{' '}
+                        </button>{' '}
                         · {formatRelativeDate(req.createdAt)}
                       </span>
                     </span>
                     {req.status === 'added' && req.fulfilledByUsername && (
-                      <span className="text-emerald-300/90">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenUserProfile?.(req.fulfilledByUsername!)
+                        }
+                        className="text-emerald-300/90 hover:text-emerald-100 hover:underline"
+                      >
                         Added by @{req.fulfilledByUsername}
-                      </span>
+                      </button>
                     )}
                   </div>
 

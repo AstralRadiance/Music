@@ -6,6 +6,18 @@ export interface User {
   id: string;
   username: string;
   avatarUrl?: string;
+  bio?: string;
+  pinnedTrackId?: string;
+  favouriteTrackIds?: string[];
+  createdAt: string;
+}
+
+export interface PublicUserProfile {
+  id: string;
+  username: string;
+  avatarUrl?: string;
+  bio: string;
+  pinnedTrackId?: string;
   createdAt: string;
 }
 
@@ -13,6 +25,12 @@ export interface UpdateProfilePictureInput {
   avatarFile?: File | null;
   avatarDataUrl?: string | null;
   removeAvatar?: boolean;
+}
+
+export interface UpdateUserProfileInput {
+  bio?: string;
+  pinnedTrackId?: string | null;
+  clearPinnedTrack?: boolean;
 }
 
 export interface AuthSession {
@@ -27,6 +45,7 @@ export interface Track {
   genre: string;
   subGenres: string[];
   description: string;
+  lyrics?: string;
   uploaderId: string;
   uploaderUsername: string;
   allowedEditors: string[];
@@ -50,6 +69,7 @@ export interface UploadTrackInput {
   genre: string;
   subGenres?: string[];
   description: string;
+  lyrics?: string;
   audioFile: File;
   coverFile?: File | null;
   duration: number;
@@ -63,6 +83,7 @@ export interface UpdateTrackInput {
   genre: string;
   subGenres?: string[];
   description?: string;
+  lyrics?: string;
   audioFile?: File | null;
   duration?: number;
   coverFile?: File | null;
@@ -222,11 +243,45 @@ export interface CreatePatchNoteInput {
   authorUsername?: string;
 }
 
+export interface GlobalStreamChatMessage {
+  id: string;
+  authorId: string;
+  authorUsername: string;
+  avatarUrl?: string;
+  isGuest?: boolean;
+  body: string;
+  createdAt: string;
+}
+
+export interface GlobalStreamReaction {
+  id: string;
+  emoji: string;
+  username?: string;
+  createdAtMs: number;
+}
+
+export interface GlobalStreamListenerPresence {
+  clientId: string;
+  username?: string;
+  avatarUrl?: string;
+  tunedIn: boolean;
+  lastSeenMs: number;
+}
+
 export interface GlobalStreamQueueState {
   queueTrackIds: string[];
   startedAtMs: number;
   updatedBy: string;
   updatedAt: string;
+}
+
+export interface GlobalStreamHubState extends GlobalStreamQueueState {
+  chatMessages: GlobalStreamChatMessage[];
+  recentReactions: GlobalStreamReaction[];
+  activeListeners: GlobalStreamListenerPresence[];
+  voteRoundKey: string;
+  nextSongVotes: Record<string, string>;
+  lockedRoundKey: string;
 }
 
 export interface MusicBackend {
@@ -236,7 +291,10 @@ export interface MusicBackend {
   login(username: string, password: string): Promise<AuthSession>;
   logout(): Promise<void>;
   updateProfilePicture(input: UpdateProfilePictureInput): Promise<User>;
+  updateUserProfile(input: UpdateUserProfileInput): Promise<User>;
+  syncUserFavourites(favouriteTrackIds: string[]): Promise<string[]>;
   listUserAvatars(): Promise<Record<string, string>>;
+  listPublicUserProfiles(): Promise<PublicUserProfile[]>;
 
   listTracks(): Promise<Track[]>;
   uploadTrack(input: UploadTrackInput): Promise<Track>;
@@ -315,5 +373,38 @@ export interface MusicBackend {
     devPasscode: string,
     updatedBy?: string
   ): Promise<GlobalStreamQueueState>;
+  getGlobalStreamHub(): Promise<GlobalStreamHubState>;
+  heartbeatGlobalStreamListener(input: {
+    clientId: string;
+    username?: string | null;
+    avatarUrl?: string | null;
+    tunedIn: boolean;
+    leaving?: boolean;
+  }): Promise<GlobalStreamHubState>;
+  postGlobalStreamChat(input: {
+    clientId: string;
+    body: string;
+    guestName?: string;
+  }): Promise<GlobalStreamHubState>;
+  deleteGlobalStreamChatMessage(
+    messageId: string | null,
+    options?: { devPasscode?: string; clearAll?: boolean }
+  ): Promise<GlobalStreamHubState>;
+  sendGlobalStreamReaction(input: {
+    clientId: string;
+    emoji: string;
+    username?: string | null;
+  }): Promise<GlobalStreamHubState>;
+  voteGlobalStreamNextSong(input: {
+    clientId: string;
+    roundKey: string;
+    trackId: string;
+  }): Promise<GlobalStreamHubState>;
+  promoteGlobalStreamDemocracyWinner(input: {
+    roundKey: string;
+    currentTrackId: string;
+    currentStartedAtMs: number;
+    candidateIds: string[];
+  }): Promise<GlobalStreamHubState>;
 }
 

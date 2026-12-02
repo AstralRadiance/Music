@@ -51,6 +51,7 @@ interface NavbarProps {
   currentUser: User | null;
   onOpenAuth: () => void;
   onOpenProfilePicture: () => void;
+  onOpenMyProfile?: () => void;
   onLogout: () => void;
   onOpenUpload: () => void;
   onOpenEditPermissions: () => void;
@@ -69,6 +70,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   currentUser,
   onOpenAuth,
   onOpenProfilePicture,
+  onOpenMyProfile,
   onLogout,
   onOpenUpload,
   onOpenEditPermissions,
@@ -670,7 +672,21 @@ export const Navbar: React.FC<NavbarProps> = ({
                   </span>
                 </button>
 
-                {/* 2. Change Profile Picture (when signed in) */}
+                {/* 2. Stargazer Profile & Badges (when signed in) */}
+                {currentUser && onOpenMyProfile && (
+                  <button
+                    type="button"
+                    onClick={() => runMenuChoice(onOpenMyProfile)}
+                    className="flex w-full items-center justify-between rounded-xl border border-sky-400/30 bg-sky-500/15 px-3.5 py-2.5 text-left text-xs font-semibold text-sky-100 transition hover:border-sky-300/60 hover:bg-sky-500/25 hover:text-white"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Sparkles className="h-4 w-4 shrink-0 text-amber-300" />
+                      <span>My Stargazer Profile &amp; Badges</span>
+                    </span>
+                  </button>
+                )}
+
+                {/* 2a. Change Profile Picture (when signed in) */}
                 {currentUser && (
                   <button
                     type="button"
@@ -727,7 +743,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     <span>Patch Notes & Changelog</span>
                   </span>
                   <span className="rounded-full bg-fuchsia-500/20 px-2 py-0.5 text-[10px] font-bold text-fuchsia-200">
-                    v2.0
+                    v2.1
                   </span>
                 </button>
 

@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -17,6 +17,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Share2,
   ShieldAlert,
   Shuffle,
   Sparkles,
@@ -36,6 +37,10 @@ import {
   User,
 } from '../types';
 import { formatDuration, generateGalaxyCoverSvg } from '../utils/galaxyArt';
+import {
+  buildDeepLinkUrl,
+  copyShareUrlToClipboard,
+} from '../utils/lyricsAndShare';
 import { UserAvatar } from './UserAvatar';
 import {
   canUserEditPlaylist,
@@ -68,6 +73,8 @@ interface PlaylistViewProps {
     trackIds: string[],
     semiPlaylistId?: string | null
   ) => Promise<void>;
+  initialSelectedPlaylistId?: string | null;
+  onOpenUserProfile?: (username: string) => void;
   onRequireAuth: () => void;
 }
 
@@ -87,11 +94,20 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
   onRemoveTrack,
   onDeletePlaylist,
   onAddTracksToPlaylist,
+  initialSelectedPlaylistId = null,
+  onOpenUserProfile,
   onRequireAuth,
 }) => {
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(
-    playlists[0]?.id || null
+    initialSelectedPlaylistId || playlists[0]?.id || null
   );
+  const [copiedPlaylistLink, setCopiedPlaylistLink] = useState(false);
+
+  useEffect(() => {
+    if (initialSelectedPlaylistId) {
+      setSelectedPlaylistId(initialSelectedPlaylistId);
+    }
+  }, [initialSelectedPlaylistId]);
 
   // Create Playlist state
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -1098,9 +1114,15 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
                                 ? 'Public Playlist'
                                 : 'Personal / Shared'}
                             </span>
-                            <span className="text-xs text-purple-300/70">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenUserProfile?.(activePlaylist.ownerUsername)
+                              }
+                              className="text-xs text-purple-300/80 hover:text-sky-300 hover:underline"
+                            >
                               by @{activePlaylist.ownerUsername}
-                            </span>
+                            </button>
                             {(activePlaylist.allowAnyoneToEdit ||
                               (activePlaylist.allowedEditors &&
                                 activePlaylist.allowedEditors.length > 0)) && (
@@ -1163,6 +1185,36 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
                         >
                           <Shuffle className="h-4 w-4 text-sky-300" />
                           <span>Shuffle</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const ok = await copyShareUrlToClipboard(
+                              buildDeepLinkUrl({ playlistId: activePlaylist.id })
+                            );
+                            if (ok) {
+                              setCopiedPlaylistLink(true);
+                              window.setTimeout(
+                                () => setCopiedPlaylistLink(false),
+                                2000
+                              );
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-purple-300/30 bg-[#120c31]/80 px-3.5 py-2 text-xs font-semibold text-sky-200 hover:border-sky-400/50 hover:text-white sm:text-sm"
+                          title="Copy Shareable Playlist Deep Link (?playlist=...)"
+                        >
+                          {copiedPlaylistLink ? (
+                            <>
+                              <Check className="h-4 w-4 text-emerald-300" />
+                              <span className="text-emerald-200">Link Copied!</span>
+                            </>
+                          ) : (
+                            <>
+                              <Share2 className="h-4 w-4" />
+                              <span>Share</span>
+                            </>
+                          )}
                         </button>
 
                         {access.canEdit && (
