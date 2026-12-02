@@ -53,6 +53,7 @@ interface DbTrackRow {
   uploader_username: string;
   allowed_editors?: string[];
   allow_anyone_to_edit?: boolean;
+  exclude_from_global_stream?: boolean;
   audio_url: string;
   cover_url: string | null;
   file_name: string;
@@ -248,6 +249,7 @@ export class SupabaseBackend implements MusicBackend {
         uploaderUsername: row.uploader_username,
         allowedEditors: row.allowed_editors || [],
         allowAnyoneToEdit: Boolean(row.allow_anyone_to_edit),
+        excludeFromGlobalStream: Boolean(row.exclude_from_global_stream),
         audioUrl: resolveSupabaseAudioUrl(row.audio_url),
         coverUrl: row.cover_url || undefined,
         fileName: row.file_name,
@@ -323,6 +325,7 @@ export class SupabaseBackend implements MusicBackend {
       uploaderUsername: row.uploader_username,
       allowedEditors: row.allowed_editors || [],
       allowAnyoneToEdit: Boolean(row.allow_anyone_to_edit),
+      excludeFromGlobalStream: Boolean(row.exclude_from_global_stream),
       audioUrl: row.audio_url,
       coverUrl: row.cover_url || undefined,
       fileName: row.file_name,
@@ -415,6 +418,10 @@ export class SupabaseBackend implements MusicBackend {
       p_duration:
         typeof input.duration === 'number' && input.duration > 0
           ? input.duration
+          : null,
+      p_exclude_from_global_stream:
+        typeof input.excludeFromGlobalStream === 'boolean'
+          ? input.excludeFromGlobalStream
           : null,
     });
 

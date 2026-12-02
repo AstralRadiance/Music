@@ -271,13 +271,18 @@ export const App: React.FC = () => {
 
     const syncTick = () => {
       const snap = computeGlobalSyncedStreamState(tracks, Date.now() + clockOffsetMs);
-      if (!snap) return;
+      if (!snap) {
+        setIsPlaying(false);
+        setStreamMode('none');
+        return;
+      }
       if (snap.currentTrack.id !== currentTrackId) {
         setCurrentTrackId(snap.currentTrack.id);
         setForcedSeek({ sec: snap.offsetSec, token: Date.now() });
       }
     };
 
+    syncTick();
     const interval = window.setInterval(syncTick, 400);
     return () => window.clearInterval(interval);
   }, [streamMode, isPlaying, tracks, clockOffsetMs, currentTrackId]);
@@ -406,10 +411,13 @@ export const App: React.FC = () => {
     customToast?: string
   ): Promise<Track> => {
     if (!backend) throw new Error('Backend not ready.');
+    const needsDevPasscode =
+      Boolean(devPasscode) &&
+      (asDevMode || typeof input.excludeFromGlobalStream === 'boolean');
     const updated = await backend.updateTrack(
       trackId,
       input,
-      asDevMode && devPasscode ? { devPasscode } : undefined
+      needsDevPasscode && devPasscode ? { devPasscode } : undefined
     );
     setTracks((prev) => prev.map((t) => (t.id === trackId ? updated : t)));
     setEditingTarget((prev) =>
@@ -508,6 +516,44 @@ export const App: React.FC = () => {
       pushToast('Developer Mode: Track deleted from the page.');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Developer delete failed.', 'error');
+    }
+  };
+
+  const handleToggleGlobalStreamExclusionAsDev = async (targetTrack: Track) => {
+    if (!backend || !devPasscode) return;
+    const nextExclude = !targetTrack.excludeFromGlobalStream;
+    try {
+      const updated = await backend.updateTrack(
+        targetTrack.id,
+        {
+          title: targetTrack.title,
+          artist: targetTrack.artist,
+          genre: targetTrack.genre,
+          description: targetTrack.description,
+          excludeFromGlobalStream: nextExclude,
+        },
+        { devPasscode }
+      );
+      setTracks((prev) =>
+        prev.map((t) => (t.id === targetTrack.id ? updated : t))
+      );
+      setEditingTarget((prev) =>
+        prev && prev.track.id === targetTrack.id
+          ? { ...prev, track: updated }
+          : prev
+      );
+      pushToast(
+        nextExclude
+          ? `Developer Mode: "${updated.title}" will never appear on the Global Stream.`
+          : `Developer Mode: "${updated.title}" restored to the Global Stream.`
+      );
+    } catch (err) {
+      pushToast(
+        err instanceof Error
+          ? err.message
+          : 'Could not update Global Stream visibility.',
+        'error'
+      );
     }
   };
 
@@ -644,7 +690,13 @@ export const App: React.FC = () => {
   const handleTuneInGlobalStream = useCallback(() => {
     if (tracks.length === 0) return;
     const snap = computeGlobalSyncedStreamState(tracks, Date.now() + clockOffsetMs);
-    if (!snap) return;
+    if (!snap) {
+      pushToast(
+        'No tracks are currently enabled for the Global Live Stream.',
+        'error'
+      );
+      return;
+    }
     setStreamMode('global-synced');
     setShuffle(false);
     setCurrentTrackId(snap.currentTrack.id);
@@ -1208,6 +1260,10 @@ export const App: React.FC = () => {
               isPlaying={isPlaying}
               currentTrackId={currentTrackId}
               disabledTrackIds={disabledTrackIds}
+              isDevMode={isDevMode}
+              onToggleTrackGlobalStreamAsDev={
+                handleToggleGlobalStreamExclusionAsDev
+              }
               onTuneInGlobalStream={handleTuneInGlobalStream}
               onStopStream={() => {
                 setIsPlaying(false);
@@ -1812,6 +1868,7 @@ export const App: React.FC = () => {
         onLockDevMode={handleLockDevMode}
         onEditTrackAsDev={(track) => setEditingTarget({ track, asDevMode: true })}
         onDeleteTrackAsDev={handleDeleteAsDeveloper}
+        onToggleTrackGlobalStreamAsDev={handleToggleGlobalStreamExclusionAsDev}
         onDeleteUserAsDev={handleDeleteUserAsDeveloper}
         onRestoreStarterTracks={handleRestoreStarterTracks}
         onApplyCloudConfig={handleApplyCloudConfig}

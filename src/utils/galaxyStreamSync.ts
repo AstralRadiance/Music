@@ -1,4 +1,4 @@
-import { Playlist, Track } from '../types';
+import type { Playlist, Track } from '../types';
 
 export interface GlobalStreamSnapshot {
   currentTrack: Track;
@@ -45,9 +45,10 @@ export function computeGlobalSyncedStreamState(
   tracks: Track[],
   nowMs: number
 ): GlobalStreamSnapshot | null {
-  if (tracks.length === 0) return null;
+  const eligibleTracks = tracks.filter((t) => !t.excludeFromGlobalStream);
+  if (eligibleTracks.length === 0) return null;
 
-  const canonical = [...tracks].sort((a, b) => {
+  const canonical = [...eligibleTracks].sort((a, b) => {
     const timeDiff = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
     if (timeDiff !== 0) return timeDiff;
     return a.id.localeCompare(b.id);

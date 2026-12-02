@@ -148,6 +148,12 @@ export class ApiBackend implements MusicBackend {
       if (typeof input.allowAnyoneToEdit === 'boolean') {
         form.append('allowAnyoneToEdit', String(input.allowAnyoneToEdit));
       }
+      if (typeof input.excludeFromGlobalStream === 'boolean') {
+        form.append(
+          'excludeFromGlobalStream',
+          String(input.excludeFromGlobalStream)
+        );
+      }
       if (input.audioFile) {
         form.append('audio', input.audioFile);
       }
@@ -164,6 +170,7 @@ export class ApiBackend implements MusicBackend {
         removeCover: input.removeCover,
         allowedEditors: input.allowedEditors,
         allowAnyoneToEdit: input.allowAnyoneToEdit,
+        excludeFromGlobalStream: input.excludeFromGlobalStream,
       });
     }
 

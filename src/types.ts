@@ -23,6 +23,7 @@ export interface Track {
   uploaderUsername: string;
   allowedEditors: string[];
   allowAnyoneToEdit: boolean;
+  excludeFromGlobalStream?: boolean;
   audioUrl: string;
   coverUrl?: string;
   fileName: string;
@@ -58,6 +59,7 @@ export interface UpdateTrackInput {
   removeCover?: boolean;
   allowedEditors?: string[];
   allowAnyoneToEdit?: boolean;
+  excludeFromGlobalStream?: boolean;
 }
 
 export interface SemiPlaylist {
