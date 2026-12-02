@@ -527,6 +527,72 @@ test('Astral Radiance Music API — accounts, uploads, cover art, edit permissio
   assert.equal(shrunkTrack.fileSize, 2048);
   assert.notEqual(shrunkTrack.audioUrl, highTrack.audioUrl);
 
+  // 10d. Developer-only Global Stream exclusion (excludeFromGlobalStream)
+  // Even the uploader cannot toggle excludeFromGlobalStream without Developer Mode passcode
+  const nonDevExcludeRes = await fetch(`${baseUrl}/api/tracks/${shrunkTrack.id}`, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${charlie2.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      title: shrunkTrack.title,
+      artist: shrunkTrack.artist,
+      genre: shrunkTrack.genre,
+      excludeFromGlobalStream: true,
+    }),
+  });
+  assert.equal(nonDevExcludeRes.status, 403);
+
+  // Developer Mode passcode CAN exclude track from Global Live Stream
+  const devExcludeRes = await fetch(`${baseUrl}/api/tracks/${shrunkTrack.id}`, {
+    method: 'PATCH',
+    headers: {
+      'X-Dev-Passcode': unitTestDevSecret,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      title: shrunkTrack.title,
+      artist: shrunkTrack.artist,
+      genre: shrunkTrack.genre,
+      excludeFromGlobalStream: true,
+    }),
+  });
+  assert.equal(devExcludeRes.status, 200);
+  const { track: excludedTrack } = await devExcludeRes.json();
+  assert.equal(excludedTrack.excludeFromGlobalStream, true);
+
+  // Verify computeGlobalSyncedStreamState NEVER selects or queues excluded tracks across cycles
+  const { computeGlobalSyncedStreamState } = await import(
+    '../src/utils/galaxyStreamSync.ts'
+  );
+  const catalogRes = await (await fetch(`${baseUrl}/api/tracks`)).json();
+  for (let step = 0; step < 200; step++) {
+    const snap = computeGlobalSyncedStreamState(
+      catalogRes.tracks,
+      1_790_000_000_000 + step * 7_000
+    );
+    assert.ok(snap, 'Global stream should stay active while non-excluded tracks exist');
+    assert.notEqual(
+      snap.currentTrack.id,
+      excludedTrack.id,
+      'Excluded track must never play on Global Stream'
+    );
+    assert.equal(
+      snap.upNextTracks.some((t) => t.id === excludedTrack.id),
+      false,
+      'Excluded track must never appear in Global Stream Up Next queue'
+    );
+  }
+  assert.equal(
+    computeGlobalSyncedStreamState(
+      catalogRes.tracks.map((t) => ({ ...t, excludeFromGlobalStream: true })),
+      1_790_000_000_000
+    ),
+    null,
+    'Returns null cleanly when every track is excluded from Global Stream'
+  );
+
   // 11. MP3 compression playability & audible-signal regression tests across all presets/rates
   const { Mp3Encoder } = await import('@breezystack/lamejs');
   const {

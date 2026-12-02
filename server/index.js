@@ -455,6 +455,7 @@ export function createMusicApiApp() {
       uploaderUsername: rec.uploaderUsername,
       allowedEditors: rec.allowedEditors || [],
       allowAnyoneToEdit: Boolean(rec.allowAnyoneToEdit),
+      excludeFromGlobalStream: Boolean(rec.excludeFromGlobalStream),
       audioUrl: `./uploads/${rec.storedAudioFile}`,
       coverUrl: rec.storedCoverFile ? `./uploads/${rec.storedCoverFile}` : undefined,
       fileName: rec.fileName,
@@ -733,6 +734,14 @@ export function createMusicApiApp() {
       return res.status(400).json({ error: 'Track title cannot be empty.' });
     }
 
+    const maybeExcludeGlobal = parseMaybeBool(req.body?.excludeFromGlobalStream);
+    if (typeof maybeExcludeGlobal === 'boolean' && !isDev) {
+      cleanupUploaded();
+      return res.status(403).json({
+        error: 'Developer Mode passcode required to change Global Stream visibility.',
+      });
+    }
+
     if (uploadedAudio && rec.fileSize > 0 && uploadedAudio.size >= rec.fileSize) {
       cleanupUploaded();
       return res.status(400).json({
@@ -782,6 +791,9 @@ export function createMusicApiApp() {
       if (typeof maybeAllowAll === 'boolean') {
         rec.allowAnyoneToEdit = maybeAllowAll;
       }
+    }
+    if (isDev && typeof maybeExcludeGlobal === 'boolean') {
+      rec.excludeFromGlobalStream = maybeExcludeGlobal;
     }
     saveDb();
 

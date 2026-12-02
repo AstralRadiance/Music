@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Ban,
   Check,
   ListMusic,
   Pause,
@@ -7,6 +8,7 @@ import {
   Radio,
   RefreshCw,
   Search,
+  ShieldCheck,
   Shuffle,
   Sliders,
   Sparkles,
@@ -32,6 +34,8 @@ interface GalaxyStreamsViewProps {
   isPlaying: boolean;
   currentTrackId: string | null;
   disabledTrackIds: Set<string>;
+  isDevMode?: boolean;
+  onToggleTrackGlobalStreamAsDev?: (track: Track) => Promise<void>;
   onTuneInGlobalStream: () => void;
   onStopStream: () => void;
   onStartPersonalStream: () => void;
@@ -51,6 +55,8 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
   isPlaying,
   currentTrackId,
   disabledTrackIds,
+  isDevMode = false,
+  onToggleTrackGlobalStreamAsDev,
   onTuneInGlobalStream,
   onStopStream,
   onStartPersonalStream,
@@ -67,6 +73,8 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
     computeGlobalSyncedStreamState(tracks, Date.now() + clockOffsetMs)
   );
   const [trackFilter, setTrackFilter] = useState('');
+  const [devGlobalSearch, setDevGlobalSearch] = useState('');
+  const [busyGlobalTrackId, setBusyGlobalTrackId] = useState<string | null>(null);
 
   useEffect(() => {
     const tick = () => {
@@ -160,152 +168,312 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
         </div>
       ) : streamSubTab === 'global' ? (
         /* ================= VERSION 1: GLOBAL SYNCED GALAXY STREAM ================= */
-        <div className="grid gap-6 lg:grid-cols-[1.35fr_1fr]">
-          {liveSnapshot && (
-            <div className="galaxy-glass relative overflow-hidden rounded-3xl p-5 sm:p-8">
-              <div className="pointer-events-none absolute -right-12 -top-12 h-56 w-56 rounded-full bg-sky-500/15 blur-3xl" />
+        <div className="space-y-6">
+          {!liveSnapshot ? (
+            <div className="galaxy-card rounded-3xl p-8 text-center">
+              <Ban className="mx-auto mb-3 h-9 w-9 text-amber-300/80" />
+              <h3 className="font-heading text-lg font-bold text-white">
+                No tracks are currently active on the Global Live Stream
+              </h3>
+              <p className="mt-1 text-xs text-purple-200/75">
+                {isDevMode
+                  ? 'All catalog songs are currently marked Off Global Stream. Re-enable any track below to resume broadcasting!'
+                  : 'Switch to My Personal Stream to listen to your own custom mix anytime.'}
+              </p>
+            </div>
+          ) : (
+            <div className="grid gap-6 lg:grid-cols-[1.35fr_1fr]">
+              <div className="galaxy-glass relative overflow-hidden rounded-3xl p-5 sm:p-8">
+                <div className="pointer-events-none absolute -right-12 -top-12 h-56 w-56 rounded-full bg-sky-500/15 blur-3xl" />
 
-              <div className="relative z-10 space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-2 rounded-full border border-sky-400/45 bg-sky-500/20 px-3 py-1 text-xs font-bold text-sky-100">
-                    <span className="h-2 w-2 animate-ping rounded-full bg-sky-300" />
-                    LIVE ON AIR · SYNCED FOR ALL USERS
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 text-xs text-purple-200/80">
-                    <Users className="h-3.5 w-3.5 text-purple-300" />
-                    Global UTC Broadcast Cycle #{liveSnapshot.cycleNumber % 1000}
-                  </span>
-                </div>
-
-                <div className="flex flex-col items-start gap-5 sm:flex-row sm:items-center">
-                  <img
-                    src={
-                      liveSnapshot.currentTrack.coverUrl ||
-                      generateGalaxyCoverSvg(
-                        `${liveSnapshot.currentTrack.id}:${liveSnapshot.currentTrack.title}:${liveSnapshot.currentTrack.uploaderUsername}`
-                      )
-                    }
-                    alt={liveSnapshot.currentTrack.title}
-                    className={`h-28 w-28 shrink-0 rounded-3xl border border-purple-300/35 object-cover shadow-xl sm:h-36 sm:w-36 ${
-                      isGlobalActive ? 'ring-2 ring-sky-400' : ''
-                    }`}
-                  />
-
-                  <div className="min-w-0 flex-1 space-y-2">
-                    <span className="rounded-full border border-purple-400/30 bg-purple-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-purple-200">
-                      {liveSnapshot.currentTrack.genre || 'Cosmic'}
+                <div className="relative z-10 space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-2 rounded-full border border-sky-400/45 bg-sky-500/20 px-3 py-1 text-xs font-bold text-sky-100">
+                      <span className="h-2 w-2 animate-ping rounded-full bg-sky-300" />
+                      LIVE ON AIR · SYNCED FOR ALL USERS
                     </span>
-                    <h3 className="font-heading break-words text-xl font-bold leading-snug text-white sm:text-2xl">
-                      {liveSnapshot.currentTrack.title}
-                    </h3>
-                    <p className="text-sm text-sky-200/90">
-                      {liveSnapshot.currentTrack.artist} ·{' '}
-                      <span className="text-purple-200/80">
-                        uploaded by @{liveSnapshot.currentTrack.uploaderUsername}
-                      </span>
-                    </p>
-                    {liveSnapshot.currentTrack.description && (
-                      <p className="line-clamp-2 text-xs text-purple-200/70">
-                        {liveSnapshot.currentTrack.description}
-                      </p>
-                    )}
-                  </div>
-                </div>
-
-                {/* Live Broadcast Progress */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs text-purple-200/80">
-                    <span className="font-medium text-sky-200">
-                      Live Broadcast Position
-                    </span>
-                    <span className="tabular-nums">
-                      {formatDuration(liveSnapshot.offsetSec)} /{' '}
-                      {formatDuration(liveSnapshot.trackDurationSec)}
+                    <span className="inline-flex items-center gap-1.5 text-xs text-purple-200/80">
+                      <Users className="h-3.5 w-3.5 text-purple-300" />
+                      Global UTC Broadcast Cycle #{liveSnapshot.cycleNumber % 1000}
                     </span>
                   </div>
-                  <div className="h-2.5 overflow-hidden rounded-full bg-[#09061d]">
-                    <div
-                      className="h-full rounded-full bg-gradient-to-r from-purple-500 via-indigo-400 to-sky-400 transition-all duration-300"
-                      style={{
-                        width: `${Math.min(
-                          100,
-                          (liveSnapshot.offsetSec / liveSnapshot.trackDurationSec) * 100
-                        )}%`,
-                      }}
+
+                  <div className="flex flex-col items-start gap-5 sm:flex-row sm:items-center">
+                    <img
+                      src={
+                        liveSnapshot.currentTrack.coverUrl ||
+                        generateGalaxyCoverSvg(
+                          `${liveSnapshot.currentTrack.id}:${liveSnapshot.currentTrack.title}:${liveSnapshot.currentTrack.uploaderUsername}`
+                        )
+                      }
+                      alt={liveSnapshot.currentTrack.title}
+                      className={`h-28 w-28 shrink-0 rounded-3xl border border-purple-300/35 object-cover shadow-xl sm:h-36 sm:w-36 ${
+                        isGlobalActive ? 'ring-2 ring-sky-400' : ''
+                      }`}
                     />
+
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <span className="rounded-full border border-purple-400/30 bg-purple-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-purple-200">
+                        {liveSnapshot.currentTrack.genre || 'Cosmic'}
+                      </span>
+                      <h3 className="font-heading break-words text-xl font-bold leading-snug text-white sm:text-2xl">
+                        {liveSnapshot.currentTrack.title}
+                      </h3>
+                      <p className="text-sm text-sky-200/90">
+                        {liveSnapshot.currentTrack.artist} ·{' '}
+                        <span className="text-purple-200/80">
+                          uploaded by @{liveSnapshot.currentTrack.uploaderUsername}
+                        </span>
+                      </p>
+                      {liveSnapshot.currentTrack.description && (
+                        <p className="line-clamp-2 text-xs text-purple-200/70">
+                          {liveSnapshot.currentTrack.description}
+                        </p>
+                      )}
+                    </div>
                   </div>
-                </div>
 
-                {/* Tune In / Re-Sync Action Buttons */}
-                <div className="flex flex-wrap items-center gap-3 pt-1">
-                  {isGlobalActive ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={onStopStream}
-                        className="inline-flex items-center gap-2 rounded-2xl border border-sky-400/50 bg-sky-500/25 px-5 py-3 text-sm font-bold text-white hover:bg-sky-500/35"
-                      >
-                        <Pause className="h-4 w-4 fill-current" />
-                        <span>Leave Live Stream</span>
-                      </button>
+                  {/* Live Broadcast Progress */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs text-purple-200/80">
+                      <span className="font-medium text-sky-200">
+                        Live Broadcast Position
+                      </span>
+                      <span className="tabular-nums">
+                        {formatDuration(liveSnapshot.offsetSec)} /{' '}
+                        {formatDuration(liveSnapshot.trackDurationSec)}
+                      </span>
+                    </div>
+                    <div className="h-2.5 overflow-hidden rounded-full bg-[#09061d]">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-purple-500 via-indigo-400 to-sky-400 transition-all duration-300"
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            (liveSnapshot.offsetSec / liveSnapshot.trackDurationSec) * 100
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
 
+                  {/* Tune In / Re-Sync Action Buttons */}
+                  <div className="flex flex-wrap items-center gap-3 pt-1">
+                    {isGlobalActive ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={onStopStream}
+                          className="inline-flex items-center gap-2 rounded-2xl border border-sky-400/50 bg-sky-500/25 px-5 py-3 text-sm font-bold text-white hover:bg-sky-500/35"
+                        >
+                          <Pause className="h-4 w-4 fill-current" />
+                          <span>Leave Live Stream</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={onTuneInGlobalStream}
+                          className="inline-flex items-center gap-1.5 rounded-2xl border border-purple-300/30 bg-purple-500/15 px-4 py-3 text-xs font-semibold text-purple-100 hover:bg-purple-500/25 sm:text-sm"
+                        >
+                          <RefreshCw className="h-4 w-4 text-sky-300" />
+                          <span>Re-Sync Exact Timestamp</span>
+                        </button>
+                      </>
+                    ) : (
                       <button
                         type="button"
                         onClick={onTuneInGlobalStream}
-                        className="inline-flex items-center gap-1.5 rounded-2xl border border-purple-300/30 bg-purple-500/15 px-4 py-3 text-xs font-semibold text-purple-100 hover:bg-purple-500/25 sm:text-sm"
+                        className="galaxy-btn-primary inline-flex items-center gap-2 rounded-2xl px-6 py-3 text-sm font-bold text-white"
                       >
-                        <RefreshCw className="h-4 w-4 text-sky-300" />
-                        <span>Re-Sync Exact Timestamp</span>
+                        <Radio className="h-4 w-4" />
+                        <span>Tune In Live Now</span>
                       </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={onTuneInGlobalStream}
-                      className="galaxy-btn-primary inline-flex items-center gap-2 rounded-2xl px-6 py-3 text-sm font-bold text-white"
+                    )}
+
+                    {isDevMode && onToggleTrackGlobalStreamAsDev && (
+                      <button
+                        type="button"
+                        disabled={busyGlobalTrackId === liveSnapshot.currentTrack.id}
+                        onClick={async () => {
+                          setBusyGlobalTrackId(liveSnapshot.currentTrack.id);
+                          try {
+                            await onToggleTrackGlobalStreamAsDev(
+                              liveSnapshot.currentTrack
+                            );
+                          } finally {
+                            setBusyGlobalTrackId(null);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-2xl border border-amber-400/45 bg-amber-500/20 px-4 py-3 text-xs font-bold text-amber-100 hover:bg-amber-500/35 disabled:opacity-50"
+                        title="Developer Mode: Never play this song on the Global Live Stream"
+                      >
+                        <Ban className="h-4 w-4 text-amber-300" />
+                        <span>
+                          {busyGlobalTrackId === liveSnapshot.currentTrack.id
+                            ? 'Updating...'
+                            : 'Hide from Global Stream'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Up Next on Global Synced Radio */}
+              <div className="galaxy-card rounded-3xl p-5 sm:p-6">
+                <h4 className="font-heading mb-1 text-base font-bold text-white">
+                  Up Next for All Listeners
+                </h4>
+                <p className="mb-4 text-xs text-purple-300/75">
+                  Synchronized global schedule — everyone hears these songs together in real time.
+                </p>
+
+                <div className="space-y-2.5">
+                  {liveSnapshot.upNextTracks.map((t, idx) => (
+                    <div
+                      key={`${t.id}-${idx}`}
+                      className="flex items-center gap-3 rounded-2xl border border-purple-400/15 bg-[#0c0824]/75 p-3"
                     >
-                      <Radio className="h-4 w-4" />
-                      <span>Tune In Live Now</span>
-                    </button>
-                  )}
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-purple-500/20 text-xs font-bold text-sky-200">
+                        +{idx + 1}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="line-clamp-1 text-sm font-semibold text-white">
+                          {t.title}
+                        </p>
+                        <p className="truncate text-xs text-purple-300/75">
+                          {t.artist} · @{t.uploaderUsername}
+                        </p>
+                      </div>
+                      <span className="shrink-0 text-xs tabular-nums text-purple-300/70">
+                        {formatDuration(t.duration)}
+                      </span>
+                      {isDevMode && onToggleTrackGlobalStreamAsDev && (
+                        <button
+                          type="button"
+                          disabled={busyGlobalTrackId === t.id}
+                          onClick={async () => {
+                            setBusyGlobalTrackId(t.id);
+                            try {
+                              await onToggleTrackGlobalStreamAsDev(t);
+                            } finally {
+                              setBusyGlobalTrackId(null);
+                            }
+                          }}
+                          className="shrink-0 rounded-lg border border-amber-400/35 bg-amber-500/15 px-2 py-1 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/30 disabled:opacity-40"
+                          title="Developer Mode: Never play this song on Global Stream"
+                        >
+                          {busyGlobalTrackId === t.id ? '...' : 'Hide'}
+                        </button>
+                      )}
+                    </div>
+                  ))}
                 </div>
               </div>
             </div>
           )}
 
-          {/* Up Next on Global Synced Radio */}
-          <div className="galaxy-card rounded-3xl p-5 sm:p-6">
-            <h4 className="font-heading mb-1 text-base font-bold text-white">
-              Up Next for All Listeners
-            </h4>
-            <p className="mb-4 text-xs text-purple-300/75">
-              Synchronized global schedule — everyone hears these songs together in real time.
-            </p>
-
-            <div className="space-y-2.5">
-              {liveSnapshot?.upNextTracks.map((t, idx) => (
-                <div
-                  key={`${t.id}-${idx}`}
-                  className="flex items-center gap-3 rounded-2xl border border-purple-400/15 bg-[#0c0824]/75 p-3"
-                >
-                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-purple-500/20 text-xs font-bold text-sky-200">
-                    +{idx + 1}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="line-clamp-1 text-sm font-semibold text-white">
-                      {t.title}
-                    </p>
-                    <p className="truncate text-xs text-purple-300/75">
-                      {t.artist} · @{t.uploaderUsername}
-                    </p>
-                  </div>
-                  <span className="shrink-0 text-xs tabular-nums text-purple-300/70">
-                    {formatDuration(t.duration)}
-                  </span>
+          {/* Developer Global Stream Track Visibility Controls */}
+          {isDevMode && onToggleTrackGlobalStreamAsDev && (
+            <div className="galaxy-card space-y-3.5 rounded-3xl border border-sky-400/30 p-5 sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="h-4 w-4 text-sky-300" />
+                  <h4 className="font-heading text-sm font-bold text-white sm:text-base">
+                    Developer Global Stream Rotation Control
+                  </h4>
                 </div>
-              ))}
+                <span className="rounded-full border border-purple-400/30 bg-purple-500/15 px-3 py-0.5 text-[11px] font-semibold text-purple-100">
+                  {tracks.filter((t) => !t.excludeFromGlobalStream).length} on Global ·{' '}
+                  {tracks.filter((t) => t.excludeFromGlobalStream).length} excluded
+                </span>
+              </div>
+
+              <p className="text-xs text-purple-200/75">
+                Toggle which songs can appear on the Global Live Synced Stream for all visitors. Excluded songs stay playable everywhere else on the site.
+              </p>
+
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-purple-300/60" />
+                <input
+                  type="text"
+                  value={devGlobalSearch}
+                  onChange={(e) => setDevGlobalSearch(e.target.value)}
+                  placeholder="Filter tracks to allow or exclude from Global Stream..."
+                  className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824] py-2 pl-8 pr-3 text-base text-white placeholder-purple-300/45 focus:border-sky-400 focus:outline-none sm:text-xs"
+                />
+              </div>
+
+              <div className="max-h-60 space-y-1.5 overflow-y-auto pr-1">
+                {tracks
+                  .filter((t) => {
+                    const q = devGlobalSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      t.title.toLowerCase().includes(q) ||
+                      t.artist.toLowerCase().includes(q) ||
+                      t.uploaderUsername.toLowerCase().includes(q)
+                    );
+                  })
+                  .map((t) => {
+                    const excluded = Boolean(t.excludeFromGlobalStream);
+                    return (
+                      <div
+                        key={t.id}
+                        className="flex items-center justify-between gap-3 rounded-xl border border-purple-400/15 bg-[#0c0824]/80 px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-semibold text-white">
+                            {t.title}
+                          </p>
+                          <p className="truncate text-[11px] text-purple-300/70">
+                            {t.artist} · @{t.uploaderUsername}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={busyGlobalTrackId === t.id}
+                          onClick={async () => {
+                            setBusyGlobalTrackId(t.id);
+                            try {
+                              await onToggleTrackGlobalStreamAsDev(t);
+                            } finally {
+                              setBusyGlobalTrackId(null);
+                            }
+                          }}
+                          className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition disabled:opacity-40 ${
+                            excluded
+                              ? 'border-amber-400/45 bg-amber-500/20 text-amber-100 hover:bg-amber-500/35'
+                              : 'border-emerald-400/40 bg-emerald-500/15 text-emerald-100 hover:bg-emerald-500/25'
+                          }`}
+                        >
+                          {excluded ? (
+                            <>
+                              <Ban className="h-3.5 w-3.5 text-amber-300" />
+                              <span>
+                                {busyGlobalTrackId === t.id
+                                  ? 'Saving...'
+                                  : 'Never on Global (Click to Allow)'}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <Radio className="h-3.5 w-3.5 text-emerald-300" />
+                              <span>
+                                {busyGlobalTrackId === t.id
+                                  ? 'Saving...'
+                                  : 'On Global Stream'}
+                              </span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })}
+              </div>
             </div>
-          </div>
+          )}
         </div>
       ) : (
         /* ================= VERSION 2: PERSONAL CUSTOM GALAXY STREAM ================= */

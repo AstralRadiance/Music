@@ -44,6 +44,7 @@ create table if not exists public.tracks (
 
 alter table public.tracks add column if not exists allowed_editors text[] not null default '{}';
 alter table public.tracks add column if not exists allow_anyone_to_edit boolean not null default false;
+alter table public.tracks add column if not exists exclude_from_global_stream boolean not null default false;
 
 create table if not exists public.track_votes (
   track_id uuid not null references public.tracks(id) on delete cascade,
@@ -325,6 +326,10 @@ end;
 $$;
 
 drop function if exists public.update_track_authorized(uuid, text, text, text, text, text, text, boolean, text[], boolean, text, text);
+drop function if exists public.update_track_authorized(
+  uuid, text, text, text, text, text, text, boolean, text[], boolean, text, text,
+  text, text, text, text, bigint, double precision
+);
 
 create or replace function public.update_track_authorized(
   p_track_id uuid,
@@ -344,7 +349,8 @@ create or replace function public.update_track_authorized(
   p_file_name text default null,
   p_mime_type text default null,
   p_file_size bigint default null,
-  p_duration double precision default null
+  p_duration double precision default null,
+  p_exclude_from_global_stream boolean default null
 )
 returns public.tracks
 language plpgsql
@@ -370,6 +376,10 @@ begin
     else
       raise exception 'Invalid Developer Mode passcode';
     end if;
+  end if;
+
+  if p_exclude_from_global_stream is not null and not v_is_dev then
+    raise exception 'Developer Mode passcode required to change Global Stream visibility';
   end if;
 
   if p_token is not null then
@@ -429,6 +439,10 @@ begin
       allow_anyone_to_edit = case
         when (v_is_owner or v_is_dev) and p_allow_anyone_to_edit is not null then p_allow_anyone_to_edit
         else v_track.allow_anyone_to_edit
+      end,
+      exclude_from_global_stream = case
+        when v_is_dev and p_exclude_from_global_stream is not null then p_exclude_from_global_stream
+        else v_track.exclude_from_global_stream
       end
   where id = p_track_id
   returning * into v_track;

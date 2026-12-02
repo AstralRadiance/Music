@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Ban,
   Check,
   Cloud,
   Copy,
@@ -13,6 +14,7 @@ import {
   Lock,
   MessageSquare,
   Pencil,
+  Radio,
   RefreshCw,
   Search,
   Shield,
@@ -60,6 +62,7 @@ interface DevModeModalProps {
   onLockDevMode: () => void;
   onEditTrackAsDev: (track: Track) => void;
   onDeleteTrackAsDev: (trackId: string) => Promise<void>;
+  onToggleTrackGlobalStreamAsDev: (track: Track) => Promise<void>;
   onDeleteUserAsDev: (user: User) => Promise<void>;
   onRestoreStarterTracks?: () => Promise<void>;
   onApplyCloudConfig: (config: CloudConfig | null) => Promise<void>;
@@ -86,6 +89,7 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
   onLockDevMode,
   onEditTrackAsDev,
   onDeleteTrackAsDev,
+  onToggleTrackGlobalStreamAsDev,
   onDeleteUserAsDev,
   onRestoreStarterTracks,
   onApplyCloudConfig,
@@ -98,6 +102,7 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
 
   const [tab, setTab] = useState<'moderation' | 'users' | 'cloud'>('moderation');
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [togglingStreamId, setTogglingStreamId] = useState<string | null>(null);
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
   const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
   const [userSearch, setUserSearch] = useState('');
@@ -449,16 +454,67 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
                         className="flex flex-col justify-between gap-2.5 rounded-2xl border border-purple-400/20 bg-[#0e0928]/85 px-3.5 py-2.5 sm:flex-row sm:items-center"
                       >
                         <div className="min-w-0 flex-1">
-                          <p className="line-clamp-1 text-sm font-semibold text-white">
-                            {track.title}
-                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="line-clamp-1 text-sm font-semibold text-white">
+                              {track.title}
+                            </p>
+                            {track.excludeFromGlobalStream && (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                                <Ban className="h-2.5 w-2.5" />
+                                Off Global Stream
+                              </span>
+                            )}
+                          </div>
                           <p className="truncate text-xs text-purple-300/75">
                             {track.artist} · @{track.uploaderUsername} · {track.genre} ·{' '}
                             {formatFileSize(track.fileSize)}
                           </p>
                         </div>
 
-                        <div className="flex shrink-0 items-center gap-2">
+                        <div className="flex flex-wrap shrink-0 items-center gap-1.5 sm:gap-2">
+                          <button
+                            type="button"
+                            disabled={togglingStreamId === track.id}
+                            onClick={async () => {
+                              setTogglingStreamId(track.id);
+                              try {
+                                await onToggleTrackGlobalStreamAsDev(track);
+                              } finally {
+                                setTogglingStreamId(null);
+                              }
+                            }}
+                            title={
+                              track.excludeFromGlobalStream
+                                ? 'Currently hidden from Global Live Stream — click to allow on Global Stream'
+                                : 'Click to make this song never appear on the Global Live Stream'
+                            }
+                            className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition disabled:opacity-40 ${
+                              track.excludeFromGlobalStream
+                                ? 'border-amber-400/45 bg-amber-500/20 text-amber-100 hover:bg-amber-500/35'
+                                : 'border-emerald-400/35 bg-emerald-500/15 text-emerald-100 hover:bg-emerald-500/25'
+                            }`}
+                          >
+                            {track.excludeFromGlobalStream ? (
+                              <>
+                                <Ban className="h-3.5 w-3.5 text-amber-300" />
+                                <span>
+                                  {togglingStreamId === track.id
+                                    ? '...'
+                                    : 'Off Global'}
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <Radio className="h-3.5 w-3.5 text-emerald-300" />
+                                <span>
+                                  {togglingStreamId === track.id
+                                    ? '...'
+                                    : 'On Global'}
+                                </span>
+                              </>
+                            )}
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => {

@@ -48,6 +48,7 @@ interface StoredTrack {
   uploaderUsername: string;
   allowedEditors?: string[];
   allowAnyoneToEdit?: boolean;
+  excludeFromGlobalStream?: boolean;
   audioBlob: Blob;
   coverBlob?: Blob | null;
   fileName: string;
@@ -455,6 +456,7 @@ export class IndexedDbBackend implements MusicBackend {
       uploaderUsername: rec.uploaderUsername,
       allowedEditors: rec.allowedEditors || [],
       allowAnyoneToEdit: Boolean(rec.allowAnyoneToEdit),
+      excludeFromGlobalStream: Boolean(rec.excludeFromGlobalStream),
       audioUrl: urls.audioUrl,
       coverUrl: urls.coverUrl,
       fileName: rec.fileName,
@@ -625,6 +627,18 @@ export class IndexedDbBackend implements MusicBackend {
         }
 
         if (
+          typeof input.excludeFromGlobalStream === 'boolean' &&
+          !isDevAuthorized
+        ) {
+          reject(
+            new Error(
+              'Developer Mode passcode required to change Global Stream visibility.'
+            )
+          );
+          return;
+        }
+
+        if (
           incomingAudioBlob &&
           input.audioFile &&
           rec.fileSize > 0 &&
@@ -666,6 +680,12 @@ export class IndexedDbBackend implements MusicBackend {
           if (typeof input.allowAnyoneToEdit === 'boolean') {
             rec.allowAnyoneToEdit = input.allowAnyoneToEdit;
           }
+        }
+        if (
+          isDevAuthorized &&
+          typeof input.excludeFromGlobalStream === 'boolean'
+        ) {
+          rec.excludeFromGlobalStream = input.excludeFromGlobalStream;
         }
         store.put(rec);
         tx.oncomplete = () => resolve(rec);

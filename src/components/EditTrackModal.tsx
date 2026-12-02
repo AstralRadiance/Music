@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Ban,
   CheckCircle2,
   Image as ImageIcon,
   Pencil,
   Plus,
+  Radio,
   RotateCcw,
   ShieldCheck,
   Sparkles,
@@ -74,6 +76,9 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
   const [allowAnyoneToEdit, setAllowAnyoneToEdit] = useState(false);
   const [editorInput, setEditorInput] = useState('');
 
+  // Developer-only Global Live Stream exclusion toggle
+  const [excludeFromGlobalStream, setExcludeFromGlobalStream] = useState(false);
+
   // Lower-rate audio recompression state
   const [selectedCompression, setSelectedCompression] = useState<
     'keep' | AudioCompressionPreset
@@ -99,6 +104,7 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
       setDescription(track.description || '');
       setAllowedEditors(track.allowedEditors || []);
       setAllowAnyoneToEdit(Boolean(track.allowAnyoneToEdit));
+      setExcludeFromGlobalStream(Boolean(track.excludeFromGlobalStream));
       setEditorInput('');
       setCoverFile(null);
       setRemoveCover(false);
@@ -187,6 +193,12 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
         ? {
             allowedEditors: finalEditors,
             allowAnyoneToEdit,
+          }
+        : {}),
+      ...(isDevMode &&
+      excludeFromGlobalStream !== Boolean(track.excludeFromGlobalStream)
+        ? {
+            excludeFromGlobalStream,
           }
         : {}),
     };
@@ -697,6 +709,37 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
                   ))}
                 </div>
               )}
+            </div>
+          )}
+
+          {/* Developer-Only Global Live Stream Broadcast Visibility */}
+          {isDevMode && (
+            <div className="rounded-2xl border border-amber-400/30 bg-[#0b0722]/90 p-3.5">
+              <label className="flex cursor-pointer items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
+                    {excludeFromGlobalStream ? (
+                      <Ban className="h-3.5 w-3.5 text-amber-300" />
+                    ) : (
+                      <Radio className="h-3.5 w-3.5 text-emerald-300" />
+                    )}
+                    <span>Never Appear on Global Live Stream</span>
+                    <span className="rounded-full border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold text-sky-200">
+                      Dev Only
+                    </span>
+                  </span>
+                  <p className="text-[11px] leading-relaxed text-purple-200/75">
+                    When enabled, this song is permanently skipped by the Global Live Synced Stream for all listeners while remaining playable in Discover, Playlists, and Personal Streams.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  disabled={isBusy}
+                  checked={excludeFromGlobalStream}
+                  onChange={(e) => setExcludeFromGlobalStream(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 rounded border-amber-400/40 accent-amber-400"
+                />
+              </label>
             </div>
           )}
 
