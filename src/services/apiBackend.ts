@@ -6,6 +6,7 @@ import {
   CreateMusicRequestInput,
   CreatePatchNoteInput,
   CreatePlaylistInput,
+  GlobalStreamQueueState,
   MusicBackend,
   MusicRequest,
   PatchNoteEntry,
@@ -550,5 +551,31 @@ export class ApiBackend implements MusicBackend {
         'X-Dev-Passcode': devPasscode,
       },
     });
+  }
+
+  async getGlobalStreamQueue(): Promise<GlobalStreamQueueState> {
+    const res = await this.request<{ queue: GlobalStreamQueueState }>('/stream/queue');
+    return res.queue;
+  }
+
+  async setGlobalStreamQueue(
+    queueTrackIds: string[],
+    startedAtMs: number,
+    devPasscode: string,
+    updatedBy?: string
+  ): Promise<GlobalStreamQueueState> {
+    const res = await this.request<{ queue: GlobalStreamQueueState }>('/stream/queue', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Dev-Passcode': devPasscode,
+      },
+      body: JSON.stringify({
+        queueTrackIds,
+        startedAtMs,
+        updatedBy: updatedBy || 'Developer',
+      }),
+    });
+    return res.queue;
   }
 }

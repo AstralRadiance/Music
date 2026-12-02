@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckSquare,
   ChevronLeft,
@@ -27,6 +27,7 @@ import {
   CreateMusicRequestInput,
   CreatePatchNoteInput,
   CreatePlaylistInput,
+  GlobalStreamQueueState,
   MusicBackend,
   MusicRequest,
   PatchNoteEntry,
@@ -43,7 +44,9 @@ import { verifyDeveloperPasscode } from './config/security';
 import { initializeBackend, saveCloudConfig } from './services/storageAdapter';
 import { IndexedDbBackend } from './services/indexedDbBackend';
 import {
+  buildForcePlayNowQueue,
   buildRandomizedTrackIds,
+  buildUpdatedUpcomingGlobalQueue,
   calibrateServerClockOffsetMs,
   computeGlobalSyncedStreamState,
   loadPersonalStreamPrefs,
@@ -124,6 +127,9 @@ export const App: React.FC = () => {
   const [patchNotes, setPatchNotes] = useState<PatchNoteEntry[]>(
     () => BUILT_IN_PATCH_NOTES
   );
+  const [globalStreamQueue, setGlobalStreamQueue] =
+    useState<GlobalStreamQueueState | null>(null);
+  const lastGlobalQueueTokenRef = useRef<string>('');
 
   // Client-based Favourites (browser localStorage)
   const [favouriteTrackIds, setFavouriteTrackIds] = useState<Set<string>>(() =>
@@ -212,6 +218,7 @@ export const App: React.FC = () => {
       loadedPosts,
       loadedRequests,
       loadedPatchNotes,
+      loadedGlobalQueue,
     ] = await Promise.all([
       activeBackend.getCurrentSession(),
       activeBackend.listTracks(),
@@ -219,6 +226,7 @@ export const App: React.FC = () => {
       activeBackend.listCommunityPosts(),
       activeBackend.listMusicRequests(),
       activeBackend.listPatchNotes(),
+      activeBackend.getGlobalStreamQueue(),
     ]);
     const user = session?.user ?? null;
     setCurrentUser(user);
@@ -227,6 +235,7 @@ export const App: React.FC = () => {
     setPosts(loadedPosts);
     setRequests(loadedRequests);
     setPatchNotes(loadedPatchNotes);
+    setGlobalStreamQueue(loadedGlobalQueue);
 
     const prefs = loadPersonalStreamPrefs(user?.id ?? null);
     setDisabledTrackIds(new Set(prefs.disabledTrackIds));
@@ -302,18 +311,61 @@ export const App: React.FC = () => {
     pageSize,
   ]);
 
-  // Keep Global Synced Galaxy Stream locked in step across track boundaries for all tuned-in users
+  // Poll Global Stream forced queue state lightweightly so all listeners pick up Dev queue changes live
+  useEffect(() => {
+    if (!backend) return;
+    if (
+      streamMode !== 'global-synced' &&
+      activeTab !== 'streams' &&
+      activeTab !== 'home'
+    ) {
+      return;
+    }
+
+    const pollQueue = async () => {
+      try {
+        const latest = await backend.getGlobalStreamQueue();
+        setGlobalStreamQueue((prev) => {
+          if (
+            prev &&
+            prev.updatedAt === latest.updatedAt &&
+            prev.startedAtMs === latest.startedAtMs &&
+            prev.queueTrackIds.length === latest.queueTrackIds.length
+          ) {
+            return prev;
+          }
+          return latest;
+        });
+      } catch {
+        // ignore transient network errors
+      }
+    };
+
+    const timer = window.setInterval(pollQueue, 3500);
+    return () => window.clearInterval(timer);
+  }, [backend, streamMode, activeTab]);
+
+  // Keep Global Synced Galaxy Stream locked in step across track boundaries & Dev forced-queue jumps for all tuned-in users
   useEffect(() => {
     if (streamMode !== 'global-synced' || !isPlaying || tracks.length === 0) return;
 
     const syncTick = () => {
-      const snap = computeGlobalSyncedStreamState(tracks, Date.now() + clockOffsetMs);
+      const snap = computeGlobalSyncedStreamState(
+        tracks,
+        Date.now() + clockOffsetMs,
+        globalStreamQueue
+      );
       if (!snap) {
         setIsPlaying(false);
         setStreamMode('none');
         return;
       }
-      if (snap.currentTrack.id !== currentTrackId) {
+      const queueToken = `${globalStreamQueue?.startedAtMs || 0}:${snap.currentTrack.id}`;
+      if (
+        snap.currentTrack.id !== currentTrackId ||
+        lastGlobalQueueTokenRef.current !== queueToken
+      ) {
+        lastGlobalQueueTokenRef.current = queueToken;
         setCurrentTrackId(snap.currentTrack.id);
         setForcedSeek({ sec: snap.offsetSec, token: Date.now() });
       }
@@ -322,7 +374,7 @@ export const App: React.FC = () => {
     syncTick();
     const interval = window.setInterval(syncTick, 400);
     return () => window.clearInterval(interval);
-  }, [streamMode, isPlaying, tracks, clockOffsetMs, currentTrackId]);
+  }, [streamMode, isPlaying, tracks, clockOffsetMs, currentTrackId, globalStreamQueue]);
 
   // Client-based Favourite toggle
   const handleToggleFavourite = useCallback(
@@ -726,7 +778,11 @@ export const App: React.FC = () => {
   // ================= GALAXY STREAMS HANDLERS =================
   const handleTuneInGlobalStream = useCallback(() => {
     if (tracks.length === 0) return;
-    const snap = computeGlobalSyncedStreamState(tracks, Date.now() + clockOffsetMs);
+    const snap = computeGlobalSyncedStreamState(
+      tracks,
+      Date.now() + clockOffsetMs,
+      globalStreamQueue
+    );
     if (!snap) {
       pushToast(
         'No tracks are currently enabled for the Global Live Stream.',
@@ -734,13 +790,264 @@ export const App: React.FC = () => {
       );
       return;
     }
+    lastGlobalQueueTokenRef.current = `${globalStreamQueue?.startedAtMs || 0}:${snap.currentTrack.id}`;
     setStreamMode('global-synced');
     setShuffle(false);
     setCurrentTrackId(snap.currentTrack.id);
     setForcedSeek({ sec: snap.offsetSec, token: Date.now() });
     setIsPlaying(true);
     pushToast(`Tuned in live: "${snap.currentTrack.title}" (synced for all listeners)`);
-  }, [tracks, clockOffsetMs, pushToast]);
+  }, [tracks, clockOffsetMs, globalStreamQueue, pushToast]);
+
+  // Developer Global Stream Forced Queue & Next-Songs handlers
+  const handleForcePlayNowAsDev = async (trackId: string) => {
+    if (!backend || !devPasscode) return;
+    try {
+      const nowMs = Date.now() + clockOffsetMs;
+      const payload = buildForcePlayNowQueue(
+        trackId,
+        tracks,
+        nowMs,
+        globalStreamQueue
+      );
+      const saved = await backend.setGlobalStreamQueue(
+        payload.queueTrackIds,
+        payload.startedAtMs,
+        devPasscode,
+        currentUser?.username || 'Developer'
+      );
+      setGlobalStreamQueue(saved);
+      const target = tracks.find((t) => t.id === trackId);
+      pushToast(
+        `Global Stream: Forced "${target?.title || 'Track'}" to play live now!`
+      );
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'Failed to force Global Stream song.',
+        'error'
+      );
+    }
+  };
+
+  const handleQueueNextTrackAsDev = async (trackId: string) => {
+    if (!backend || !devPasscode) return;
+    try {
+      const nowMs = Date.now() + clockOffsetMs;
+      const payload = buildUpdatedUpcomingGlobalQueue(
+        (prev) => [trackId, ...prev],
+        tracks,
+        nowMs,
+        globalStreamQueue
+      );
+      const saved = await backend.setGlobalStreamQueue(
+        payload.queueTrackIds,
+        payload.startedAtMs,
+        devPasscode,
+        currentUser?.username || 'Developer'
+      );
+      setGlobalStreamQueue(saved);
+      const target = tracks.find((t) => t.id === trackId);
+      pushToast(
+        `Global Stream: Set "${target?.title || 'Track'}" to play next (+1)!`
+      );
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'Failed to queue next Global song.',
+        'error'
+      );
+    }
+  };
+
+  const handleQueueAppendTrackAsDev = async (trackId: string) => {
+    if (!backend || !devPasscode) return;
+    try {
+      const nowMs = Date.now() + clockOffsetMs;
+      const payload = buildUpdatedUpcomingGlobalQueue(
+        (prev) => [...prev, trackId],
+        tracks,
+        nowMs,
+        globalStreamQueue
+      );
+      const saved = await backend.setGlobalStreamQueue(
+        payload.queueTrackIds,
+        payload.startedAtMs,
+        devPasscode,
+        currentUser?.username || 'Developer'
+      );
+      setGlobalStreamQueue(saved);
+      const target = tracks.find((t) => t.id === trackId);
+      pushToast(
+        `Global Stream: Added "${target?.title || 'Track'}" to the upcoming queue!`
+      );
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'Failed to add song to Global queue.',
+        'error'
+      );
+    }
+  };
+
+  const handleQueuePlaylistAsDev = async (
+    playlist: Playlist,
+    playImmediately: boolean
+  ) => {
+    if (!backend || !devPasscode) return;
+    const validIds = playlist.trackIds.filter((id) =>
+      tracks.some((t) => t.id === id)
+    );
+    if (validIds.length === 0) return;
+
+    try {
+      const nowMs = Date.now() + clockOffsetMs;
+      const payload = playImmediately
+        ? { queueTrackIds: validIds, startedAtMs: Math.round(nowMs) }
+        : buildUpdatedUpcomingGlobalQueue(
+            (prev) => [...prev, ...validIds],
+            tracks,
+            nowMs,
+            globalStreamQueue
+          );
+      const saved = await backend.setGlobalStreamQueue(
+        payload.queueTrackIds,
+        payload.startedAtMs,
+        devPasscode,
+        currentUser?.username || 'Developer'
+      );
+      setGlobalStreamQueue(saved);
+      pushToast(
+        playImmediately
+          ? `Global Stream: Now broadcasting playlist "${playlist.name}"!`
+          : `Global Stream: Queued playlist "${playlist.name}" (${validIds.length} songs) next!`
+      );
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'Failed to queue playlist.',
+        'error'
+      );
+    }
+  };
+
+  const handleReorderForcedQueueAsDev = async (
+    fromIndex: number,
+    toIndex: number
+  ) => {
+    if (!backend || !devPasscode) return;
+    try {
+      const nowMs = Date.now() + clockOffsetMs;
+      const payload = buildUpdatedUpcomingGlobalQueue(
+        (prev) => {
+          if (
+            fromIndex < 0 ||
+            toIndex < 0 ||
+            fromIndex >= prev.length ||
+            toIndex >= prev.length
+          ) {
+            return prev;
+          }
+          const copy = [...prev];
+          const [moved] = copy.splice(fromIndex, 1);
+          copy.splice(toIndex, 0, moved);
+          return copy;
+        },
+        tracks,
+        nowMs,
+        globalStreamQueue
+      );
+      const saved = await backend.setGlobalStreamQueue(
+        payload.queueTrackIds,
+        payload.startedAtMs,
+        devPasscode,
+        currentUser?.username || 'Developer'
+      );
+      setGlobalStreamQueue(saved);
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'Could not reorder Global queue.',
+        'error'
+      );
+    }
+  };
+
+  const handleRemoveFromForcedQueueAsDev = async (upcomingIndex: number) => {
+    if (!backend || !devPasscode) return;
+    try {
+      const nowMs = Date.now() + clockOffsetMs;
+      const payload = buildUpdatedUpcomingGlobalQueue(
+        (prev) => prev.filter((_, idx) => idx !== upcomingIndex),
+        tracks,
+        nowMs,
+        globalStreamQueue
+      );
+      const saved = await backend.setGlobalStreamQueue(
+        payload.queueTrackIds,
+        payload.startedAtMs,
+        devPasscode,
+        currentUser?.username || 'Developer'
+      );
+      setGlobalStreamQueue(saved);
+      pushToast('Removed song from Global Stream forced queue.');
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'Could not update Global queue.',
+        'error'
+      );
+    }
+  };
+
+  const handleSkipGlobalTrackAsDev = async () => {
+    if (!backend || !devPasscode) return;
+    try {
+      const nowMs = Date.now() + clockOffsetMs;
+      const snap = computeGlobalSyncedStreamState(
+        tracks,
+        nowMs,
+        globalStreamQueue
+      );
+      if (!snap) return;
+
+      let nextIds: string[];
+      if (snap.forcedUpcomingTracks.length > 0) {
+        nextIds = snap.forcedUpcomingTracks.map((t) => t.id);
+      } else if (snap.upNextTracks.length > 0) {
+        nextIds = [snap.upNextTracks[0].id];
+      } else {
+        nextIds = [snap.currentTrack.id];
+      }
+
+      const saved = await backend.setGlobalStreamQueue(
+        nextIds,
+        Math.round(nowMs),
+        devPasscode,
+        currentUser?.username || 'Developer'
+      );
+      setGlobalStreamQueue(saved);
+      pushToast('Skipped to next song on the Global Live Stream!');
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'Could not skip Global Stream track.',
+        'error'
+      );
+    }
+  };
+
+  const handleClearForcedQueueAsDev = async () => {
+    if (!backend || !devPasscode) return;
+    try {
+      const saved = await backend.setGlobalStreamQueue(
+        [],
+        0,
+        devPasscode,
+        currentUser?.username || 'Developer'
+      );
+      setGlobalStreamQueue(saved);
+      pushToast('Cleared forced queue — resumed automatic Global Stream rotation.');
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'Could not clear Global queue.',
+        'error'
+      );
+    }
+  };
 
   const persistDisabledSet = (nextDisabled: Set<string>) => {
     setDisabledTrackIds(nextDisabled);
@@ -1649,6 +1956,7 @@ export const App: React.FC = () => {
               requests={requests}
               totalLikes={totalLikes}
               clockOffsetMs={clockOffsetMs}
+              globalStreamQueue={globalStreamQueue}
               streamMode={streamMode}
               isPlaying={isPlaying}
               currentTrackId={currentTrackId}
@@ -1693,10 +2001,19 @@ export const App: React.FC = () => {
               isPlaying={isPlaying}
               currentTrackId={currentTrackId}
               disabledTrackIds={disabledTrackIds}
+              globalStreamQueue={globalStreamQueue}
               isDevMode={isDevMode}
               onToggleTrackGlobalStreamAsDev={
                 handleToggleGlobalStreamExclusionAsDev
               }
+              onForcePlayNowAsDev={handleForcePlayNowAsDev}
+              onQueueNextTrackAsDev={handleQueueNextTrackAsDev}
+              onQueueAppendTrackAsDev={handleQueueAppendTrackAsDev}
+              onQueuePlaylistAsDev={handleQueuePlaylistAsDev}
+              onReorderForcedQueueAsDev={handleReorderForcedQueueAsDev}
+              onRemoveFromForcedQueueAsDev={handleRemoveFromForcedQueueAsDev}
+              onSkipGlobalTrackAsDev={handleSkipGlobalTrackAsDev}
+              onClearForcedQueueAsDev={handleClearForcedQueueAsDev}
               onTuneInGlobalStream={handleTuneInGlobalStream}
               onStopStream={() => {
                 setIsPlaying(false);
@@ -1817,7 +2134,7 @@ export const App: React.FC = () => {
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
                   {/* Reshuffle Randomized Home Feed */}
                   <button
                     type="button"
@@ -1825,18 +2142,18 @@ export const App: React.FC = () => {
                       setSortBy('randomized');
                       setHomeRandomSeed(Math.floor(Math.random() * 1_000_000_000));
                     }}
-                    className="inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-sky-400/40 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-100 transition hover:bg-sky-500/25"
+                    className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-xl border border-sky-400/40 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-100 transition hover:bg-sky-500/25"
                     title="Randomize the music shown on the feed"
                   >
-                    <Shuffle className="h-3.5 w-3.5 text-sky-300" />
-                    <span>Reshuffle Feed</span>
+                    <Shuffle className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                    <span className="truncate">Reshuffle Feed</span>
                   </button>
 
                   {/* Client Favourites Filter Toggle */}
                   <button
                     type="button"
                     onClick={() => setOnlyFavouritesFilter((p) => !p)}
-                    className={`inline-flex min-h-9 items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                    className={`inline-flex min-h-9 items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
                       onlyFavouritesFilter
                         ? 'border-amber-400/65 bg-amber-500/25 text-amber-100 shadow-sm shadow-amber-500/20'
                         : 'border-purple-400/25 bg-[#120d31]/85 text-purple-100 hover:border-amber-300/45'
@@ -1844,13 +2161,15 @@ export const App: React.FC = () => {
                     title="Filter by your client-saved browser Favourites"
                   >
                     <Star
-                      className={`h-3.5 w-3.5 ${
+                      className={`h-3.5 w-3.5 shrink-0 ${
                         onlyFavouritesFilter
                           ? 'fill-amber-300 text-amber-300'
                           : 'text-amber-300'
                       }`}
                     />
-                    <span>Favourites ({favouriteCountInCatalog})</span>
+                    <span className="truncate">
+                      Favourites ({favouriteCountInCatalog})
+                    </span>
                   </button>
 
                   {favouriteCountInCatalog > 0 && (
@@ -1871,7 +2190,7 @@ export const App: React.FC = () => {
                           }!`
                         );
                       }}
-                      className="inline-flex min-h-9 items-center gap-1 rounded-xl border border-amber-300/35 bg-amber-500/15 px-2.5 py-2 text-xs font-semibold text-amber-100 hover:bg-amber-500/25"
+                      className="col-span-2 inline-flex min-h-9 items-center justify-center gap-1 rounded-xl border border-amber-300/35 bg-amber-500/15 px-2.5 py-2 text-xs font-semibold text-amber-100 hover:bg-amber-500/25 sm:col-span-1"
                       title="Play all your Favourites"
                     >
                       <Play className="h-3.5 w-3.5 fill-current text-amber-300" />
@@ -1922,14 +2241,14 @@ export const App: React.FC = () => {
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  {/* Configurable Files Per Row Setting (Default: 4 per row) */}
+                <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:justify-end">
+                  {/* Configurable Files Per Row Setting (Desktop/Tablet sm+: 1–6 per row) */}
                   <div
-                    className="flex items-center gap-1 rounded-xl border border-purple-400/25 bg-[#120d31]/85 px-2 py-1"
+                    className="hidden items-center gap-1 rounded-xl border border-purple-400/25 bg-[#120d31]/85 px-2 py-1 sm:flex"
                     title="Choose how many music files to display per row"
                   >
                     <LayoutGrid className="h-3.5 w-3.5 text-sky-300" />
-                    <span className="hidden text-[11px] font-medium text-purple-200/85 sm:inline">
+                    <span className="text-[11px] font-medium text-purple-200/85">
                       Per Row:
                     </span>
                     {([1, 2, 3, 4, 5, 6] as FilesPerRowOption[]).map((cols) => (
@@ -2018,7 +2337,7 @@ export const App: React.FC = () => {
                 <div className="galaxy-card space-y-2.5 rounded-2xl p-3 sm:p-3.5">
                   {/* Primary Genre Filter Row */}
                   {genres.list.length > 1 && (
-                    <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span className="mr-1 shrink-0 text-[11px] font-bold uppercase tracking-wider text-purple-300/75">
                         Genre:
                       </span>
@@ -2058,7 +2377,7 @@ export const App: React.FC = () => {
                           : ''
                       }`}
                     >
-                      <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible">
+                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
                         <span className="mr-1 inline-flex shrink-0 items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-fuchsia-300/85">
                           <UserIcon className="h-3 w-3" />
                           <span>Artist:</span>
@@ -2153,7 +2472,7 @@ export const App: React.FC = () => {
                       onlyUntaggedSubGenres ||
                       subGenreOverview.untaggedCount > 0) && (
                       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-purple-400/15 pt-2.5">
-                        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible">
+                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
                           <span className="mr-1 inline-flex shrink-0 items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-sky-300/85">
                             <Hash className="h-3 w-3" />
                             <span>Sub-Genres:</span>
@@ -2412,7 +2731,7 @@ export const App: React.FC = () => {
       {selectedTrackIds.size > 0 && (
         <div
           className={`fixed left-1/2 z-40 w-[calc(100%-1.25rem)] max-w-2xl -translate-x-1/2 transition-all ${
-            currentTrack ? 'bottom-32 sm:bottom-24' : 'bottom-5'
+            currentTrack ? 'bottom-32 sm:bottom-24' : 'bottom-24 sm:bottom-20'
           }`}
         >
           <div className="galaxy-glass flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border-sky-400/45 px-3.5 py-2.5 shadow-2xl sm:px-4 sm:py-3">
@@ -2491,9 +2810,10 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Persistent Galaxy Audio Player */}
+      {/* Persistent Galaxy Audio Player (Includes Pre-Play Idle Volume Bar!) */}
       <GalaxyPlayer
         currentTrack={currentTrack}
+        hasCatalogTracks={tracks.length > 0}
         isPlaying={isPlaying}
         isFavourite={Boolean(currentTrack && favouriteTrackIds.has(currentTrack.id))}
         onToggleFavourite={handleToggleFavourite}
@@ -2502,6 +2822,14 @@ export const App: React.FC = () => {
         streamMode={streamMode}
         forcedSeek={forcedSeek}
         onResyncGlobalStream={handleTuneInGlobalStream}
+        onQuickPlayCatalog={() => {
+          const pool = visibleTracks.length > 0 ? visibleTracks : tracks;
+          if (pool.length === 0) return;
+          setStreamMode('none');
+          setQueueIds(pool.map((t) => t.id));
+          setCurrentTrackId(pool[0].id);
+          setIsPlaying(true);
+        }}
         onPlayPause={() => setIsPlaying((p) => !p)}
         onNext={() => stepTrack(1, false)}
         onPrevious={() => stepTrack(-1, false)}

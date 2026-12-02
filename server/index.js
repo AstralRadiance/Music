@@ -278,6 +278,14 @@ function loadOrCreateDb() {
       if (!Array.isArray(parsed.posts)) parsed.posts = [...DEFAULT_STARTER_POSTS];
       if (!Array.isArray(parsed.requests)) parsed.requests = [...DEFAULT_STARTER_REQUESTS];
       if (!Array.isArray(parsed.patchNotes)) parsed.patchNotes = [];
+      if (!parsed.globalStreamQueue || typeof parsed.globalStreamQueue !== 'object') {
+        parsed.globalStreamQueue = {
+          queueTrackIds: [],
+          startedAtMs: 0,
+          updatedBy: 'System',
+          updatedAt: new Date().toISOString(),
+        };
+      }
       return parsed;
     } catch {
       // recreate if corrupted
@@ -421,6 +429,12 @@ function loadOrCreateDb() {
     posts: [...DEFAULT_STARTER_POSTS],
     requests: [...DEFAULT_STARTER_REQUESTS],
     patchNotes: [],
+    globalStreamQueue: {
+      queueTrackIds: [],
+      startedAtMs: 0,
+      updatedBy: 'System',
+      updatedAt: new Date().toISOString(),
+    },
   };
 
   fs.writeFileSync(DB_PATH, JSON.stringify(initialDb, null, 2));
@@ -1651,6 +1665,51 @@ export function createMusicApiApp() {
     db.patchNotes.splice(idx, 1);
     saveDb();
     res.json({ deleted: true });
+  });
+
+  app.get('/api/stream/queue', (_req, res) => {
+    const q = db.globalStreamQueue || {
+      queueTrackIds: [],
+      startedAtMs: 0,
+      updatedBy: 'System',
+      updatedAt: new Date().toISOString(),
+    };
+    res.json({
+      queue: {
+        queueTrackIds: Array.isArray(q.queueTrackIds) ? q.queueTrackIds : [],
+        startedAtMs: Number(q.startedAtMs || 0),
+        updatedBy: String(q.updatedBy || 'Developer'),
+        updatedAt: String(q.updatedAt || new Date().toISOString()),
+      },
+    });
+  });
+
+  app.put('/api/stream/queue', (req, res) => {
+    const devCheck = checkDevHeader(req, res);
+    if (devCheck.handled) return;
+    if (!devCheck.valid) {
+      return res.status(403).json({
+        error: 'Developer Mode passcode required to control the Global Stream queue.',
+      });
+    }
+
+    const rawIds = Array.isArray(req.body?.queueTrackIds)
+      ? req.body.queueTrackIds
+          .map((id) => String(id || '').trim())
+          .filter(Boolean)
+          .slice(0, 200)
+      : [];
+    const startedAtMs = Math.max(0, Math.round(Number(req.body?.startedAtMs || 0)));
+    const updatedBy = String(req.body?.updatedBy || '').trim() || 'Developer';
+
+    db.globalStreamQueue = {
+      queueTrackIds: rawIds,
+      startedAtMs: rawIds.length > 0 ? startedAtMs : 0,
+      updatedBy,
+      updatedAt: new Date().toISOString(),
+    };
+    saveDb();
+    res.json({ queue: db.globalStreamQueue });
   });
 
   return app;

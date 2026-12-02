@@ -11,7 +11,14 @@ import {
   Radio,
   Sparkles,
 } from 'lucide-react';
-import { CommunityPost, MusicRequest, Playlist, Track, User } from '../types';
+import {
+  CommunityPost,
+  GlobalStreamQueueState,
+  MusicRequest,
+  Playlist,
+  Track,
+  User,
+} from '../types';
 import {
   computeGlobalSyncedStreamState,
   GlobalStreamSnapshot,
@@ -29,6 +36,7 @@ interface MainPageProps {
   requests: MusicRequest[];
   totalLikes: number;
   clockOffsetMs: number;
+  globalStreamQueue?: GlobalStreamQueueState | null;
   streamMode: StreamMode;
   isPlaying: boolean;
   currentTrackId: string | null;
@@ -50,6 +58,7 @@ export const MainPage: React.FC<MainPageProps> = ({
   requests,
   totalLikes,
   clockOffsetMs,
+  globalStreamQueue = null,
   streamMode,
   isPlaying,
   currentTrackId,
@@ -64,19 +73,27 @@ export const MainPage: React.FC<MainPageProps> = ({
 }) => {
   const [liveSnapshot, setLiveSnapshot] =
     useState<GlobalStreamSnapshot | null>(() =>
-      computeGlobalSyncedStreamState(tracks, Date.now() + clockOffsetMs)
+      computeGlobalSyncedStreamState(
+        tracks,
+        Date.now() + clockOffsetMs,
+        globalStreamQueue
+      )
     );
 
   useEffect(() => {
     const tick = () => {
       setLiveSnapshot(
-        computeGlobalSyncedStreamState(tracks, Date.now() + clockOffsetMs)
+        computeGlobalSyncedStreamState(
+          tracks,
+          Date.now() + clockOffsetMs,
+          globalStreamQueue
+        )
       );
     };
     tick();
     const id = window.setInterval(tick, 500);
     return () => window.clearInterval(id);
-  }, [tracks, clockOffsetMs]);
+  }, [tracks, clockOffsetMs, globalStreamQueue]);
 
   const openRequestsCount = useMemo(
     () => requests.filter((r) => r.status === 'open').length,
@@ -324,7 +341,7 @@ export const MainPage: React.FC<MainPageProps> = ({
                     Patch Notes & Release Log
                   </span>
                   <span className="rounded-full border border-fuchsia-400/35 bg-fuchsia-500/15 px-2 py-0.5 text-[10px] font-bold text-fuchsia-200">
-                    v1.8 Live
+                    v1.9 Live
                   </span>
                 </div>
                 <p className="mt-0.5 text-[11px] text-purple-200/75">

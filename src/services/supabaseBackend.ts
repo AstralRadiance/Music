@@ -9,6 +9,7 @@ import {
   CreateMusicRequestInput,
   CreatePatchNoteInput,
   CreatePlaylistInput,
+  GlobalStreamQueueState,
   MusicBackend,
   MusicRequest,
   PatchNoteCategory,
@@ -1031,5 +1032,55 @@ export class SupabaseBackend implements MusicBackend {
       p_dev_passcode: devPasscode,
     });
     if (error) throw new Error(error.message);
+  }
+
+  private mapGlobalStreamRow(row: Record<string, unknown> | null): GlobalStreamQueueState {
+    if (!row) {
+      return {
+        queueTrackIds: [],
+        startedAtMs: 0,
+        updatedBy: 'System',
+        updatedAt: new Date(0).toISOString(),
+      };
+    }
+    return {
+      queueTrackIds: Array.isArray(row.queue_track_ids)
+        ? row.queue_track_ids.map((id) => String(id)).filter(Boolean)
+        : [],
+      startedAtMs: Number(row.started_at_ms || 0),
+      updatedBy: String(row.updated_by || 'Developer'),
+      updatedAt: String(row.updated_at || new Date().toISOString()),
+    };
+  }
+
+  async getGlobalStreamQueue(): Promise<GlobalStreamQueueState> {
+    const { data, error } = await this.client
+      .from('global_stream_state')
+      .select('*')
+      .eq('id', 'global')
+      .maybeSingle();
+
+    if (error) {
+      return this.mapGlobalStreamRow(null);
+    }
+    return this.mapGlobalStreamRow((data as Record<string, unknown>) || null);
+  }
+
+  async setGlobalStreamQueue(
+    queueTrackIds: string[],
+    startedAtMs: number,
+    devPasscode: string,
+    updatedBy?: string
+  ): Promise<GlobalStreamQueueState> {
+    const session = this.getStoredSession();
+    const cleanIds = queueTrackIds.map((id) => id.trim()).filter(Boolean).slice(0, 200);
+    const { data, error } = await this.client.rpc('set_global_stream_queue_as_dev', {
+      p_dev_passcode: devPasscode,
+      p_queue_track_ids: cleanIds,
+      p_started_at_ms: cleanIds.length > 0 ? Math.max(0, Math.round(startedAtMs)) : 0,
+      p_updated_by: updatedBy?.trim() || session?.user.username || 'Developer',
+    });
+    if (error) throw new Error(error.message);
+    return this.mapGlobalStreamRow((data as Record<string, unknown>) || null);
   }
 }

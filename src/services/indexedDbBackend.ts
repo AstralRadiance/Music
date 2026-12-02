@@ -7,6 +7,7 @@ import {
   CreateMusicRequestInput,
   CreatePatchNoteInput,
   CreatePlaylistInput,
+  GlobalStreamQueueState,
   MusicBackend,
   MusicRequest,
   PatchNoteEntry,
@@ -36,6 +37,7 @@ const DB_NAME = 'astral_radiance_music_db';
 const DB_VERSION = 2;
 const SESSION_KEY = 'astral_local_session_v1';
 const LOCAL_PATCH_NOTES_KEY = 'astral_local_patch_notes_v1';
+const LOCAL_GLOBAL_QUEUE_KEY = 'astral_local_global_queue_v1';
 
 interface StoredUser extends User {
   usernameLower: string;
@@ -1905,5 +1907,59 @@ export class IndexedDbBackend implements MusicBackend {
       (n) => n.id !== noteId
     );
     this.saveCustomPatchNotes(custom);
+  }
+
+  async getGlobalStreamQueue(): Promise<GlobalStreamQueueState> {
+    try {
+      const raw = localStorage.getItem(LOCAL_GLOBAL_QUEUE_KEY);
+      if (!raw) {
+        return {
+          queueTrackIds: [],
+          startedAtMs: 0,
+          updatedBy: 'System',
+          updatedAt: new Date(0).toISOString(),
+        };
+      }
+      const parsed = JSON.parse(raw) as Partial<GlobalStreamQueueState>;
+      return {
+        queueTrackIds: Array.isArray(parsed.queueTrackIds)
+          ? parsed.queueTrackIds.map(String).filter(Boolean)
+          : [],
+        startedAtMs: Number(parsed.startedAtMs || 0),
+        updatedBy: String(parsed.updatedBy || 'Developer'),
+        updatedAt: String(parsed.updatedAt || new Date().toISOString()),
+      };
+    } catch {
+      return {
+        queueTrackIds: [],
+        startedAtMs: 0,
+        updatedBy: 'System',
+        updatedAt: new Date(0).toISOString(),
+      };
+    }
+  }
+
+  async setGlobalStreamQueue(
+    queueTrackIds: string[],
+    startedAtMs: number,
+    devPasscode: string,
+    updatedBy?: string
+  ): Promise<GlobalStreamQueueState> {
+    const isDev = await verifyDeveloperPasscode(devPasscode);
+    if (!isDev) {
+      throw new Error(
+        'Developer Mode passcode required to control the Global Stream queue.'
+      );
+    }
+    const session = await this.getCurrentSession();
+    const cleanIds = queueTrackIds.map((id) => id.trim()).filter(Boolean).slice(0, 200);
+    const nextState: GlobalStreamQueueState = {
+      queueTrackIds: cleanIds,
+      startedAtMs: cleanIds.length > 0 ? Math.max(0, Math.round(startedAtMs)) : 0,
+      updatedBy: updatedBy?.trim() || session?.user.username || 'Developer',
+      updatedAt: new Date().toISOString(),
+    };
+    localStorage.setItem(LOCAL_GLOBAL_QUEUE_KEY, JSON.stringify(nextState));
+    return nextState;
   }
 }

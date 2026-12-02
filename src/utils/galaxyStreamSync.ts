@@ -1,4 +1,11 @@
-import type { Playlist, Track } from '../types';
+import type { GlobalStreamQueueState, Playlist, Track } from '../types';
+
+export interface GlobalStreamUpNextItem {
+  track: Track;
+  isForced: boolean;
+  /** Index within `forcedUpcomingTracks` (0 = next forced song) when `isForced` is true */
+  forcedUpcomingIndex?: number;
+}
 
 export interface GlobalStreamSnapshot {
   currentTrack: Track;
@@ -6,6 +13,10 @@ export interface GlobalStreamSnapshot {
   trackDurationSec: number;
   remainingSec: number;
   upNextTracks: Track[];
+  upNextItems: GlobalStreamUpNextItem[];
+  forcedUpcomingTracks: Track[];
+  isForcedNow: boolean;
+  forcedBy?: string;
   cycleNumber: number;
 }
 
@@ -37,14 +48,13 @@ export function getEffectiveDuration(track: Track): number {
   return Number.isFinite(track.duration) && track.duration >= 3 ? track.duration : 20;
 }
 
-/**
- * Computes the deterministic Global Live Galaxy Stream state for any given UTC timestamp.
- * Every user tuned in at `nowMs` hears the exact same track at the exact same timestamp.
- */
-export function computeGlobalSyncedStreamState(
+function computeNaturalUtcSnapshot(
   tracks: Track[],
   nowMs: number
-): GlobalStreamSnapshot | null {
+): Omit<
+  GlobalStreamSnapshot,
+  'upNextItems' | 'forcedUpcomingTracks' | 'isForcedNow' | 'forcedBy'
+> | null {
   const eligibleTracks = tracks.filter((t) => !t.excludeFromGlobalStream);
   if (eligibleTracks.length === 0) return null;
 
@@ -101,6 +111,174 @@ export function computeGlobalSyncedStreamState(
 }
 
 /**
+ * Computes the Global Live Galaxy Stream state for any given UTC timestamp,
+ * honoring any active Developer-forced Global Stream queue before seamlessly
+ * resuming deterministic UTC rotation once the forced queue finishes.
+ */
+export function computeGlobalSyncedStreamState(
+  tracks: Track[],
+  nowMs: number,
+  forcedQueue?: GlobalStreamQueueState | null
+): GlobalStreamSnapshot | null {
+  if (tracks.length === 0) return null;
+
+  const trackById = new Map<string, Track>();
+  for (const t of tracks) {
+    trackById.set(t.id, t);
+  }
+
+  if (
+    forcedQueue &&
+    Array.isArray(forcedQueue.queueTrackIds) &&
+    forcedQueue.queueTrackIds.length > 0 &&
+    forcedQueue.startedAtMs > 0
+  ) {
+    const resolvedForced: Track[] = [];
+    for (const id of forcedQueue.queueTrackIds) {
+      const found = trackById.get(id);
+      if (found) resolvedForced.push(found);
+    }
+
+    if (resolvedForced.length > 0) {
+      const forcedDurations = resolvedForced.map(getEffectiveDuration);
+      const totalForcedSec = forcedDurations.reduce((acc, d) => acc + d, 0);
+      const elapsedSec = (nowMs - forcedQueue.startedAtMs) / 1000;
+
+      if (elapsedSec >= -1 && elapsedSec < totalForcedSec) {
+        const clampedElapsed = Math.max(0, elapsedSec);
+        let accumulated = 0;
+        let activeIdx = 0;
+        let offsetSec = 0;
+
+        for (let i = 0; i < resolvedForced.length; i++) {
+          const dur = forcedDurations[i];
+          if (clampedElapsed < accumulated + dur || i === resolvedForced.length - 1) {
+            activeIdx = i;
+            offsetSec = Math.max(0, Math.min(dur - 0.05, clampedElapsed - accumulated));
+            break;
+          }
+          accumulated += dur;
+        }
+
+        const currentTrack = resolvedForced[activeIdx];
+        const trackDurationSec = forcedDurations[activeIdx];
+        const remainingSec = Math.max(0, trackDurationSec - offsetSec);
+        const forcedUpcomingTracks = resolvedForced.slice(activeIdx + 1);
+
+        const forcedEndMs = forcedQueue.startedAtMs + totalForcedSec * 1000 + 50;
+        const afterForcedNatural = computeNaturalUtcSnapshot(tracks, forcedEndMs);
+
+        const upNextItems: GlobalStreamUpNextItem[] = forcedUpcomingTracks.map(
+          (t, idx) => ({
+            track: t,
+            isForced: true,
+            forcedUpcomingIndex: idx,
+          })
+        );
+
+        if (afterForcedNatural && upNextItems.length < 4) {
+          const naturalCandidates = [
+            afterForcedNatural.currentTrack,
+            ...afterForcedNatural.upNextTracks,
+          ];
+          for (const nat of naturalCandidates) {
+            if (upNextItems.length >= Math.max(4, forcedUpcomingTracks.length)) break;
+            upNextItems.push({ track: nat, isForced: false });
+          }
+        }
+
+        const baseCycle = afterForcedNatural
+          ? afterForcedNatural.cycleNumber
+          : Math.floor(Math.max(0, nowMs / 1000) / Math.max(1, totalForcedSec));
+
+        return {
+          currentTrack,
+          offsetSec,
+          trackDurationSec,
+          remainingSec,
+          upNextTracks: upNextItems.map((item) => item.track),
+          upNextItems,
+          forcedUpcomingTracks,
+          isForcedNow: true,
+          forcedBy: forcedQueue.updatedBy || 'Developer',
+          cycleNumber: baseCycle,
+        };
+      }
+    }
+  }
+
+  const natural = computeNaturalUtcSnapshot(tracks, nowMs);
+  if (!natural) return null;
+
+  return {
+    ...natural,
+    upNextItems: natural.upNextTracks.map((t) => ({ track: t, isForced: false })),
+    forcedUpcomingTracks: [],
+    isForcedNow: false,
+  };
+}
+
+/**
+ * Builds a Global Stream queue payload that immediately forces `trackId` onto the live airwaves
+ * at 0:00 while preserving any upcoming Developer-queued songs behind it.
+ */
+export function buildForcePlayNowQueue(
+  trackId: string,
+  tracks: Track[],
+  nowMs: number,
+  existingForcedQueue?: GlobalStreamQueueState | null
+): { queueTrackIds: string[]; startedAtMs: number } {
+  const currentSnap = computeGlobalSyncedStreamState(
+    tracks,
+    nowMs,
+    existingForcedQueue
+  );
+  const upcomingForcedIds = currentSnap
+    ? currentSnap.forcedUpcomingTracks.map((t) => t.id)
+    : [];
+  return {
+    queueTrackIds: [trackId, ...upcomingForcedIds],
+    startedAtMs: Math.round(nowMs),
+  };
+}
+
+/**
+ * Updates the upcoming forced songs on the Global Stream WITHOUT interrupting
+ * whichever song is currently playing live right now!
+ */
+export function buildUpdatedUpcomingGlobalQueue(
+  updater: (currentUpcomingForcedIds: string[]) => string[],
+  tracks: Track[],
+  nowMs: number,
+  existingForcedQueue?: GlobalStreamQueueState | null
+): { queueTrackIds: string[]; startedAtMs: number } {
+  const currentSnap = computeGlobalSyncedStreamState(
+    tracks,
+    nowMs,
+    existingForcedQueue
+  );
+  const existingUpcoming = currentSnap
+    ? currentSnap.forcedUpcomingTracks.map((t) => t.id)
+    : [];
+  const nextUpcoming = updater(existingUpcoming).filter(Boolean);
+
+  if (!currentSnap) {
+    return {
+      queueTrackIds: nextUpcoming,
+      startedAtMs: nextUpcoming.length > 0 ? Math.round(nowMs) : 0,
+    };
+  }
+
+  // Anchor startedAtMs to the exact moment the currently-playing song began
+  // so currentTrack continues seamlessly with zero audio jump!
+  const currentTrackStartedAtMs = Math.round(nowMs - currentSnap.offsetSec * 1000);
+  return {
+    queueTrackIds: [currentSnap.currentTrack.id, ...nextUpcoming],
+    startedAtMs: currentTrackStartedAtMs,
+  };
+}
+
+/**
  * Calibrates client clock against server `/api/stream/sync` when running on Express,
  * falling back to 0ms offset (standard UTC clock) on static hosts.
  */
@@ -129,6 +307,39 @@ export async function calibrateServerClockOffsetMs(): Promise<number> {
 }
 
 const PREFS_KEY_PREFIX = 'astral_personal_stream_prefs_v1:';
+const VOLUME_PREFS_KEY = 'astral_player_volume_prefs_v1';
+
+export function loadSavedPlayerVolume(): { volume: number; muted: boolean } {
+  try {
+    const raw = localStorage.getItem(VOLUME_PREFS_KEY);
+    if (!raw) return { volume: 0.85, muted: false };
+    const parsed = JSON.parse(raw) as { volume?: number; muted?: boolean };
+    const vol =
+      typeof parsed.volume === 'number' && Number.isFinite(parsed.volume)
+        ? Math.max(0, Math.min(1, parsed.volume))
+        : 0.85;
+    return {
+      volume: vol,
+      muted: Boolean(parsed.muted),
+    };
+  } catch {
+    return { volume: 0.85, muted: false };
+  }
+}
+
+export function savePlayerVolume(volume: number, muted: boolean): void {
+  try {
+    localStorage.setItem(
+      VOLUME_PREFS_KEY,
+      JSON.stringify({
+        volume: Math.max(0, Math.min(1, volume)),
+        muted: Boolean(muted),
+      })
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export function loadPersonalStreamPrefs(userId: string | null): PersonalStreamPrefs {
   try {
