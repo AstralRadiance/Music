@@ -580,6 +580,18 @@ export function createMusicApiApp() {
     };
   }
 
+  function serializeUser(u) {
+    const avatarUrl = u.storedAvatarFile
+      ? `./uploads/${u.storedAvatarFile}`
+      : u.avatarDataUrl || undefined;
+    return {
+      id: u.id,
+      username: u.username,
+      ...(avatarUrl ? { avatarUrl } : {}),
+      createdAt: u.createdAt,
+    };
+  }
+
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, mode: 'server', serverNowMs: Date.now() });
   });
@@ -588,12 +600,74 @@ export function createMusicApiApp() {
     res.json({ serverNowMs: Date.now() });
   });
 
+  app.get('/api/users/avatars', (_req, res) => {
+    const avatars = {};
+    for (const u of db.users || []) {
+      const avatarUrl = u.storedAvatarFile
+        ? `./uploads/${u.storedAvatarFile}`
+        : u.avatarDataUrl || '';
+      const key = (u.usernameLower || u.username || '').toLowerCase();
+      if (key && avatarUrl) {
+        avatars[key] = avatarUrl;
+      }
+    }
+    res.json({ avatars });
+  });
+
   app.get('/api/auth/me', (req, res) => {
     const user = getSessionUser(req);
     if (!user) return res.json({ user: null });
     res.json({
-      user: { id: user.id, username: user.username, createdAt: user.createdAt },
+      user: serializeUser(user),
     });
+  });
+
+  app.put('/api/auth/avatar', upload.single('avatar'), (req, res) => {
+    const user = getSessionUser(req);
+    const avatarFile = req.file;
+    if (!user) {
+      if (avatarFile) fs.unlink(avatarFile.path, () => {});
+      return res
+        .status(401)
+        .json({ error: 'Please sign in to change your profile picture.' });
+    }
+
+    const removeAvatar = parseMaybeBool(req.body?.removeAvatar) === true;
+    const rawDataUrl =
+      typeof req.body?.avatarDataUrl === 'string'
+        ? req.body.avatarDataUrl.trim()
+        : '';
+
+    const oldAvatarFile = user.storedAvatarFile || null;
+
+    if (removeAvatar) {
+      if (avatarFile) fs.unlink(avatarFile.path, () => {});
+      user.storedAvatarFile = null;
+      user.avatarDataUrl = null;
+    } else if (avatarFile) {
+      user.storedAvatarFile = avatarFile.filename;
+      user.avatarDataUrl = null;
+    } else if (rawDataUrl) {
+      if (!rawDataUrl.startsWith('data:image/')) {
+        return res
+          .status(400)
+          .json({ error: 'Profile picture preset must be a valid image data URI.' });
+      }
+      user.storedAvatarFile = null;
+      user.avatarDataUrl = rawDataUrl;
+    } else {
+      return res
+        .status(400)
+        .json({ error: 'Please select an image or cosmic avatar preset.' });
+    }
+
+    saveDb();
+
+    if (oldAvatarFile && oldAvatarFile !== user.storedAvatarFile) {
+      fs.unlink(path.join(UPLOADS_DIR, oldAvatarFile), () => {});
+    }
+
+    res.json({ user: serializeUser(user) });
   });
 
   app.post('/api/auth/register', (req, res) => {
@@ -616,6 +690,8 @@ export function createMusicApiApp() {
       usernameLower: username.toLowerCase(),
       passwordSalt: salt,
       passwordHash,
+      storedAvatarFile: null,
+      avatarDataUrl: null,
       createdAt: new Date().toISOString(),
     };
     db.users.push(newUser);
@@ -626,7 +702,7 @@ export function createMusicApiApp() {
 
     res.status(201).json({
       token,
-      user: { id: newUser.id, username: newUser.username, createdAt: newUser.createdAt },
+      user: serializeUser(newUser),
     });
   });
 
@@ -646,7 +722,7 @@ export function createMusicApiApp() {
 
     res.json({
       token,
-      user: { id: user.id, username: user.username, createdAt: user.createdAt },
+      user: serializeUser(user),
     });
   });
 
@@ -1401,11 +1477,7 @@ export function createMusicApiApp() {
     );
 
     res.json({
-      users: sorted.map((u) => ({
-        id: u.id,
-        username: u.username,
-        createdAt: u.createdAt,
-      })),
+      users: sorted.map((u) => serializeUser(u)),
     });
   });
 
@@ -1436,6 +1508,9 @@ export function createMusicApiApp() {
     // Delete tracks uploaded by the user & remove physical uploaded files
     const removedTrackIds = new Set();
     const filesToUnlink = [];
+    if (removedUser.storedAvatarFile) {
+      filesToUnlink.push(removedUser.storedAvatarFile);
+    }
     db.tracks = (db.tracks || []).filter((t) => {
       if (t.uploaderId === targetId) {
         removedTrackIds.add(t.id);

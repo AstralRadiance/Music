@@ -19,6 +19,7 @@ import {
   SemiPlaylist,
   Track,
   UpdatePlaylistInput,
+  UpdateProfilePictureInput,
   UpdateTrackInput,
   UploadTrackInput,
   User,
@@ -143,9 +144,10 @@ export class SupabaseBackend implements MusicBackend {
 
   private async uploadCoverAsset(
     coverFile: File,
-    folder: 'covers' | 'playlist-covers'
+    folder: 'covers' | 'playlist-covers' | 'avatars',
+    maxDimension = 512
   ): Promise<{ coverUrl: string; coverPath: string }> {
-    const compactCover = await compressCoverImageFile(coverFile);
+    const compactCover = await compressCoverImageFile(coverFile, maxDimension);
     const saved = this.getStoredSession();
     const ownerSeg = saved?.user.id || 'shared';
     const coverExt = (compactCover.name.split('.').pop() || 'webp').replace(/[^a-z0-9]/gi, '');
@@ -157,7 +159,7 @@ export class SupabaseBackend implements MusicBackend {
         upsert: false,
       });
     if (covErr) {
-      throw new Error(`Cover image upload failed: ${covErr.message}`);
+      throw new Error(`Image upload failed: ${covErr.message}`);
     }
     const coverUrl = this.client.storage.from(BUCKET_NAME).getPublicUrl(coverPath).data
       .publicUrl;
@@ -211,6 +213,83 @@ export class SupabaseBackend implements MusicBackend {
       await this.client.rpc('logout_app_session', { p_token: saved.token });
     }
     localStorage.removeItem(SUPABASE_SESSION_KEY);
+  }
+
+  async updateProfilePicture(input: UpdateProfilePictureInput): Promise<User> {
+    const saved = this.getStoredSession();
+    if (!saved) {
+      throw new Error('Please sign in to change your profile picture.');
+    }
+
+    let avatarUrl: string | null = null;
+    let avatarPath: string | null = null;
+
+    if (!input.removeAvatar) {
+      if (input.avatarFile) {
+        const uploaded = await this.uploadCoverAsset(
+          input.avatarFile,
+          'avatars',
+          256
+        );
+        avatarUrl = uploaded.coverUrl;
+        avatarPath = uploaded.coverPath;
+      } else if (input.avatarDataUrl && input.avatarDataUrl.startsWith('data:image/')) {
+        avatarUrl = input.avatarDataUrl;
+        avatarPath = null;
+      } else {
+        throw new Error('Please select an image or cosmic avatar preset.');
+      }
+    }
+
+    const { data, error } = await this.client.rpc('update_user_avatar', {
+      p_token: saved.token,
+      p_avatar_url: avatarUrl,
+      p_avatar_storage_path: avatarPath,
+      p_remove_avatar: Boolean(input.removeAvatar),
+    });
+
+    if (error) {
+      if (avatarPath) {
+        await this.client.storage
+          .from(BUCKET_NAME)
+          .remove([avatarPath])
+          .catch(() => {});
+      }
+      throw new Error(error.message);
+    }
+
+    const payload = (data || {}) as {
+      user: User;
+      oldStoragePath?: string | null;
+    };
+
+    if (payload.oldStoragePath && payload.oldStoragePath !== avatarPath) {
+      await this.client.storage
+        .from(BUCKET_NAME)
+        .remove([payload.oldStoragePath])
+        .catch(() => {});
+    }
+
+    const updatedSession: AuthSession = {
+      token: saved.token,
+      user: payload.user,
+    };
+    localStorage.setItem(SUPABASE_SESSION_KEY, JSON.stringify(updatedSession));
+    return payload.user;
+  }
+
+  async listUserAvatars(): Promise<Record<string, string>> {
+    const { data, error } = await this.client.rpc('list_public_user_avatars');
+    if (error || !data || typeof data !== 'object') {
+      return {};
+    }
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(data as Record<string, unknown>)) {
+      if (typeof v === 'string' && v.trim()) {
+        out[k.toLowerCase()] = v;
+      }
+    }
+    return out;
   }
 
   async listTracks(): Promise<Track[]> {

@@ -34,6 +34,7 @@ import {
   Playlist,
   Track,
   UpdatePlaylistInput,
+  UpdateProfilePictureInput,
   UpdateTrackInput,
   UploadTrackInput,
   User,
@@ -72,6 +73,7 @@ import { ActiveTab, Navbar } from './components/Navbar';
 import { MainPage } from './components/MainPage';
 import { TrackCard } from './components/TrackCard';
 import { AuthModal } from './components/AuthModal';
+import { ProfilePictureModal } from './components/ProfilePictureModal';
 import { BatchUploadOptions, UploadModal } from './components/UploadModal';
 import { EditTrackModal } from './components/EditTrackModal';
 import { EditPermissionsModal } from './components/EditPermissionsModal';
@@ -129,6 +131,8 @@ export const App: React.FC = () => {
   );
   const [globalStreamQueue, setGlobalStreamQueue] =
     useState<GlobalStreamQueueState | null>(null);
+  const [userAvatars, setUserAvatars] = useState<Record<string, string>>({});
+  const [profilePictureModalOpen, setProfilePictureModalOpen] = useState(false);
   const lastGlobalQueueTokenRef = useRef<string>('');
 
   // Client-based Favourites (browser localStorage)
@@ -219,6 +223,7 @@ export const App: React.FC = () => {
       loadedRequests,
       loadedPatchNotes,
       loadedGlobalQueue,
+      loadedUserAvatars,
     ] = await Promise.all([
       activeBackend.getCurrentSession(),
       activeBackend.listTracks(),
@@ -227,6 +232,7 @@ export const App: React.FC = () => {
       activeBackend.listMusicRequests(),
       activeBackend.listPatchNotes(),
       activeBackend.getGlobalStreamQueue(),
+      activeBackend.listUserAvatars(),
     ]);
     const user = session?.user ?? null;
     setCurrentUser(user);
@@ -236,6 +242,7 @@ export const App: React.FC = () => {
     setRequests(loadedRequests);
     setPatchNotes(loadedPatchNotes);
     setGlobalStreamQueue(loadedGlobalQueue);
+    setUserAvatars(loadedUserAvatars);
 
     const prefs = loadPersonalStreamPrefs(user?.id ?? null);
     setDisabledTrackIds(new Set(prefs.disabledTrackIds));
@@ -427,6 +434,42 @@ export const App: React.FC = () => {
     await refreshAllData(backend);
     pushToast('Signed out.');
   };
+
+  const handleSaveProfilePicture = async (input: UpdateProfilePictureInput) => {
+    if (!backend || !currentUser) return;
+    const updatedUser = await backend.updateProfilePicture(input);
+    setCurrentUser(updatedUser);
+    setUserAvatars((prev) => {
+      const next = { ...prev };
+      const key = updatedUser.username.toLowerCase();
+      if (updatedUser.avatarUrl) {
+        next[key] = updatedUser.avatarUrl;
+      } else {
+        delete next[key];
+      }
+      return next;
+    });
+    setRegisteredUsers((prev) =>
+      prev.map((u) => (u.id === updatedUser.id ? updatedUser : u))
+    );
+    pushToast(
+      input.removeAvatar
+        ? 'Removed custom profile picture.'
+        : `Updated profile picture for @${updatedUser.username}!`
+    );
+  };
+
+  const resolvedUserAvatars = useMemo(() => {
+    if (!currentUser) return userAvatars;
+    const next = { ...userAvatars };
+    const key = currentUser.username.toLowerCase();
+    if (currentUser.avatarUrl) {
+      next[key] = currentUser.avatarUrl;
+    } else {
+      delete next[key];
+    }
+    return next;
+  }, [userAvatars, currentUser]);
 
   // Batch & Folder Upload handler
   const handleUploadBatch = async (
@@ -1921,6 +1964,13 @@ export const App: React.FC = () => {
           onSearchChange={setSearchQuery}
           currentUser={currentUser}
           onOpenAuth={() => setAuthModalOpen(true)}
+          onOpenProfilePicture={() => {
+            if (!currentUser) {
+              setAuthModalOpen(true);
+            } else {
+              setProfilePictureModalOpen(true);
+            }
+          }}
           onLogout={handleLogout}
           onOpenUpload={() => {
             if (!currentUser) {
@@ -2032,6 +2082,7 @@ export const App: React.FC = () => {
               playlists={playlists}
               tracks={tracks}
               currentUser={currentUser}
+              userAvatars={resolvedUserAvatars}
               isDevMode={isDevMode}
               currentTrackId={currentTrackId}
               isPlaying={isPlaying}
@@ -2069,6 +2120,7 @@ export const App: React.FC = () => {
               posts={posts}
               tracks={tracks}
               currentUser={currentUser}
+              userAvatars={resolvedUserAvatars}
               isDevMode={isDevMode}
               currentTrackId={currentTrackId}
               isPlaying={isPlaying}
@@ -2085,6 +2137,7 @@ export const App: React.FC = () => {
               requests={requests}
               tracks={tracks}
               currentUser={currentUser}
+              userAvatars={resolvedUserAvatars}
               isDevMode={isDevMode}
               currentTrackId={currentTrackId}
               isPlaying={isPlaying}
@@ -2685,6 +2738,11 @@ export const App: React.FC = () => {
                       activeSubGenres={
                         selectedGenre !== 'All' ? selectedSubGenres : []
                       }
+                      uploaderAvatarUrl={
+                        resolvedUserAvatars[
+                          track.uploaderUsername.toLowerCase()
+                        ] || null
+                      }
                       onRequireAuth={() => {
                         pushToast('Sign in or create a quick account first!');
                         setAuthModalOpen(true);
@@ -2847,6 +2905,13 @@ export const App: React.FC = () => {
         onClose={() => setAuthModalOpen(false)}
         onLogin={handleLogin}
         onRegister={handleRegister}
+      />
+
+      <ProfilePictureModal
+        isOpen={profilePictureModalOpen}
+        currentUser={currentUser}
+        onClose={() => setProfilePictureModalOpen(false)}
+        onSaveProfilePicture={handleSaveProfilePicture}
       />
 
       <UploadModal

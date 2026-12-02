@@ -2,6 +2,35 @@ import type { PatchNoteEntry } from '../types';
 
 export const BUILT_IN_PATCH_NOTES: PatchNoteEntry[] = [
   {
+    id: 'builtin-v2-0',
+    version: 'v2.0',
+    title: 'Custom User Profile Pictures & Cosmic Avatar Studio',
+    summary:
+      'Allows every user to upload, frame, zoom, or randomize a custom profile picture that appears across the Cosmic Menu, song cards, playlists, Community posts & comments, Music Needed requests, and Developer user directories.',
+    highlights: [
+      'Custom Profile Pictures',
+      'Interactive Photo Framing',
+      'Cosmic Avatar Presets',
+    ],
+    releasedAt: '2026-11-30T23:30:00.000Z',
+    authorUsername: 'Astral Radiance Team',
+    isBuiltIn: true,
+    changes: [
+      {
+        category: 'feature',
+        text: 'Added the Profile Picture Studio accessible from the top-right Cosmic Menu, allowing signed-in users to upload any image with drag-to-frame & zoom controls (automatically compressed to crisp 256×256 WebP).',
+      },
+      {
+        category: 'feature',
+        text: 'Added 8 whimsical Cosmic Galaxy Avatar presets plus a 1-click "Randomize Planet" generator and 1-click picture removal.',
+      },
+      {
+        category: 'cloud',
+        text: 'Synced user profile pictures across Supabase Cloud, Express API, and Local storage so custom avatars appear live on Track Cards, Playlists, Community posts & comments, and Music Needed requests.',
+      },
+    ],
+  },
+  {
     id: 'builtin-v1-9',
     version: 'v1.9',
     title:

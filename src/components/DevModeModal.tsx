@@ -37,8 +37,8 @@ import {
 import {
   formatFileSize,
   formatRelativeDate,
-  getUserConstellationColor,
 } from '../utils/galaxyArt';
+import { UserAvatar } from './UserAvatar';
 import { getSavedCloudConfig } from '../services/storageAdapter';
 
 interface DevModeModalProps {
@@ -608,7 +608,6 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
                     </p>
                   ) : (
                     filteredUsers.map((user) => {
-                      const colors = getUserConstellationColor(user.username);
                       const stats = userStatsMap.get(user.id) || {
                         tracks: 0,
                         playlists: 0,
@@ -623,14 +622,11 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
                           className="flex flex-col justify-between gap-2.5 rounded-2xl border border-purple-400/20 bg-[#0e0928]/85 px-3.5 py-3 sm:flex-row sm:items-center"
                         >
                           <div className="flex min-w-0 items-center gap-3">
-                            <span
-                              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white shadow-inner"
-                              style={{
-                                background: `linear-gradient(135deg, ${colors.from}, ${colors.to})`,
-                              }}
-                            >
-                              {user.username.slice(0, 1).toUpperCase()}
-                            </span>
+                            <UserAvatar
+                              username={user.username}
+                              avatarUrl={user.avatarUrl}
+                              sizeClass="h-9 w-9 text-xs"
+                            />
 
                             <div className="min-w-0">
                               <div className="flex flex-wrap items-center gap-1.5">

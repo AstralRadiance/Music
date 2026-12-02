@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Camera,
   ChevronDown,
   Compass,
   Disc3,
@@ -21,8 +22,8 @@ import {
   X,
 } from 'lucide-react';
 import { StorageMode, User } from '../types';
-import { getUserConstellationColor } from '../utils/galaxyArt';
 import { StreamMode } from './GalaxyStreamsView';
+import { UserAvatar } from './UserAvatar';
 
 export type ActiveTab =
   | 'home'
@@ -49,6 +50,7 @@ interface NavbarProps {
   onSearchChange: (q: string) => void;
   currentUser: User | null;
   onOpenAuth: () => void;
+  onOpenProfilePicture: () => void;
   onLogout: () => void;
   onOpenUpload: () => void;
   onOpenEditPermissions: () => void;
@@ -66,6 +68,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onSearchChange,
   currentUser,
   onOpenAuth,
+  onOpenProfilePicture,
   onLogout,
   onOpenUpload,
   onOpenEditPermissions,
@@ -87,10 +90,6 @@ export const Navbar: React.FC<NavbarProps> = ({
   const mobileHubRef = useRef<HTMLDivElement | null>(null);
   const hubCloseTimerRef = useRef<number | null>(null);
   const hubLastPointerTypeRef = useRef<string>('touch');
-
-  const userColors = currentUser
-    ? getUserConstellationColor(currentUser.username)
-    : null;
 
   const isHubTabActive = HUB_TABS.has(activeTab);
 
@@ -309,7 +308,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           </span>
         </span>
         <span className="shrink-0 rounded-full bg-fuchsia-500/20 px-2 py-0.5 text-[10px] font-bold text-fuchsia-200">
-          v1.9
+          v2.0
         </span>
       </button>
 
@@ -535,14 +534,11 @@ export const Navbar: React.FC<NavbarProps> = ({
             }`}
           >
             {currentUser ? (
-              <span
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white shadow-inner"
-                style={{
-                  background: `linear-gradient(135deg, ${userColors?.from}, ${userColors?.to})`,
-                }}
-              >
-                {currentUser.username.slice(0, 1).toUpperCase()}
-              </span>
+              <UserAvatar
+                username={currentUser.username}
+                avatarUrl={currentUser.avatarUrl}
+                sizeClass="h-6 w-6 text-[11px]"
+              />
             ) : (
               <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-purple-500 to-sky-500 text-white">
                 <Sparkles className="h-3.5 w-3.5" />
@@ -581,24 +577,32 @@ export const Navbar: React.FC<NavbarProps> = ({
               {/* Account Status Header inside Expanded Box */}
               <div className="flex items-center justify-between gap-2 rounded-xl border border-purple-400/20 bg-[#150f3a]/85 px-3 py-2">
                 {currentUser ? (
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span
-                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
-                      style={{
-                        background: `linear-gradient(135deg, ${userColors?.from}, ${userColors?.to})`,
-                      }}
-                    >
-                      {currentUser.username.slice(0, 1).toUpperCase()}
+                  <button
+                    type="button"
+                    onClick={() => runMenuChoice(onOpenProfilePicture)}
+                    className="group flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                    title="Click to change your profile picture"
+                  >
+                    <span className="relative shrink-0">
+                      <UserAvatar
+                        username={currentUser.username}
+                        avatarUrl={currentUser.avatarUrl}
+                        sizeClass="h-8 w-8 text-xs"
+                        className="transition group-hover:ring-sky-400"
+                      />
+                      <span className="absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full border border-purple-300/40 bg-[#0d0929] text-sky-300 shadow">
+                        <Camera className="h-2.5 w-2.5" />
+                      </span>
                     </span>
                     <div className="min-w-0">
-                      <p className="truncate text-xs font-bold text-white">
+                      <p className="truncate text-xs font-bold text-white group-hover:text-sky-200">
                         @{currentUser.username}
                       </p>
-                      <p className="text-[10px] text-purple-300/75">
-                        Signed in · Ready to share
+                      <p className="text-[10px] text-sky-300/85 underline-offset-2 group-hover:underline">
+                        Change profile picture
                       </p>
                     </div>
-                  </div>
+                  </button>
                 ) : (
                   <div className="min-w-0">
                     <p className="text-xs font-bold text-white">
@@ -666,7 +670,21 @@ export const Navbar: React.FC<NavbarProps> = ({
                   </span>
                 </button>
 
-                {/* 2. My Uploads (when signed in) */}
+                {/* 2. Change Profile Picture (when signed in) */}
+                {currentUser && (
+                  <button
+                    type="button"
+                    onClick={() => runMenuChoice(onOpenProfilePicture)}
+                    className="flex w-full items-center justify-between rounded-xl border border-purple-400/20 bg-[#140e35]/85 px-3.5 py-2.5 text-left text-xs font-semibold text-purple-100 transition hover:border-sky-400/45 hover:bg-purple-500/20 hover:text-white"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Camera className="h-4 w-4 shrink-0 text-sky-300" />
+                      <span>Change Profile Picture</span>
+                    </span>
+                  </button>
+                )}
+
+                {/* 2b. My Uploads (when signed in) */}
                 {currentUser && (
                   <button
                     type="button"
@@ -709,7 +727,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     <span>Patch Notes & Changelog</span>
                   </span>
                   <span className="rounded-full bg-fuchsia-500/20 px-2 py-0.5 text-[10px] font-bold text-fuchsia-200">
-                    v1.9
+                    v2.0
                   </span>
                 </button>
 

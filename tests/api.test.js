@@ -25,6 +25,7 @@ test('Astral Radiance Music API — accounts, uploads, cover art, edit permissio
   const server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
+  server.keepAliveTimeout = 60000;
   const port = server.address().port;
   const baseUrl = `http://127.0.0.1:${port}`;
 
@@ -946,10 +947,10 @@ test('Astral Radiance Music API — accounts, uploads, cover art, edit permissio
     '../src/data/patchNotesHistory.ts'
   );
   assert.ok(
-    Array.isArray(BUILT_IN_PATCH_NOTES) && BUILT_IN_PATCH_NOTES.length >= 10,
-    'Should include built-in release history v1.0 through v1.9'
+    Array.isArray(BUILT_IN_PATCH_NOTES) && BUILT_IN_PATCH_NOTES.length >= 11,
+    'Should include built-in release history v1.0 through v2.0'
   );
-  assert.equal(BUILT_IN_PATCH_NOTES[0].version, 'v1.9');
+  assert.equal(BUILT_IN_PATCH_NOTES[0].version, 'v2.0');
 
   const initPatchRes = await fetch(`${baseUrl}/api/patch-notes`);
   assert.equal(initPatchRes.status, 200);
@@ -1159,4 +1160,84 @@ test('Astral Radiance Music API — accounts, uploads, cover art, edit permissio
   );
   assert.equal(afterQueueNextSnap.upNextItems[0].track.id, 'track-b');
   assert.equal(afterQueueNextSnap.upNextItems[0].isForced, true);
+
+  // 15. User Profile Picture Upload, Cosmic Preset & Removal API
+  const unauthAvatarRes = await fetch(`${baseUrl}/api/auth/avatar`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      avatarDataUrl: 'data:image/svg+xml;utf8,<svg></svg>',
+    }),
+  });
+  assert.equal(unauthAvatarRes.status, 401);
+
+  // Upload custom image file as Alice
+  const avatarForm = new FormData();
+  avatarForm.append(
+    'avatar',
+    new Blob([new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x01, 0x02])], {
+      type: 'image/webp',
+    }),
+    'alice-avatar.webp'
+  );
+  const uploadAvatarRes = await fetch(`${baseUrl}/api/auth/avatar`, {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${alice.token}` },
+    body: avatarForm,
+  });
+  assert.equal(uploadAvatarRes.status, 200);
+  const { user: aliceWithFileAvatar } = await uploadAvatarRes.json();
+  assert.ok(
+    aliceWithFileAvatar.avatarUrl &&
+      aliceWithFileAvatar.avatarUrl.startsWith('./uploads/'),
+    'Uploaded avatar should resolve to ./uploads/<file>'
+  );
+
+  // Public user avatars directory reflects Alice's avatar case-insensitively
+  const publicAvatarsRes = await fetch(`${baseUrl}/api/users/avatars`);
+  assert.equal(publicAvatarsRes.status, 200);
+  const { avatars: publicAvatars1 } = await publicAvatarsRes.json();
+  assert.equal(
+    publicAvatars1['alice star ✨'],
+    aliceWithFileAvatar.avatarUrl
+  );
+
+  // /api/auth/me also returns avatarUrl
+  const meWithAvatarRes = await fetch(`${baseUrl}/api/auth/me`, {
+    headers: { Authorization: `Bearer ${alice.token}` },
+  });
+  const { user: meWithAvatar } = await meWithAvatarRes.json();
+  assert.equal(meWithAvatar.avatarUrl, aliceWithFileAvatar.avatarUrl);
+
+  // Switch Alice to a Cosmic Galaxy SVG Avatar preset (replaces uploaded file cleanly)
+  const cosmicPresetUri =
+    'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg"></svg>';
+  const presetAvatarRes = await fetch(`${baseUrl}/api/auth/avatar`, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${alice.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ avatarDataUrl: cosmicPresetUri }),
+  });
+  assert.equal(presetAvatarRes.status, 200);
+  const { user: aliceWithPreset } = await presetAvatarRes.json();
+  assert.equal(aliceWithPreset.avatarUrl, cosmicPresetUri);
+
+  // Remove Alice's custom profile picture -> reverts to undefined
+  const removeAvatarRes = await fetch(`${baseUrl}/api/auth/avatar`, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${alice.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ removeAvatar: true }),
+  });
+  assert.equal(removeAvatarRes.status, 200);
+  const { user: aliceRemovedAvatar } = await removeAvatarRes.json();
+  assert.equal(aliceRemovedAvatar.avatarUrl, undefined);
+
+  const publicAvatarsAfterRemoveRes = await fetch(`${baseUrl}/api/users/avatars`);
+  const { avatars: publicAvatars2 } = await publicAvatarsAfterRemoveRes.json();
+  assert.equal('alice star ✨' in publicAvatars2, false);
 });
