@@ -44,6 +44,7 @@ interface CommunityPageProps {
     asDev: boolean
   ) => Promise<void>;
   onPlayToggleTrack: (track: Track) => void;
+  onOpenUserProfile?: (username: string) => void;
   onRequireAuth: () => void;
 }
 
@@ -70,6 +71,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
   onDeletePost,
   onDeleteComment,
   onPlayToggleTrack,
+  onOpenUserProfile,
   onRequireAuth,
 }) => {
   const [composerOpen, setComposerOpen] = useState(false);
@@ -335,16 +337,27 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
                 {/* Post Header */}
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="flex items-center gap-3">
-                    <UserAvatar
-                      username={post.authorUsername}
-                      avatarUrl={authorAvatarUrl}
-                      sizeClass="h-9 w-9 text-xs"
-                    />
+                    <button
+                      type="button"
+                      onClick={() => onOpenUserProfile?.(post.authorUsername)}
+                      className="rounded-full transition hover:scale-105"
+                      title={`View @${post.authorUsername} Stargazer Profile`}
+                    >
+                      <UserAvatar
+                        username={post.authorUsername}
+                        avatarUrl={authorAvatarUrl}
+                        sizeClass="h-9 w-9 text-xs"
+                      />
+                    </button>
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs font-bold text-purple-100">
+                        <button
+                          type="button"
+                          onClick={() => onOpenUserProfile?.(post.authorUsername)}
+                          className="text-xs font-bold text-purple-100 hover:text-sky-200 hover:underline"
+                        >
                           @{post.authorUsername}
-                        </span>
+                        </button>
                         <span className="rounded-full border border-purple-400/30 bg-purple-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-sky-200">
                           {post.category}
                         </span>
@@ -485,15 +498,29 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
                             className="flex items-start justify-between gap-2 rounded-xl bg-[#130d35]/70 px-3 py-2 text-xs"
                           >
                             <div className="flex min-w-0 items-start gap-2">
-                              <UserAvatar
-                                username={cmt.authorUsername}
-                                avatarUrl={cmtAvatarUrl}
-                                sizeClass="mt-0.5 h-5 w-5 text-[9px]"
-                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onOpenUserProfile?.(cmt.authorUsername)
+                                }
+                                className="rounded-full transition hover:scale-105"
+                              >
+                                <UserAvatar
+                                  username={cmt.authorUsername}
+                                  avatarUrl={cmtAvatarUrl}
+                                  sizeClass="mt-0.5 h-5 w-5 text-[9px]"
+                                />
+                              </button>
                               <div className="min-w-0">
-                                <span className="font-bold text-sky-200">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onOpenUserProfile?.(cmt.authorUsername)
+                                  }
+                                  className="font-bold text-sky-200 hover:text-white hover:underline"
+                                >
                                   @{cmt.authorUsername}
-                                </span>{' '}
+                                </button>{' '}
                                 <span className="text-[10px] text-purple-300/55">
                                   · {formatRelativeDate(cmt.createdAt)}
                                 </span>

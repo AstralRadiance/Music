@@ -37,6 +37,7 @@ interface MainPageProps {
   totalLikes: number;
   clockOffsetMs: number;
   globalStreamQueue?: GlobalStreamQueueState | null;
+  activeStreamListenersCount?: number;
   streamMode: StreamMode;
   isPlaying: boolean;
   currentTrackId: string | null;
@@ -48,6 +49,7 @@ interface MainPageProps {
   onOpenPersonalStream: () => void;
   onPlayToggleTrack: (track: Track) => void;
   onJumpToGenreInFeed: (genre: string) => void;
+  onOpenUserProfile?: (username: string) => void;
 }
 
 export const MainPage: React.FC<MainPageProps> = ({
@@ -59,6 +61,7 @@ export const MainPage: React.FC<MainPageProps> = ({
   totalLikes,
   clockOffsetMs,
   globalStreamQueue = null,
+  activeStreamListenersCount = 0,
   streamMode,
   isPlaying,
   currentTrackId,
@@ -70,6 +73,7 @@ export const MainPage: React.FC<MainPageProps> = ({
   onOpenPersonalStream,
   onPlayToggleTrack,
   onJumpToGenreInFeed,
+  onOpenUserProfile,
 }) => {
   const [liveSnapshot, setLiveSnapshot] =
     useState<GlobalStreamSnapshot | null>(() =>
@@ -134,10 +138,21 @@ export const MainPage: React.FC<MainPageProps> = ({
         <div className="galaxy-glass flex flex-col justify-between gap-4 rounded-3xl p-5 sm:p-6">
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-2 rounded-full border border-sky-400/45 bg-sky-500/20 px-3 py-1 text-xs font-bold text-sky-100">
-                <span className="h-2 w-2 animate-ping rounded-full bg-sky-300" />
-                LIVE GLOBAL GALAXY STREAM
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-2 rounded-full border border-sky-400/45 bg-sky-500/20 px-3 py-1 text-xs font-bold text-sky-100">
+                  <span className="h-2 w-2 animate-ping rounded-full bg-sky-300" />
+                  LIVE GLOBAL GALAXY STREAM
+                </span>
+                {activeStreamListenersCount > 0 && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-200">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                    {activeStreamListenersCount}{' '}
+                    {activeStreamListenersCount === 1
+                      ? 'Stargazer live'
+                      : 'Stargazers live'}
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => onNavigateTab('streams')}
@@ -180,8 +195,18 @@ export const MainPage: React.FC<MainPageProps> = ({
                     {liveSnapshot.currentTrack.title}
                   </h2>
                   <p className="truncate text-xs text-sky-200/85">
-                    {liveSnapshot.currentTrack.artist} · @
-                    {liveSnapshot.currentTrack.uploaderUsername}
+                    {liveSnapshot.currentTrack.artist} ·{' '}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenUserProfile?.(
+                          liveSnapshot.currentTrack.uploaderUsername
+                        )
+                      }
+                      className="hover:text-white hover:underline"
+                    >
+                      @{liveSnapshot.currentTrack.uploaderUsername}
+                    </button>
                   </p>
                 </div>
               </div>

@@ -2,6 +2,49 @@ import type { PatchNoteEntry } from '../types';
 
 export const BUILT_IN_PATCH_NOTES: PatchNoteEntry[] = [
   {
+    id: 'builtin-v2-1',
+    version: 'v2.1',
+    title:
+      'Live Broadcast Lounge, Democracy Voting, Celestial FX Rack, Observatory Mode & Stargazer Profiles',
+    summary:
+      'Transforms Astral Radiance into a full social & audiophile galaxy sanctuary: Live Global Stream Chat & Floating Starlight Reactions, Stargazers Tuned In Presence Bar, Listener Vote-Next-Song Democracy Mode, Real-Time Celestial Audio FX Rack (Slowed + Reverb, Nightcore, 5-Band EQ), Full-Screen Observatory Visualizer with Synced .LRC Lyrics & Sleep Timer, Interactive Up-Next Queue & Smooth Crossfade, @username Stargazer Profiles with Cloud-Synced Favourites & Unlockable Cosmic Badges, Shareable Deep Links, and Pre-Upload Silence Trimmer & Duplicate Song Detector.',
+    highlights: [
+      'Live Chat & Democracy Vote',
+      'Celestial FX & Crossfade',
+      'Observatory .LRC & Sleep Timer',
+      'Stargazer Profiles & Badges',
+    ],
+    releasedAt: '2026-11-30T23:55:00.000Z',
+    authorUsername: 'Astral Radiance Team',
+    isBuiltIn: true,
+    changes: [
+      {
+        category: 'feature',
+        text: 'Added Live Global Stream Broadcast Lounge Chat, Floating Starlight Reactions (✨ 🪐 🔥 💜 🌙 🎵), Live "Stargazers Tuned In" Presence Bar, and Listener "Vote Next Song" Democracy Mode that automatically promotes the community-voted song.',
+      },
+      {
+        category: 'feature',
+        text: 'Added the real-time Web Audio Celestial FX Rack featuring Studio Pure, Slowed + Reverb, Nightcore Starlight, Nebula Bass, and Cosmic Cathedral presets plus custom Speed/Tape-Pitch, Stereo Shimmer Reverb, and 5-Band Equalizer.',
+      },
+      {
+        category: 'feature',
+        text: 'Added Full-Screen Observatory Mode with a 60fps reactive circular nebula spectrum visualizer, auto-scrolling clickable .LRC timestamped & plain lyrics, and a built-in Sleep Timer (15m / 30m / 45m / 60m / End of Song).',
+      },
+      {
+        category: 'feature',
+        text: 'Added an interactive Up-Next Priority Queue Drawer (Play Next, + Queue, reorder, jump, clear) and configurable Smooth Crossfade (0s–6s) between songs.',
+      },
+      {
+        category: 'feature',
+        text: 'Added dedicated @username Stargazer Profile modals with custom Bio, Pinned Signature Song, Uploaded Songs, Public Playlists, 9 Unlockable Cosmic Badges, and Shareable Deep Links (?track=...&t=..., ?playlist=..., ?stream=global, ?user=...).',
+      },
+      {
+        category: 'improvement',
+        text: 'Added Pre-Upload Leading/Trailing Silence Trimmer, Smooth Fade-In/Fade-Out DSP, Duplicate Song Detector warnings with 1-click Skip Duplicates, and Cloud-Synced Favourites across devices.',
+      },
+    ],
+  },
+  {
     id: 'builtin-v2-0',
     version: 'v2.0',
     title: 'Custom User Profile Pictures & Cosmic Avatar Studio',

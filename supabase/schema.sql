@@ -1495,6 +1495,473 @@ grant execute on function public.set_global_stream_queue_as_dev(
   text, text[], bigint, text
 ) to anon, authenticated;
 
+-- v2.1 Social Profiles, Cloud Favourites, Track Lyrics & Global Stream Social Hub
+alter table public.app_users add column if not exists bio text not null default '';
+alter table public.app_users add column if not exists pinned_track_id text;
+alter table public.app_users add column if not exists favourite_track_ids text[] not null default '{}';
+alter table public.tracks add column if not exists lyrics text not null default '';
+alter table public.global_stream_state add column if not exists chat_messages jsonb not null default '[]'::jsonb;
+alter table public.global_stream_state add column if not exists recent_reactions jsonb not null default '[]'::jsonb;
+alter table public.global_stream_state add column if not exists active_listeners jsonb not null default '{}'::jsonb;
+alter table public.global_stream_state add column if not exists vote_round_key text not null default '';
+alter table public.global_stream_state add column if not exists next_song_votes jsonb not null default '{}'::jsonb;
+alter table public.global_stream_state add column if not exists locked_round_key text not null default '';
+
+create or replace function public.serialize_app_user_json(p_user public.app_users)
+returns jsonb
+language sql
+immutable
+as $$
+  select jsonb_strip_nulls(jsonb_build_object(
+    'id', p_user.id::text,
+    'username', p_user.username,
+    'avatarUrl', p_user.avatar_url,
+    'bio', coalesce(p_user.bio, ''),
+    'pinnedTrackId', p_user.pinned_track_id,
+    'favouriteTrackIds', coalesce(to_jsonb(p_user.favourite_track_ids), '[]'::jsonb),
+    'createdAt', p_user.created_at
+  ));
+$$;
+
+create or replace function public.update_user_profile(
+  p_token text,
+  p_bio text default null,
+  p_pinned_track_id text default null,
+  p_clear_pinned boolean default false
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_user public.app_users;
+begin
+  select u.* into v_user
+  from public.app_sessions s
+  join public.app_users u on u.id = s.user_id
+  where s.token = p_token;
+
+  if not found then
+    raise exception 'Authentication required';
+  end if;
+
+  update public.app_users
+  set bio = case
+        when p_bio is not null then left(btrim(p_bio), 280)
+        else bio
+      end,
+      pinned_track_id = case
+        when p_clear_pinned then null
+        when p_pinned_track_id is not null then nullif(btrim(p_pinned_track_id), '')
+        else pinned_track_id
+      end
+  where id = v_user.id
+  returning * into v_user;
+
+  return jsonb_build_object('user', public.serialize_app_user_json(v_user));
+end;
+$$;
+
+grant execute on function public.update_user_profile(text, text, text, boolean) to anon, authenticated;
+
+create or replace function public.sync_user_favourites(
+  p_token text,
+  p_favourite_track_ids text[]
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_user public.app_users;
+begin
+  select u.* into v_user
+  from public.app_sessions s
+  join public.app_users u on u.id = s.user_id
+  where s.token = p_token;
+
+  if not found then
+    raise exception 'Authentication required';
+  end if;
+
+  update public.app_users
+  set favourite_track_ids = coalesce(p_favourite_track_ids, '{}')
+  where id = v_user.id
+  returning * into v_user;
+
+  return jsonb_build_object(
+    'favouriteTrackIds', coalesce(to_jsonb(v_user.favourite_track_ids), '[]'::jsonb)
+  );
+end;
+$$;
+
+grant execute on function public.sync_user_favourites(text, text[]) to anon, authenticated;
+
+create or replace function public.list_public_user_profiles()
+returns jsonb
+language sql
+security definer
+set search_path = public, extensions
+as $$
+  select coalesce(
+    jsonb_agg(
+      jsonb_strip_nulls(jsonb_build_object(
+        'id', u.id::text,
+        'username', u.username,
+        'avatarUrl', u.avatar_url,
+        'bio', coalesce(u.bio, ''),
+        'pinnedTrackId', u.pinned_track_id,
+        'createdAt', u.created_at
+      ))
+      order by u.created_at asc
+    ),
+    '[]'::jsonb
+  )
+  from public.app_users u;
+$$;
+
+grant execute on function public.list_public_user_profiles() to anon, authenticated;
+
+create or replace function public.heartbeat_global_stream_listener(
+  p_client_id text,
+  p_token text default null,
+  p_tuned_in boolean default false
+)
+returns public.global_stream_state
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_state public.global_stream_state;
+  v_user public.app_users;
+  v_now_ms bigint := (extract(epoch from now()) * 1000)::bigint;
+  v_cutoff_ms bigint := v_now_ms - 25000;
+  v_rxn_cutoff_ms bigint := v_now_ms - 15000;
+  v_cleaned_listeners jsonb := '{}'::jsonb;
+  v_cleaned_reactions jsonb := '[]'::jsonb;
+  v_listener_entry jsonb;
+begin
+  if p_client_id is null or btrim(p_client_id) = '' then
+    select * into v_state from public.global_stream_state where id = 'global';
+    return v_state;
+  end if;
+
+  if p_token is not null and btrim(p_token) <> '' then
+    select u.* into v_user
+    from public.app_sessions s
+    join public.app_users u on u.id = s.user_id
+    where s.token = p_token;
+  end if;
+
+  insert into public.global_stream_state (id) values ('global') on conflict (id) do nothing;
+  select * into v_state from public.global_stream_state where id = 'global' for update;
+
+  select coalesce(jsonb_object_agg(k, v), '{}'::jsonb)
+  into v_cleaned_listeners
+  from jsonb_each(coalesce(v_state.active_listeners, '{}'::jsonb)) as e(k, v)
+  where coalesce((v->>'updatedAtMs')::bigint, 0) >= v_cutoff_ms
+    and k <> btrim(p_client_id);
+
+  v_listener_entry := jsonb_strip_nulls(jsonb_build_object(
+    'clientId', btrim(p_client_id),
+    'userId', v_user.id::text,
+    'username', v_user.username,
+    'avatarUrl', v_user.avatar_url,
+    'tunedIn', coalesce(p_tuned_in, false),
+    'updatedAtMs', v_now_ms
+  ));
+  v_cleaned_listeners := v_cleaned_listeners || jsonb_build_object(btrim(p_client_id), v_listener_entry);
+
+  select coalesce(jsonb_agg(elem), '[]'::jsonb)
+  into v_cleaned_reactions
+  from jsonb_array_elements(coalesce(v_state.recent_reactions, '[]'::jsonb)) as elem
+  where coalesce((elem->>'createdAtMs')::bigint, 0) >= v_rxn_cutoff_ms;
+
+  update public.global_stream_state
+  set active_listeners = v_cleaned_listeners,
+      recent_reactions = v_cleaned_reactions
+  where id = 'global'
+  returning * into v_state;
+
+  return v_state;
+end;
+$$;
+
+grant execute on function public.heartbeat_global_stream_listener(text, text, boolean) to anon, authenticated;
+
+create or replace function public.post_global_stream_chat(
+  p_token text default null,
+  p_client_id text default null,
+  p_guest_name text default null,
+  p_body text default ''
+)
+returns public.global_stream_state
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_state public.global_stream_state;
+  v_user public.app_users;
+  v_clean_body text := left(btrim(coalesce(p_body, '')), 280);
+  v_author_name text;
+  v_msg jsonb;
+  v_msgs jsonb;
+begin
+  if v_clean_body = '' then
+    raise exception 'Message cannot be empty';
+  end if;
+
+  if p_token is not null and btrim(p_token) <> '' then
+    select u.* into v_user
+    from public.app_sessions s
+    join public.app_users u on u.id = s.user_id
+    where s.token = p_token;
+  end if;
+
+  if v_user.id is not null then
+    v_author_name := v_user.username;
+  else
+    v_author_name := coalesce(nullif(left(btrim(coalesce(p_guest_name, '')), 24), ''), 'Stargazer');
+  end if;
+
+  insert into public.global_stream_state (id) values ('global') on conflict (id) do nothing;
+  select * into v_state from public.global_stream_state where id = 'global' for update;
+
+  v_msg := jsonb_strip_nulls(jsonb_build_object(
+    'id', gen_random_uuid()::text,
+    'authorId', v_user.id::text,
+    'authorUsername', v_author_name,
+    'avatarUrl', v_user.avatar_url,
+    'isAuthenticated', (v_user.id is not null),
+    'body', v_clean_body,
+    'createdAt', now()
+  ));
+
+  select coalesce(jsonb_agg(elem), '[]'::jsonb)
+  into v_msgs
+  from (
+    select elem
+    from jsonb_array_elements(coalesce(v_state.chat_messages, '[]'::jsonb) || jsonb_build_array(v_msg)) with ordinality as t(elem, ord)
+    order by ord desc
+    limit 60
+  ) sub;
+
+  select coalesce(jsonb_agg(elem order by ord desc), '[]'::jsonb)
+  into v_msgs
+  from jsonb_array_elements(v_msgs) with ordinality as t(elem, ord);
+
+  update public.global_stream_state
+  set chat_messages = v_msgs
+  where id = 'global'
+  returning * into v_state;
+
+  return v_state;
+end;
+$$;
+
+grant execute on function public.post_global_stream_chat(text, text, text, text) to anon, authenticated;
+
+create or replace function public.delete_global_stream_chat_message(
+  p_message_id text,
+  p_token text default null,
+  p_dev_passcode text default null
+)
+returns public.global_stream_state
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_state public.global_stream_state;
+  v_user_id uuid;
+  v_is_dev boolean := false;
+  v_dev_salt constant text := '04803f7afd880d2c9b708b9bd831e00a';
+  v_dev_hash constant text := 'dac49a7ec9daec469e5a5a9c23a4d78e49edc42eb375356ef3a3e78b6346d9d0';
+  v_msgs jsonb;
+begin
+  if p_dev_passcode is not null and btrim(p_dev_passcode) <> '' then
+    if encode(digest(v_dev_salt || ':' || btrim(p_dev_passcode), 'sha256'), 'hex') = v_dev_hash then
+      v_is_dev := true;
+    else
+      raise exception 'Invalid Developer Mode passcode';
+    end if;
+  end if;
+
+  if p_token is not null and btrim(p_token) <> '' then
+    select user_id into v_user_id from public.app_sessions where token = p_token;
+  end if;
+
+  select * into v_state from public.global_stream_state where id = 'global' for update;
+
+  select coalesce(jsonb_agg(elem), '[]'::jsonb)
+  into v_msgs
+  from jsonb_array_elements(coalesce(v_state.chat_messages, '[]'::jsonb)) as elem
+  where not (
+    (elem->>'id') = p_message_id
+    and (v_is_dev or (v_user_id is not null and (elem->>'authorId') = v_user_id::text))
+  );
+
+  update public.global_stream_state
+  set chat_messages = v_msgs
+  where id = 'global'
+  returning * into v_state;
+
+  return v_state;
+end;
+$$;
+
+grant execute on function public.delete_global_stream_chat_message(text, text, text) to anon, authenticated;
+
+create or replace function public.send_global_stream_reaction(
+  p_client_id text,
+  p_emoji text,
+  p_username text default null
+)
+returns public.global_stream_state
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_state public.global_stream_state;
+  v_now_ms bigint := (extract(epoch from now()) * 1000)::bigint;
+  v_cutoff_ms bigint := v_now_ms - 15000;
+  v_rxns jsonb;
+  v_new_rxn jsonb;
+begin
+  if p_emoji is null or not (p_emoji = any(array['✨', '🪐', '🔥', '💜', '🌙', '🎵'])) then
+    raise exception 'Unsupported reaction';
+  end if;
+
+  insert into public.global_stream_state (id) values ('global') on conflict (id) do nothing;
+  select * into v_state from public.global_stream_state where id = 'global' for update;
+
+  v_new_rxn := jsonb_strip_nulls(jsonb_build_object(
+    'id', gen_random_uuid()::text,
+    'emoji', p_emoji,
+    'username', nullif(left(btrim(coalesce(p_username, '')), 24), ''),
+    'createdAtMs', v_now_ms
+  ));
+
+  select coalesce(jsonb_agg(elem), '[]'::jsonb)
+  into v_rxns
+  from (
+    select elem
+    from jsonb_array_elements(coalesce(v_state.recent_reactions, '[]'::jsonb) || jsonb_build_array(v_new_rxn)) with ordinality as t(elem, ord)
+    where coalesce((elem->>'createdAtMs')::bigint, 0) >= v_cutoff_ms
+    order by ord desc
+    limit 40
+  ) sub;
+
+  update public.global_stream_state
+  set recent_reactions = v_rxns
+  where id = 'global'
+  returning * into v_state;
+
+  return v_state;
+end;
+$$;
+
+grant execute on function public.send_global_stream_reaction(text, text, text) to anon, authenticated;
+
+create or replace function public.vote_global_stream_next_song(
+  p_client_id text,
+  p_round_key text,
+  p_track_id text
+)
+returns public.global_stream_state
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_state public.global_stream_state;
+  v_votes jsonb;
+begin
+  if p_client_id is null or btrim(p_client_id) = '' or p_round_key is null or btrim(p_round_key) = '' then
+    raise exception 'Invalid vote payload';
+  end if;
+
+  insert into public.global_stream_state (id) values ('global') on conflict (id) do nothing;
+  select * into v_state from public.global_stream_state where id = 'global' for update;
+
+  if v_state.vote_round_key <> p_round_key then
+    v_votes := '{}'::jsonb;
+  else
+    v_votes := coalesce(v_state.next_song_votes, '{}'::jsonb);
+  end if;
+
+  if p_track_id is null or btrim(p_track_id) = '' then
+    v_votes := v_votes - btrim(p_client_id);
+  else
+    v_votes := v_votes || jsonb_build_object(btrim(p_client_id), btrim(p_track_id));
+  end if;
+
+  update public.global_stream_state
+  set vote_round_key = p_round_key,
+      next_song_votes = v_votes
+  where id = 'global'
+  returning * into v_state;
+
+  return v_state;
+end;
+$$;
+
+grant execute on function public.vote_global_stream_next_song(text, text, text) to anon, authenticated;
+
+create or replace function public.promote_global_stream_democracy_winner(
+  p_round_key text,
+  p_current_track_id text,
+  p_current_started_at_ms bigint,
+  p_candidate_ids text[]
+)
+returns public.global_stream_state
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_state public.global_stream_state;
+  v_winner_id text;
+begin
+  insert into public.global_stream_state (id) values ('global') on conflict (id) do nothing;
+  select * into v_state from public.global_stream_state where id = 'global' for update;
+
+  if v_state.locked_round_key = p_round_key or v_state.vote_round_key <> p_round_key then
+    return v_state;
+  end if;
+
+  select val into v_winner_id
+  from jsonb_each_text(coalesce(v_state.next_song_votes, '{}'::jsonb)) as e(k, val)
+  where val = any(coalesce(p_candidate_ids, '{}'))
+  group by val
+  order by count(*) desc, array_position(p_candidate_ids, val) asc
+  limit 1;
+
+  if v_winner_id is null then
+    return v_state;
+  end if;
+
+  update public.global_stream_state
+  set queue_track_ids = array[p_current_track_id, v_winner_id],
+      started_at_ms = p_current_started_at_ms,
+      updated_by = 'Community Vote',
+      updated_at = now(),
+      locked_round_key = p_round_key
+  where id = 'global'
+  returning * into v_state;
+
+  return v_state;
+end;
+$$;
+
+grant execute on function public.promote_global_stream_democracy_winner(text, text, bigint, text[]) to anon, authenticated;
+
+
 
 
 

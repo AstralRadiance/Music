@@ -27,15 +27,18 @@ import {
   CreateMusicRequestInput,
   CreatePatchNoteInput,
   CreatePlaylistInput,
+  GlobalStreamHubState,
   GlobalStreamQueueState,
   MusicBackend,
   MusicRequest,
   PatchNoteEntry,
   Playlist,
+  PublicUserProfile,
   Track,
   UpdatePlaylistInput,
   UpdateProfilePictureInput,
   UpdateTrackInput,
+  UpdateUserProfileInput,
   UploadTrackInput,
   User,
   VoteValue,
@@ -89,6 +92,11 @@ import { PatchNotesPage } from './components/PatchNotesPage';
 import { GalaxyStreamsView, StreamMode } from './components/GalaxyStreamsView';
 import { DevModeModal } from './components/DevModeModal';
 import { GalaxyPlayer, RepeatMode } from './components/GalaxyPlayer';
+import { StargazerProfileModal } from './components/StargazerProfileModal';
+import {
+  getOrCreateStargazerClientId,
+  parseDeepLinkSearch,
+} from './utils/lyricsAndShare';
 
 type SortOption = 'randomized' | 'newest' | 'most-liked' | 'alphabetical';
 
@@ -131,6 +139,18 @@ export const App: React.FC = () => {
   );
   const [globalStreamQueue, setGlobalStreamQueue] =
     useState<GlobalStreamQueueState | null>(null);
+  const [globalStreamHub, setGlobalStreamHub] =
+    useState<GlobalStreamHubState | null>(null);
+  const [publicProfiles, setPublicProfiles] = useState<PublicUserProfile[]>([]);
+  const [activeProfileUsername, setActiveProfileUsername] = useState<
+    string | null
+  >(null);
+  const [deepLinkPlaylistId, setDeepLinkPlaylistId] = useState<string | null>(
+    null
+  );
+  const [upNextQueueIds, setUpNextQueueIds] = useState<string[]>([]);
+  const deepLinkHandledRef = useRef(false);
+  const stargazerClientId = useMemo(() => getOrCreateStargazerClientId(), []);
   const [userAvatars, setUserAvatars] = useState<Record<string, string>>({});
   const [profilePictureModalOpen, setProfilePictureModalOpen] = useState(false);
   const lastGlobalQueueTokenRef = useRef<string>('');
@@ -222,8 +242,9 @@ export const App: React.FC = () => {
       loadedPosts,
       loadedRequests,
       loadedPatchNotes,
-      loadedGlobalQueue,
+      loadedGlobalHub,
       loadedUserAvatars,
+      loadedProfiles,
     ] = await Promise.all([
       activeBackend.getCurrentSession(),
       activeBackend.listTracks(),
@@ -231,8 +252,9 @@ export const App: React.FC = () => {
       activeBackend.listCommunityPosts(),
       activeBackend.listMusicRequests(),
       activeBackend.listPatchNotes(),
-      activeBackend.getGlobalStreamQueue(),
+      activeBackend.getGlobalStreamHub(),
       activeBackend.listUserAvatars(),
+      activeBackend.listPublicUserProfiles(),
     ]);
     const user = session?.user ?? null;
     setCurrentUser(user);
@@ -241,8 +263,31 @@ export const App: React.FC = () => {
     setPosts(loadedPosts);
     setRequests(loadedRequests);
     setPatchNotes(loadedPatchNotes);
-    setGlobalStreamQueue(loadedGlobalQueue);
+    setGlobalStreamHub(loadedGlobalHub);
+    setGlobalStreamQueue({
+      queueTrackIds: loadedGlobalHub.queueTrackIds,
+      startedAtMs: loadedGlobalHub.startedAtMs,
+      updatedBy: loadedGlobalHub.updatedBy,
+      updatedAt: loadedGlobalHub.updatedAt,
+    });
     setUserAvatars(loadedUserAvatars);
+    setPublicProfiles(loadedProfiles);
+
+    // Merge account cloud-synced favourites with local browser favourites
+    if (user && Array.isArray(user.favouriteTrackIds)) {
+      const localFavs = loadClientFavourites();
+      const merged = new Set<string>([
+        ...Array.from(localFavs),
+        ...user.favouriteTrackIds,
+      ]);
+      saveClientFavourites(merged);
+      setFavouriteTrackIds(merged);
+      if (merged.size > user.favouriteTrackIds.length) {
+        activeBackend
+          .syncUserFavourites(Array.from(merged))
+          .catch(() => {});
+      }
+    }
 
     const prefs = loadPersonalStreamPrefs(user?.id ?? null);
     setDisabledTrackIds(new Set(prefs.disabledTrackIds));
@@ -318,39 +363,64 @@ export const App: React.FC = () => {
     pageSize,
   ]);
 
-  // Poll Global Stream forced queue state lightweightly so all listeners pick up Dev queue changes live
+  // Poll Global Stream Hub + send listener presence heartbeat when on Streams/Home or tuned in
   useEffect(() => {
     if (!backend) return;
+    const isTunedInGlobal = streamMode === 'global-synced' && isPlaying;
     if (
-      streamMode !== 'global-synced' &&
+      !isTunedInGlobal &&
       activeTab !== 'streams' &&
       activeTab !== 'home'
     ) {
       return;
     }
 
-    const pollQueue = async () => {
+    const syncHubAndHeartbeat = async () => {
       try {
-        const latest = await backend.getGlobalStreamQueue();
+        const latestHub =
+          isTunedInGlobal || activeTab === 'streams'
+            ? await backend.heartbeatGlobalStreamListener({
+                clientId: stargazerClientId,
+                username: currentUser?.username || null,
+                avatarUrl: currentUser?.avatarUrl || null,
+                tunedIn: isTunedInGlobal,
+              })
+            : await backend.getGlobalStreamHub();
+
+        setGlobalStreamHub(latestHub);
         setGlobalStreamQueue((prev) => {
           if (
             prev &&
-            prev.updatedAt === latest.updatedAt &&
-            prev.startedAtMs === latest.startedAtMs &&
-            prev.queueTrackIds.length === latest.queueTrackIds.length
+            prev.updatedAt === latestHub.updatedAt &&
+            prev.startedAtMs === latestHub.startedAtMs &&
+            prev.queueTrackIds.length === latestHub.queueTrackIds.length
           ) {
             return prev;
           }
-          return latest;
+          return {
+            queueTrackIds: latestHub.queueTrackIds,
+            startedAtMs: latestHub.startedAtMs,
+            updatedBy: latestHub.updatedBy,
+            updatedAt: latestHub.updatedAt,
+          };
         });
       } catch {
         // ignore transient network errors
       }
     };
 
-    const timer = window.setInterval(pollQueue, 3500);
+    syncHubAndHeartbeat();
+    const timer = window.setInterval(syncHubAndHeartbeat, 4000);
     return () => window.clearInterval(timer);
-  }, [backend, streamMode, activeTab]);
+  }, [
+    backend,
+    streamMode,
+    isPlaying,
+    activeTab,
+    stargazerClientId,
+    currentUser?.username,
+    currentUser?.avatarUrl,
+  ]);
 
   // Keep Global Synced Galaxy Stream locked in step across track boundaries & Dev forced-queue jumps for all tuned-in users
   useEffect(() => {
@@ -383,7 +453,7 @@ export const App: React.FC = () => {
     return () => window.clearInterval(interval);
   }, [streamMode, isPlaying, tracks, clockOffsetMs, currentTrackId, globalStreamQueue]);
 
-  // Client-based Favourite toggle
+  // Client + Cloud-Synced Favourite toggle
   const handleToggleFavourite = useCallback(
     (trackId: string) => {
       setFavouriteTrackIds((prev) => {
@@ -392,16 +462,192 @@ export const App: React.FC = () => {
         if (added) next.add(trackId);
         else next.delete(trackId);
         saveClientFavourites(next);
+        if (backend && currentUser) {
+          backend.syncUserFavourites(Array.from(next)).catch(() => {});
+        }
         pushToast(
           added
-            ? 'Saved to your browser Favourites!'
-            : 'Removed from your browser Favourites.'
+            ? currentUser
+              ? 'Saved to your Cloud & Browser Favourites!'
+              : 'Saved to your browser Favourites!'
+            : 'Removed from Favourites.'
         );
         return next;
       });
     },
+    [pushToast, backend, currentUser]
+  );
+
+  // Update own Stargazer Bio & Pinned Signature Song
+  const handleUpdateOwnProfile = useCallback(
+    async (input: UpdateUserProfileInput) => {
+      if (!backend || !currentUser) return;
+      const updatedUser = await backend.updateUserProfile(input);
+      setCurrentUser(updatedUser);
+      setPublicProfiles(await backend.listPublicUserProfiles());
+      pushToast('Updated your Stargazer Profile!');
+    },
+    [backend, currentUser, pushToast]
+  );
+
+  // Global Stream Hub handlers (Chat, Reactions, Democracy Vote)
+  const applyHubUpdate = useCallback((hub: GlobalStreamHubState) => {
+    setGlobalStreamHub(hub);
+    setGlobalStreamQueue({
+      queueTrackIds: hub.queueTrackIds,
+      startedAtMs: hub.startedAtMs,
+      updatedBy: hub.updatedBy,
+      updatedAt: hub.updatedAt,
+    });
+  }, []);
+
+  const handlePostStreamChat = useCallback(
+    async (body: string, guestName?: string) => {
+      if (!backend) return;
+      try {
+        const hub = await backend.postGlobalStreamChat({
+          clientId: stargazerClientId,
+          body,
+          guestName,
+        });
+        applyHubUpdate(hub);
+      } catch (err) {
+        pushToast(
+          err instanceof Error ? err.message : 'Could not send chat message.',
+          'error'
+        );
+      }
+    },
+    [backend, stargazerClientId, applyHubUpdate, pushToast]
+  );
+
+  const handleDeleteStreamChat = useCallback(
+    async (messageId: string | null, clearAll?: boolean) => {
+      if (!backend) return;
+      try {
+        const hub = await backend.deleteGlobalStreamChatMessage(messageId, {
+          devPasscode: devPasscode || undefined,
+          clearAll,
+        });
+        applyHubUpdate(hub);
+      } catch (err) {
+        pushToast(
+          err instanceof Error ? err.message : 'Could not delete message.',
+          'error'
+        );
+      }
+    },
+    [backend, devPasscode, applyHubUpdate, pushToast]
+  );
+
+  const handleSendStreamReaction = useCallback(
+    async (emoji: string) => {
+      if (!backend) return;
+      try {
+        const hub = await backend.sendGlobalStreamReaction({
+          clientId: stargazerClientId,
+          emoji,
+          username: currentUser?.username || null,
+        });
+        applyHubUpdate(hub);
+      } catch {
+        // ignore transient reaction failure
+      }
+    },
+    [backend, stargazerClientId, currentUser?.username, applyHubUpdate]
+  );
+
+  const handleVoteNextStreamSong = useCallback(
+    async (roundKey: string, trackId: string) => {
+      if (!backend) return;
+      try {
+        const hub = await backend.voteGlobalStreamNextSong({
+          clientId: stargazerClientId,
+          roundKey,
+          trackId,
+        });
+        applyHubUpdate(hub);
+      } catch (err) {
+        pushToast(
+          err instanceof Error ? err.message : 'Could not register vote.',
+          'error'
+        );
+      }
+    },
+    [backend, stargazerClientId, applyHubUpdate, pushToast]
+  );
+
+  const handlePromoteStreamDemocracyWinner = useCallback(
+    async (input: {
+      roundKey: string;
+      currentTrackId: string;
+      currentStartedAtMs: number;
+      candidateIds: string[];
+    }) => {
+      if (!backend) return;
+      try {
+        const hub = await backend.promoteGlobalStreamDemocracyWinner(input);
+        applyHubUpdate(hub);
+      } catch {
+        // ignore
+      }
+    },
+    [backend, applyHubUpdate]
+  );
+
+  // Up-Next Priority Queue handlers
+  const handlePlayNext = useCallback(
+    (track: Track) => {
+      setUpNextQueueIds((prev) => [track.id, ...prev.slice(0, 99)]);
+      pushToast(`Queued "${track.title}" to play next!`);
+    },
     [pushToast]
   );
+
+  const handleAddToQueue = useCallback(
+    (track: Track) => {
+      setUpNextQueueIds((prev) => [...prev.slice(0, 99), track.id]);
+      pushToast(`Added "${track.title}" to Up-Next Queue!`);
+    },
+    [pushToast]
+  );
+
+  const handleJumpToQueuedIndex = useCallback(
+    (index: number) => {
+      setUpNextQueueIds((prev) => {
+        const targetId = prev[index];
+        if (!targetId) return prev;
+        setStreamMode('none');
+        setCurrentTrackId(targetId);
+        setIsPlaying(true);
+        return prev.filter((_, idx) => idx !== index);
+      });
+    },
+    []
+  );
+
+  const handleMoveQueuedItem = useCallback(
+    (index: number, direction: -1 | 1) => {
+      setUpNextQueueIds((prev) => {
+        const nextIdx = index + direction;
+        if (nextIdx < 0 || nextIdx >= prev.length) return prev;
+        const copy = [...prev];
+        const [moved] = copy.splice(index, 1);
+        copy.splice(nextIdx, 0, moved);
+        return copy;
+      });
+    },
+    []
+  );
+
+  const handleRemoveQueuedIndex = useCallback((index: number) => {
+    setUpNextQueueIds((prev) => prev.filter((_, idx) => idx !== index));
+  }, []);
+
+  const handleClearQueue = useCallback(() => {
+    setUpNextQueueIds([]);
+    pushToast('Cleared Up-Next Queue.');
+  }, [pushToast]);
 
   // Files per row handler
   const handleChangeFilesPerRow = (cols: FilesPerRowOption) => {
@@ -414,6 +660,9 @@ export const App: React.FC = () => {
     if (!backend) return;
     const session = await backend.register(username, password);
     setCurrentUser(session.user);
+    if (favouriteTrackIds.size > 0) {
+      backend.syncUserFavourites(Array.from(favouriteTrackIds)).catch(() => {});
+    }
     await refreshAllData(backend);
     pushToast(`Welcome to the cosmos, @${session.user.username}!`);
   };
@@ -422,6 +671,19 @@ export const App: React.FC = () => {
     if (!backend) return;
     const session = await backend.login(username, password);
     setCurrentUser(session.user);
+    if (session.user.favouriteTrackIds?.length) {
+      setFavouriteTrackIds((prev) => {
+        const merged = new Set([
+          ...Array.from(prev),
+          ...(session.user.favouriteTrackIds || []),
+        ]);
+        saveClientFavourites(merged);
+        backend.syncUserFavourites(Array.from(merged)).catch(() => {});
+        return merged;
+      });
+    } else if (favouriteTrackIds.size > 0) {
+      backend.syncUserFavourites(Array.from(favouriteTrackIds)).catch(() => {});
+    }
     await refreshAllData(backend);
     pushToast(`Signed in as @${session.user.username}`);
   };
@@ -1889,6 +2151,20 @@ export const App: React.FC = () => {
       return;
     }
 
+    if (direction === 1 && upNextQueueIds.length > 0) {
+      const nextValidIdx = upNextQueueIds.findIndex((id) =>
+        tracks.some((t) => t.id === id)
+      );
+      if (nextValidIdx >= 0) {
+        const targetId = upNextQueueIds[nextValidIdx];
+        setUpNextQueueIds((prev) => prev.slice(nextValidIdx + 1));
+        setCurrentTrackId(targetId);
+        setIsPlaying(true);
+        return;
+      }
+      setUpNextQueueIds([]);
+    }
+
     if (streamMode === 'personal-random') {
       const enabledPool = tracks.filter((t) => !disabledTrackIds.has(t.id));
       if (enabledPool.length === 0) {
@@ -1949,6 +2225,75 @@ export const App: React.FC = () => {
     [requests]
   );
 
+  const upNextQueueTracks = useMemo(
+    () =>
+      upNextQueueIds
+        .map((id) => tracks.find((t) => t.id === id))
+        .filter((t): t is Track => Boolean(t)),
+    [upNextQueueIds, tracks]
+  );
+
+  const upcomingContextTracks = useMemo(() => {
+    const activePool = queueIds.length > 0 ? queueIds : tracks.map((t) => t.id);
+    if (activePool.length === 0) return [] as Track[];
+    const idx = currentTrackId ? activePool.indexOf(currentTrackId) : -1;
+    const orderedIds =
+      idx >= 0
+        ? [...activePool.slice(idx + 1), ...activePool.slice(0, idx)]
+        : activePool;
+    return orderedIds
+      .slice(0, 8)
+      .map((id) => tracks.find((t) => t.id === id))
+      .filter((t): t is Track => Boolean(t));
+  }, [queueIds, tracks, currentTrackId]);
+
+  // Apply URL Shareable Deep Links (?track=..., &t=..., ?playlist=..., ?stream=global, ?user=...) once catalog loads
+  useEffect(() => {
+    if (loading || deepLinkHandledRef.current) return;
+    deepLinkHandledRef.current = true;
+    if (typeof window === 'undefined') return;
+
+    const target = parseDeepLinkSearch(window.location.search);
+    if (!target) return;
+
+    if (target.username) {
+      setActiveProfileUsername(target.username);
+    }
+    if (target.playlistId) {
+      const foundPl = playlists.find((p) => p.id === target.playlistId);
+      if (foundPl) {
+        setDeepLinkPlaylistId(foundPl.id);
+        setActiveTab('playlists');
+      }
+    }
+    if (target.streamGlobal) {
+      setActiveTab('streams');
+      const snap = computeGlobalSyncedStreamState(
+        tracks,
+        Date.now() + clockOffsetMs,
+        globalStreamQueue
+      );
+      if (snap) {
+        setStreamMode('global-synced');
+        setCurrentTrackId(snap.currentTrack.id);
+        setForcedSeek({ sec: snap.offsetSec, token: Date.now() });
+        setIsPlaying(true);
+      }
+      return;
+    }
+    if (target.trackId) {
+      const foundTrack = tracks.find((t) => t.id === target.trackId);
+      if (foundTrack) {
+        setStreamMode('none');
+        setCurrentTrackId(foundTrack.id);
+        if (typeof target.timeSec === 'number' && target.timeSec > 0) {
+          setForcedSeek({ sec: target.timeSec, token: Date.now() });
+        }
+        setIsPlaying(true);
+      }
+    }
+  }, [loading, tracks, playlists, clockOffsetMs, globalStreamQueue]);
+
   return (
     <div className="relative min-h-screen pb-48 text-purple-50">
       <StarfieldCanvas />
@@ -1969,6 +2314,11 @@ export const App: React.FC = () => {
               setAuthModalOpen(true);
             } else {
               setProfilePictureModalOpen(true);
+            }
+          }}
+          onOpenMyProfile={() => {
+            if (currentUser) {
+              setActiveProfileUsername(currentUser.username);
             }
           }}
           onLogout={handleLogout}
@@ -2007,6 +2357,9 @@ export const App: React.FC = () => {
               totalLikes={totalLikes}
               clockOffsetMs={clockOffsetMs}
               globalStreamQueue={globalStreamQueue}
+              activeStreamListenersCount={
+                globalStreamHub?.activeListeners.length || 0
+              }
               streamMode={streamMode}
               isPlaying={isPlaying}
               currentTrackId={currentTrackId}
@@ -2040,6 +2393,7 @@ export const App: React.FC = () => {
                 handleSelectGenre(g);
                 setActiveTab('discover');
               }}
+              onOpenUserProfile={(u) => setActiveProfileUsername(u)}
             />
           ) : activeTab === 'streams' ? (
             <GalaxyStreamsView
@@ -2052,7 +2406,18 @@ export const App: React.FC = () => {
               currentTrackId={currentTrackId}
               disabledTrackIds={disabledTrackIds}
               globalStreamQueue={globalStreamQueue}
+              globalStreamHub={globalStreamHub}
+              currentUser={currentUser}
+              userAvatars={resolvedUserAvatars}
               isDevMode={isDevMode}
+              onPostStreamChat={handlePostStreamChat}
+              onDeleteStreamChat={handleDeleteStreamChat}
+              onSendStreamReaction={handleSendStreamReaction}
+              onVoteNextStreamSong={handleVoteNextStreamSong}
+              onPromoteStreamDemocracyWinner={
+                handlePromoteStreamDemocracyWinner
+              }
+              onOpenUserProfile={(u) => setActiveProfileUsername(u)}
               onToggleTrackGlobalStreamAsDev={
                 handleToggleGlobalStreamExclusionAsDev
               }
@@ -2113,6 +2478,8 @@ export const App: React.FC = () => {
                   `Added ${trIds.length} ${trIds.length === 1 ? 'song' : 'songs'} to playlist!`
                 );
               }}
+              initialSelectedPlaylistId={deepLinkPlaylistId}
+              onOpenUserProfile={(u) => setActiveProfileUsername(u)}
               onRequireAuth={() => setAuthModalOpen(true)}
             />
           ) : activeTab === 'community' ? (
@@ -2130,6 +2497,7 @@ export const App: React.FC = () => {
               onDeletePost={handleDeletePost}
               onDeleteComment={handleDeleteComment}
               onPlayToggleTrack={handlePlayToggleTrack}
+              onOpenUserProfile={(u) => setActiveProfileUsername(u)}
               onRequireAuth={() => setAuthModalOpen(true)}
             />
           ) : activeTab === 'requests' ? (
@@ -2151,6 +2519,7 @@ export const App: React.FC = () => {
                 setUploadModalOpen(true);
               }}
               onPlayToggleTrack={handlePlayToggleTrack}
+              onOpenUserProfile={(u) => setActiveProfileUsername(u)}
               onRequireAuth={() => setAuthModalOpen(true)}
             />
           ) : activeTab === 'patch-notes' ? (
@@ -2743,6 +3112,9 @@ export const App: React.FC = () => {
                           track.uploaderUsername.toLowerCase()
                         ] || null
                       }
+                      onPlayNext={handlePlayNext}
+                      onAddToQueue={handleAddToQueue}
+                      onOpenUserProfile={(u) => setActiveProfileUsername(u)}
                       onRequireAuth={() => {
                         pushToast('Sign in or create a quick account first!');
                         setAuthModalOpen(true);
@@ -2897,9 +3269,42 @@ export const App: React.FC = () => {
         }
         onTrackEnded={() => stepTrack(1, true)}
         onVote={handleVote}
+        upNextQueue={upNextQueueTracks}
+        upcomingContextTracks={upcomingContextTracks}
+        onJumpToQueuedIndex={handleJumpToQueuedIndex}
+        onMoveQueuedItem={handleMoveQueuedItem}
+        onRemoveQueuedIndex={handleRemoveQueuedIndex}
+        onClearQueue={handleClearQueue}
+        onPlayContextTrack={handlePlayToggleTrack}
+        onOpenUserProfile={(u) => setActiveProfileUsername(u)}
       />
 
       {/* Modals */}
+      <StargazerProfileModal
+        open={Boolean(activeProfileUsername)}
+        username={activeProfileUsername}
+        currentUser={currentUser}
+        publicProfiles={publicProfiles}
+        userAvatars={resolvedUserAvatars}
+        tracks={tracks}
+        playlists={playlists}
+        communityPosts={posts}
+        musicRequests={requests}
+        currentTrackId={currentTrackId}
+        isPlaying={isPlaying}
+        onPlayTrack={handlePlayToggleTrack}
+        onSelectPlaylist={(plId) => {
+          setActiveProfileUsername(null);
+          setDeepLinkPlaylistId(plId);
+          setActiveTab('playlists');
+        }}
+        onUpdateOwnProfile={handleUpdateOwnProfile}
+        onOpenAvatarSettings={() => {
+          setActiveProfileUsername(null);
+          setProfilePictureModalOpen(true);
+        }}
+        onClose={() => setActiveProfileUsername(null)}
+      />
       <AuthModal
         isOpen={authModalOpen}
         onClose={() => setAuthModalOpen(false)}

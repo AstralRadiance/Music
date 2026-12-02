@@ -9,18 +9,24 @@ import {
   CreateMusicRequestInput,
   CreatePatchNoteInput,
   CreatePlaylistInput,
+  GlobalStreamChatMessage,
+  GlobalStreamHubState,
+  GlobalStreamListenerPresence,
   GlobalStreamQueueState,
+  GlobalStreamReaction,
   MusicBackend,
   MusicRequest,
   PatchNoteCategory,
   PatchNoteChangeItem,
   PatchNoteEntry,
   Playlist,
+  PublicUserProfile,
   SemiPlaylist,
   Track,
   UpdatePlaylistInput,
   UpdateProfilePictureInput,
   UpdateTrackInput,
+  UpdateUserProfileInput,
   UploadTrackInput,
   User,
   VoteValue,
@@ -58,6 +64,7 @@ interface DbTrackRow {
   genre: string;
   sub_genres?: string[] | null;
   description: string;
+  lyrics?: string | null;
   uploader_id: string;
   uploader_username: string;
   allowed_editors?: string[];
@@ -292,6 +299,92 @@ export class SupabaseBackend implements MusicBackend {
     return out;
   }
 
+  async updateUserProfile(input: UpdateUserProfileInput): Promise<User> {
+    const saved = this.getStoredSession();
+    if (!saved) throw new Error('Please sign in to update your profile.');
+
+    const clearPinned =
+      Boolean(input.clearPinnedTrack) || input.pinnedTrackId === null;
+    const { data, error } = await this.client.rpc('update_user_profile', {
+      p_token: saved.token,
+      p_bio: typeof input.bio === 'string' ? input.bio : null,
+      p_pinned_track_id:
+        typeof input.pinnedTrackId === 'string' && input.pinnedTrackId.trim()
+          ? input.pinnedTrackId.trim()
+          : null,
+      p_clear_pinned_track: clearPinned,
+    });
+
+    if (error) throw new Error(error.message);
+    const updatedUser = data as User;
+    const updatedSession: AuthSession = {
+      token: saved.token,
+      user: updatedUser,
+    };
+    localStorage.setItem(SUPABASE_SESSION_KEY, JSON.stringify(updatedSession));
+    return updatedUser;
+  }
+
+  async syncUserFavourites(favouriteTrackIds: string[]): Promise<string[]> {
+    const saved = this.getStoredSession();
+    if (!saved) return favouriteTrackIds;
+
+    const cleanIds = Array.from(
+      new Set((favouriteTrackIds || []).map((id) => String(id).trim()).filter(Boolean))
+    ).slice(0, 1000);
+
+    const { data, error } = await this.client.rpc('sync_user_favourites', {
+      p_token: saved.token,
+      p_favourite_track_ids: cleanIds,
+    });
+
+    if (error) throw new Error(error.message);
+    const synced = Array.isArray(data)
+      ? data.map((id) => String(id)).filter(Boolean)
+      : cleanIds;
+
+    try {
+      const latest = this.getStoredSession();
+      if (latest) {
+        localStorage.setItem(
+          SUPABASE_SESSION_KEY,
+          JSON.stringify({
+            ...latest,
+            user: { ...latest.user, favouriteTrackIds: synced },
+          })
+        );
+      }
+    } catch {
+      // ignore
+    }
+
+    return synced;
+  }
+
+  async listPublicUserProfiles(): Promise<PublicUserProfile[]> {
+    const { data, error } = await this.client.rpc('list_public_user_profiles');
+    if (error || !Array.isArray(data)) {
+      return [];
+    }
+    return data.map((raw) => {
+      const item = (raw || {}) as Record<string, unknown>;
+      return {
+        id: String(item.id || ''),
+        username: String(item.username || ''),
+        avatarUrl:
+          typeof item.avatarUrl === 'string' && item.avatarUrl
+            ? item.avatarUrl
+            : undefined,
+        bio: typeof item.bio === 'string' ? item.bio : '',
+        pinnedTrackId:
+          typeof item.pinnedTrackId === 'string' && item.pinnedTrackId
+            ? item.pinnedTrackId
+            : undefined,
+        createdAt: String(item.createdAt || new Date().toISOString()),
+      };
+    });
+  }
+
   async listTracks(): Promise<Track[]> {
     const session = this.getStoredSession();
     const currentUserId = session?.user.id ?? null;
@@ -333,6 +426,7 @@ export class SupabaseBackend implements MusicBackend {
         genre: row.genre,
         subGenres: normalizeSubGenres(row.sub_genres),
         description: row.description,
+        lyrics: row.lyrics || undefined,
         uploaderId: row.uploader_id,
         uploaderUsername: row.uploader_username,
         allowedEditors: row.allowed_editors || [],
@@ -400,6 +494,7 @@ export class SupabaseBackend implements MusicBackend {
       p_allowed_editors: cleanEditors,
       p_allow_anyone_to_edit: Boolean(input.allowAnyoneToEdit),
       p_sub_genres: cleanSubGenres,
+      p_lyrics: typeof input.lyrics === 'string' ? input.lyrics : '',
     });
 
     if (error) throw new Error(error.message);
@@ -412,6 +507,7 @@ export class SupabaseBackend implements MusicBackend {
       genre: row.genre,
       subGenres: normalizeSubGenres(row.sub_genres),
       description: row.description,
+      lyrics: row.lyrics || undefined,
       uploaderId: row.uploader_id,
       uploaderUsername: row.uploader_username,
       allowedEditors: row.allowed_editors || [],
@@ -517,6 +613,7 @@ export class SupabaseBackend implements MusicBackend {
       p_sub_genres: Array.isArray(input.subGenres)
         ? normalizeSubGenres(input.subGenres)
         : null,
+      p_lyrics: typeof input.lyrics === 'string' ? input.lyrics : null,
     });
 
     if (error) {
@@ -1161,5 +1258,205 @@ export class SupabaseBackend implements MusicBackend {
     });
     if (error) throw new Error(error.message);
     return this.mapGlobalStreamRow((data as Record<string, unknown>) || null);
+  }
+
+  private mapGlobalStreamHubPayload(
+    raw: Record<string, unknown> | null
+  ): GlobalStreamHubState {
+    if (!raw) {
+      return {
+        queueTrackIds: [],
+        startedAtMs: 0,
+        updatedBy: 'System',
+        updatedAt: new Date(0).toISOString(),
+        chatMessages: [],
+        recentReactions: [],
+        activeListeners: [],
+        voteRoundKey: '',
+        nextSongVotes: {},
+        lockedRoundKey: '',
+      };
+    }
+
+    const nowMs = Date.now();
+    const rawListenersVal = raw.active_listeners;
+    let listenerList: GlobalStreamListenerPresence[] = [];
+    if (Array.isArray(rawListenersVal)) {
+      listenerList = rawListenersVal as GlobalStreamListenerPresence[];
+    } else if (rawListenersVal && typeof rawListenersVal === 'object') {
+      listenerList = Object.values(
+        rawListenersVal as Record<string, GlobalStreamListenerPresence>
+      );
+    }
+    const activeListeners = listenerList.filter(
+      (l) => l && Number(l.lastSeenMs || 0) >= nowMs - 30000
+    );
+
+    const rawReactions = Array.isArray(raw.recent_reactions)
+      ? (raw.recent_reactions as GlobalStreamReaction[])
+      : [];
+    const recentReactions = rawReactions.filter(
+      (r) => r && Number(r.createdAtMs || 0) >= nowMs - 25000
+    );
+
+    const nextSongVotes: Record<string, string> = {};
+    const votesObj = (raw.next_song_votes || {}) as Record<string, unknown>;
+    for (const [cid, tid] of Object.entries(votesObj)) {
+      if (typeof tid === 'string' && tid) {
+        nextSongVotes[cid] = tid;
+      }
+    }
+
+    return {
+      queueTrackIds: Array.isArray(raw.queue_track_ids)
+        ? raw.queue_track_ids.map((id) => String(id)).filter(Boolean)
+        : [],
+      startedAtMs: Number(raw.started_at_ms || 0),
+      updatedBy: String(raw.updated_by || 'Developer'),
+      updatedAt: String(raw.updated_at || new Date().toISOString()),
+      chatMessages: Array.isArray(raw.chat_messages)
+        ? (raw.chat_messages as GlobalStreamChatMessage[])
+        : [],
+      recentReactions,
+      activeListeners,
+      voteRoundKey: String(raw.vote_round_key || ''),
+      nextSongVotes,
+      lockedRoundKey: String(raw.locked_round_key || ''),
+    };
+  }
+
+  async getGlobalStreamHub(): Promise<GlobalStreamHubState> {
+    const { data, error } = await this.client
+      .from('global_stream_state')
+      .select('*')
+      .eq('id', 'global')
+      .maybeSingle();
+
+    if (error) {
+      return this.mapGlobalStreamHubPayload(null);
+    }
+    return this.mapGlobalStreamHubPayload(
+      (data as Record<string, unknown>) || null
+    );
+  }
+
+  async heartbeatGlobalStreamListener(input: {
+    clientId: string;
+    username?: string | null;
+    avatarUrl?: string | null;
+    tunedIn: boolean;
+    leaving?: boolean;
+  }): Promise<GlobalStreamHubState> {
+    const { data, error } = await this.client.rpc(
+      'heartbeat_global_stream_listener',
+      {
+        p_client_id: input.clientId,
+        p_username: input.username ?? null,
+        p_avatar_url: input.avatarUrl ?? null,
+        p_tuned_in: Boolean(input.tunedIn),
+        p_leaving: Boolean(input.leaving),
+      }
+    );
+    if (error) throw new Error(error.message);
+    return this.mapGlobalStreamHubPayload(
+      (data as Record<string, unknown>) || null
+    );
+  }
+
+  async postGlobalStreamChat(input: {
+    clientId: string;
+    body: string;
+    guestName?: string;
+  }): Promise<GlobalStreamHubState> {
+    const session = this.getStoredSession();
+    const { data, error } = await this.client.rpc('post_global_stream_chat', {
+      p_body: input.body,
+      p_token: session?.token ?? null,
+      p_guest_name: input.guestName ?? null,
+      p_client_id: input.clientId,
+    });
+    if (error) throw new Error(error.message);
+    return this.mapGlobalStreamHubPayload(
+      (data as Record<string, unknown>) || null
+    );
+  }
+
+  async deleteGlobalStreamChatMessage(
+    messageId: string | null,
+    options?: { devPasscode?: string; clearAll?: boolean }
+  ): Promise<GlobalStreamHubState> {
+    const session = this.getStoredSession();
+    const { data, error } = await this.client.rpc(
+      'delete_global_stream_chat_message',
+      {
+        p_message_id: messageId ?? '',
+        p_token: session?.token ?? null,
+        p_dev_passcode: options?.devPasscode ?? null,
+        p_clear_all: Boolean(options?.clearAll),
+      }
+    );
+    if (error) throw new Error(error.message);
+    return this.mapGlobalStreamHubPayload(
+      (data as Record<string, unknown>) || null
+    );
+  }
+
+  async sendGlobalStreamReaction(input: {
+    clientId: string;
+    emoji: string;
+    username?: string | null;
+  }): Promise<GlobalStreamHubState> {
+    const { data, error } = await this.client.rpc(
+      'send_global_stream_reaction',
+      {
+        p_emoji: input.emoji,
+        p_username: input.username ?? null,
+        p_client_id: input.clientId,
+      }
+    );
+    if (error) throw new Error(error.message);
+    return this.mapGlobalStreamHubPayload(
+      (data as Record<string, unknown>) || null
+    );
+  }
+
+  async voteGlobalStreamNextSong(input: {
+    clientId: string;
+    roundKey: string;
+    trackId: string;
+  }): Promise<GlobalStreamHubState> {
+    const { data, error } = await this.client.rpc(
+      'vote_global_stream_next_song',
+      {
+        p_client_id: input.clientId,
+        p_round_key: input.roundKey,
+        p_track_id: input.trackId,
+      }
+    );
+    if (error) throw new Error(error.message);
+    return this.mapGlobalStreamHubPayload(
+      (data as Record<string, unknown>) || null
+    );
+  }
+
+  async promoteGlobalStreamDemocracyWinner(input: {
+    roundKey: string;
+    currentTrackId: string;
+    currentStartedAtMs: number;
+    candidateIds: string[];
+  }): Promise<GlobalStreamHubState> {
+    const { data, error } = await this.client.rpc(
+      'promote_global_stream_democracy_winner',
+      {
+        p_round_key: input.roundKey,
+        p_current_track_id: input.currentTrackId,
+        p_current_started_at_ms: Math.round(input.currentStartedAtMs),
+        p_candidate_ids: input.candidateIds,
+      }
+    );
+    if (error) throw new Error(error.message);
+    return this.mapGlobalStreamHubPayload(
+      (data as Record<string, unknown>) || null
+    );
   }
 }

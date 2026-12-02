@@ -2,12 +2,16 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Clock,
+  FileText,
+  ListEnd,
   ListPlus,
+  ListStart,
   Music2,
   Pause,
   Pencil,
   Play,
   Plus,
+  Share2,
   ShieldAlert,
   Star,
   ThumbsDown,
@@ -23,6 +27,10 @@ import {
   generateGalaxyCoverSvg,
 } from '../utils/galaxyArt';
 import { canUserEditTrack } from '../utils/clientFavourites';
+import {
+  buildDeepLinkUrl,
+  copyShareUrlToClipboard,
+} from '../utils/lyricsAndShare';
 import { UserAvatar } from './UserAvatar';
 
 interface TrackCardProps {
@@ -56,6 +64,9 @@ interface TrackCardProps {
   onFilterBySubGenre?: (subGenre: string) => void;
   activeSubGenres?: string[];
   uploaderAvatarUrl?: string | null;
+  onPlayNext?: (track: Track) => void;
+  onAddToQueue?: (track: Track) => void;
+  onOpenUserProfile?: (username: string) => void;
   onRequireAuth: () => void;
 }
 
@@ -85,12 +96,16 @@ export const TrackCard: React.FC<TrackCardProps> = ({
   onFilterBySubGenre,
   activeSubGenres = [],
   uploaderAvatarUrl = null,
+  onPlayNext,
+  onAddToQueue,
+  onOpenUserProfile,
   onRequireAuth,
 }) => {
   const [playlistMenuOpen, setPlaylistMenuOpen] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [confirmDeleteMode, setConfirmDeleteMode] = useState<'own' | 'dev' | null>(null);
   const [busyAction, setBusyAction] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   const isOwner = Boolean(currentUser && currentUser.id === track.uploaderId);
@@ -234,6 +249,15 @@ export const TrackCard: React.FC<TrackCardProps> = ({
                 )}
                 <span>· {extBadge}</span>
                 <span className="hidden sm:inline">· {formatFileSize(track.fileSize)}</span>
+                {track.lyrics?.trim() && (
+                  <span
+                    className="inline-flex items-center gap-0.5 rounded bg-indigo-500/20 px-1 py-0.2 text-[9px] font-semibold text-indigo-200"
+                    title="Includes Lyrics for Observatory Mode"
+                  >
+                    <FileText className="h-2.5 w-2.5" />
+                    Lyrics
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -397,17 +421,24 @@ export const TrackCard: React.FC<TrackCardProps> = ({
       <div className="mt-3 space-y-2 border-t border-purple-400/15 pt-2.5">
         <div className="flex items-center justify-between gap-1.5 text-[11px]">
           <div className="flex min-w-0 items-center gap-1.5">
-            <UserAvatar
-              username={track.uploaderUsername}
-              avatarUrl={uploaderAvatarUrl}
-              sizeClass="h-5 w-5 text-[9px]"
-            />
             <button
               type="button"
-              onClick={() => onFilterByUploader(track.uploaderUsername)}
-              className="truncate font-semibold text-purple-100 underline-offset-2 hover:text-sky-300 hover:underline"
+              onClick={() =>
+                onOpenUserProfile
+                  ? onOpenUserProfile(track.uploaderUsername)
+                  : onFilterByUploader(track.uploaderUsername)
+              }
+              title={`View @${track.uploaderUsername}'s Stargazer Profile`}
+              className="flex min-w-0 items-center gap-1.5"
             >
-              @{track.uploaderUsername}
+              <UserAvatar
+                username={track.uploaderUsername}
+                avatarUrl={uploaderAvatarUrl}
+                sizeClass="h-5 w-5 text-[9px]"
+              />
+              <span className="truncate font-semibold text-purple-100 underline-offset-2 hover:text-sky-300 hover:underline">
+                @{track.uploaderUsername}
+              </span>
             </button>
             {isOwner && (
               <span className="shrink-0 rounded border border-sky-400/30 bg-sky-500/15 px-1 py-0.5 text-[9px] font-semibold text-sky-200">
@@ -415,9 +446,51 @@ export const TrackCard: React.FC<TrackCardProps> = ({
               </span>
             )}
           </div>
-          <span className="shrink-0 text-[10px] text-purple-300/55">
-            {formatRelativeDate(track.createdAt)}
-          </span>
+          <div className="flex shrink-0 items-center gap-1">
+            {onPlayNext && (
+              <button
+                type="button"
+                onClick={() => onPlayNext(track)}
+                title="Play Next in Queue"
+                className="rounded-md border border-purple-400/20 bg-[#120c2e]/80 p-1 text-purple-200 hover:border-sky-400/45 hover:text-sky-200"
+              >
+                <ListStart className="h-3 w-3" />
+              </button>
+            )}
+            {onAddToQueue && (
+              <button
+                type="button"
+                onClick={() => onAddToQueue(track)}
+                title="Add to Up-Next Queue"
+                className="rounded-md border border-purple-400/20 bg-[#120c2e]/80 p-1 text-purple-200 hover:border-amber-400/45 hover:text-amber-200"
+              >
+                <ListEnd className="h-3 w-3" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={async () => {
+                const ok = await copyShareUrlToClipboard(
+                  buildDeepLinkUrl({ trackId: track.id })
+                );
+                if (ok) {
+                  setCopiedLink(true);
+                  window.setTimeout(() => setCopiedLink(false), 1800);
+                }
+              }}
+              title="Copy Shareable Song Link"
+              className="rounded-md border border-purple-400/20 bg-[#120c2e]/80 p-1 text-purple-200 hover:border-sky-400/45 hover:text-sky-200"
+            >
+              {copiedLink ? (
+                <Check className="h-3 w-3 text-emerald-300" />
+              ) : (
+                <Share2 className="h-3 w-3" />
+              )}
+            </button>
+            <span className="ml-0.5 text-[10px] text-purple-300/55">
+              {formatRelativeDate(track.createdAt)}
+            </span>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-1.5">

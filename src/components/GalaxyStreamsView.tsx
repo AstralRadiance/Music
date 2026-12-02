@@ -7,12 +7,15 @@ import {
   Hash,
   ListMusic,
   ListPlus,
+  MessageSquare,
   Pause,
   Play,
   Plus,
   Radio,
   RefreshCw,
   Search,
+  Send,
+  Share2,
   ShieldCheck,
   Shuffle,
   SkipForward,
@@ -21,16 +24,29 @@ import {
   Star,
   Trash2,
   Users,
+  Vote,
   X,
   Zap,
 } from 'lucide-react';
-import { GlobalStreamQueueState, Playlist, Track } from '../types';
+import {
+  GlobalStreamHubState,
+  GlobalStreamQueueState,
+  Playlist,
+  Track,
+  User,
+} from '../types';
 import {
   computeGlobalSyncedStreamState,
   getPlaylistStreamStatus,
   GlobalStreamSnapshot,
 } from '../utils/galaxyStreamSync';
 import { formatDuration, generateGalaxyCoverSvg } from '../utils/galaxyArt';
+import { UserAvatar } from './UserAvatar';
+import {
+  buildDeepLinkUrl,
+  copyShareUrlToClipboard,
+  getOrCreateStargazerClientId,
+} from '../utils/lyricsAndShare';
 
 export type StreamMode = 'none' | 'global-synced' | 'personal-random';
 
@@ -44,7 +60,24 @@ interface GalaxyStreamsViewProps {
   currentTrackId: string | null;
   disabledTrackIds: Set<string>;
   globalStreamQueue?: GlobalStreamQueueState | null;
+  globalStreamHub?: GlobalStreamHubState | null;
+  currentUser?: User | null;
+  userAvatars?: Record<string, string>;
   isDevMode?: boolean;
+  onPostStreamChat?: (body: string, guestName?: string) => Promise<void>;
+  onDeleteStreamChat?: (
+    messageId: string | null,
+    clearAll?: boolean
+  ) => Promise<void>;
+  onSendStreamReaction?: (emoji: string) => Promise<void>;
+  onVoteNextStreamSong?: (roundKey: string, trackId: string) => Promise<void>;
+  onPromoteStreamDemocracyWinner?: (input: {
+    roundKey: string;
+    currentTrackId: string;
+    currentStartedAtMs: number;
+    candidateIds: string[];
+  }) => Promise<void>;
+  onOpenUserProfile?: (username: string) => void;
   onToggleTrackGlobalStreamAsDev?: (track: Track) => Promise<void>;
   onForcePlayNowAsDev?: (trackId: string) => Promise<void>;
   onQueueNextTrackAsDev?: (trackId: string) => Promise<void>;
@@ -81,7 +114,16 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
   currentTrackId,
   disabledTrackIds,
   globalStreamQueue = null,
+  globalStreamHub = null,
+  currentUser = null,
+  userAvatars = {},
   isDevMode = false,
+  onPostStreamChat,
+  onDeleteStreamChat,
+  onSendStreamReaction,
+  onVoteNextStreamSong,
+  onPromoteStreamDemocracyWinner,
+  onOpenUserProfile,
   onToggleTrackGlobalStreamAsDev,
   onForcePlayNowAsDev,
   onQueueNextTrackAsDev,
@@ -115,6 +157,16 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
   const [devGlobalSearch, setDevGlobalSearch] = useState('');
   const [busyGlobalTrackId, setBusyGlobalTrackId] = useState<string | null>(null);
   const [busyQueueAction, setBusyQueueAction] = useState<string | null>(null);
+
+  // v2.1 Live Hub state (Chat, Reactions, Democracy Vote, Share Link)
+  const [chatInput, setChatInput] = useState('');
+  const [guestName, setGuestName] = useState('');
+  const [sendingChat, setSendingChat] = useState(false);
+  const [copiedStreamLink, setCopiedStreamLink] = useState(false);
+  const [votingTrackId, setVotingTrackId] = useState<string | null>(null);
+  const promotedRoundRef = React.useRef<string>('');
+  const clientId = useMemo(() => getOrCreateStargazerClientId(), []);
+  const REACTION_EMOJIS = ['✨', '🪐', '🔥', '💜', '🌙', '🎵'] as const;
 
   useEffect(() => {
     const tick = () => {
@@ -180,6 +232,97 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
 
   const isGlobalActive = streamMode === 'global-synced' && isPlaying;
   const isPersonalActive = streamMode === 'personal-random' && isPlaying;
+
+  // Compute deterministic Democracy Mode round & 3 candidate songs
+  const democracyRoundKey = useMemo(() => {
+    if (!liveSnapshot) return '';
+    return `round:${liveSnapshot.cycleNumber}:${liveSnapshot.currentTrack.id}`;
+  }, [liveSnapshot]);
+
+  const democracyCandidates = useMemo(() => {
+    if (!liveSnapshot) return [] as Track[];
+    const seen = new Set<string>([liveSnapshot.currentTrack.id]);
+    const list: Track[] = [];
+    for (const t of liveSnapshot.upNextTracks) {
+      if (!seen.has(t.id) && !t.excludeFromGlobalStream) {
+        seen.add(t.id);
+        list.push(t);
+        if (list.length >= 3) break;
+      }
+    }
+    if (list.length < 3) {
+      for (const t of tracks) {
+        if (!seen.has(t.id) && !t.excludeFromGlobalStream) {
+          seen.add(t.id);
+          list.push(t);
+          if (list.length >= 3) break;
+        }
+      }
+    }
+    return list;
+  }, [liveSnapshot, tracks]);
+
+  const activeVoteMap = useMemo(() => {
+    if (
+      !globalStreamHub ||
+      !democracyRoundKey ||
+      globalStreamHub.voteRoundKey !== democracyRoundKey
+    ) {
+      return {} as Record<string, string>;
+    }
+    return globalStreamHub.nextSongVotes || {};
+  }, [globalStreamHub, democracyRoundKey]);
+
+  const myVotedTrackId = activeVoteMap[clientId] || null;
+  const totalRoundVotes = Object.keys(activeVoteMap).length;
+
+  // Auto-promote Democracy Mode winner ~4s before song ends when no manual Dev upcoming override exists
+  useEffect(() => {
+    if (
+      !liveSnapshot ||
+      !onPromoteStreamDemocracyWinner ||
+      !democracyRoundKey ||
+      democracyCandidates.length === 0
+    ) {
+      return;
+    }
+    if (liveSnapshot.forcedUpcomingTracks.length > 0) return;
+    if (totalRoundVotes <= 0) return;
+    if (globalStreamHub?.lockedRoundKey === democracyRoundKey) return;
+    if (promotedRoundRef.current === democracyRoundKey) return;
+    if (liveSnapshot.remainingSec > 4.5 || liveSnapshot.remainingSec < 0.3) {
+      return;
+    }
+
+    promotedRoundRef.current = democracyRoundKey;
+    const currentStartedAtMs = Math.max(
+      0,
+      Math.round(Date.now() + clockOffsetMs - liveSnapshot.offsetSec * 1000)
+    );
+    onPromoteStreamDemocracyWinner({
+      roundKey: democracyRoundKey,
+      currentTrackId: liveSnapshot.currentTrack.id,
+      currentStartedAtMs,
+      candidateIds: democracyCandidates.map((c) => c.id),
+    }).catch(() => {});
+  }, [
+    liveSnapshot,
+    onPromoteStreamDemocracyWinner,
+    democracyRoundKey,
+    democracyCandidates,
+    totalRoundVotes,
+    globalStreamHub?.lockedRoundKey,
+    clockOffsetMs,
+  ]);
+
+  const activeListeners = globalStreamHub?.activeListeners || [];
+  const tunedInListeners = activeListeners.filter((l) => l.tunedIn);
+  const recentReactions = useMemo(() => {
+    const now = Date.now();
+    return (globalStreamHub?.recentReactions || []).filter(
+      (r) => now - r.createdAtMs < 9000
+    );
+  }, [globalStreamHub?.recentReactions]);
 
   return (
     <div className="space-y-6">
@@ -253,6 +396,37 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
               <div className="galaxy-glass relative overflow-hidden rounded-3xl p-5 sm:p-8">
                 <div className="pointer-events-none absolute -right-12 -top-12 h-56 w-56 rounded-full bg-sky-500/15 blur-3xl" />
 
+                {/* Floating Starlight Reactions Overlay */}
+                {recentReactions.length > 0 && (
+                  <div
+                    className="pointer-events-none absolute inset-0 z-20 overflow-hidden"
+                    aria-hidden="true"
+                  >
+                    {recentReactions.slice(-14).map((rxn, i) => {
+                      const leftPct = 14 + ((i * 19 + rxn.id.charCodeAt(rxn.id.length - 1) * 7) % 72);
+                      return (
+                        <div
+                          key={rxn.id}
+                          className="absolute bottom-6 flex animate-bounce flex-col items-center opacity-90"
+                          style={{
+                            left: `${leftPct}%`,
+                            animationDuration: `${1.8 + (i % 3) * 0.45}s`,
+                          }}
+                        >
+                          <span className="text-2xl drop-shadow-[0_0_12px_rgba(56,189,248,0.65)]">
+                            {rxn.emoji}
+                          </span>
+                          {rxn.username && (
+                            <span className="rounded-full bg-[#09061d]/80 px-1.5 py-0.5 text-[9px] font-bold text-sky-200">
+                              @{rxn.username}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
                 <div className="relative z-10 space-y-5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
@@ -263,14 +437,120 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
                       {liveSnapshot.isForcedNow && (
                         <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-400/50 bg-fuchsia-500/25 px-2.5 py-1 text-[11px] font-bold text-fuchsia-100">
                           <Zap className="h-3 w-3 text-fuchsia-200" />
-                          <span>Dev Forced Queue</span>
+                          <span>
+                            {liveSnapshot.forcedBy === 'Community Vote'
+                              ? 'Community Vote Winner'
+                              : 'Dev Forced Queue'}
+                          </span>
                         </span>
                       )}
                     </div>
-                    <span className="inline-flex items-center gap-1.5 text-xs text-purple-200/80">
-                      <Users className="h-3.5 w-3.5 text-purple-300" />
-                      Global UTC Broadcast Cycle #{liveSnapshot.cycleNumber % 1000}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const ok = await copyShareUrlToClipboard(
+                            buildDeepLinkUrl({ streamGlobal: true })
+                          );
+                          if (ok) {
+                            setCopiedStreamLink(true);
+                            window.setTimeout(
+                              () => setCopiedStreamLink(false),
+                              2000
+                            );
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full border border-purple-300/30 bg-[#120c31]/80 px-2.5 py-1 text-[11px] font-bold text-sky-200 hover:border-sky-400/50 hover:text-white"
+                        title="Copy direct Tune-In Deep Link (?stream=global)"
+                      >
+                        {copiedStreamLink ? (
+                          <>
+                            <Check className="h-3 w-3 text-emerald-300" />
+                            <span className="text-emerald-200">Invite Copied!</span>
+                          </>
+                        ) : (
+                          <>
+                            <Share2 className="h-3 w-3" />
+                            <span>Invite Link</span>
+                          </>
+                        )}
+                      </button>
+                      <span className="inline-flex items-center gap-1.5 text-xs text-purple-200/80">
+                        <Users className="h-3.5 w-3.5 text-purple-300" />
+                        Cycle #{liveSnapshot.cycleNumber % 1000}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Stargazers Tuned In Live Presence Bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-sky-400/20 bg-[#0d0826]/75 px-3.5 py-2">
+                    <div className="flex items-center gap-2.5">
+                      <div className="flex -space-x-2">
+                        {(tunedInListeners.length > 0
+                          ? tunedInListeners
+                          : activeListeners
+                        )
+                          .slice(0, 6)
+                          .map((listener) => {
+                            const uname = listener.username || 'Stargazer';
+                            const av =
+                              listener.avatarUrl ||
+                              userAvatars[uname.toLowerCase()] ||
+                              null;
+                            return (
+                              <button
+                                key={listener.clientId}
+                                type="button"
+                                onClick={() => {
+                                  if (listener.username && onOpenUserProfile) {
+                                    onOpenUserProfile(listener.username);
+                                  }
+                                }}
+                                title={
+                                  listener.username
+                                    ? `@${listener.username} (${
+                                        listener.tunedIn ? 'Tuned In' : 'In Lounge'
+                                      })`
+                                    : 'Anonymous Stargazer'
+                                }
+                                className="rounded-full border-2 border-[#0d0826] transition hover:scale-110"
+                              >
+                                <UserAvatar
+                                  username={uname}
+                                  avatarUrl={av}
+                                  sizeClass="h-6 w-6 text-[10px]"
+                                />
+                              </button>
+                            );
+                          })}
+                      </div>
+                      <span className="text-xs font-semibold text-sky-100">
+                        {tunedInListeners.length > 0
+                          ? `${tunedInListeners.length} Stargazer${
+                              tunedInListeners.length === 1 ? '' : 's'
+                            } Tuned In`
+                          : `${Math.max(1, activeListeners.length)} Stargazer${
+                              activeListeners.length === 1 ? '' : 's'
+                            } in Broadcast Lounge`}
+                      </span>
+                    </div>
+
+                    {/* Floating Starlight Reaction Buttons */}
+                    {onSendStreamReaction && (
+                      <div className="flex items-center gap-1">
+                        {REACTION_EMOJIS.map((emoji) => (
+                          <button
+                            key={emoji}
+                            type="button"
+                            onClick={() => onSendStreamReaction(emoji)}
+                            className="flex h-7 w-7 items-center justify-center rounded-lg border border-purple-400/25 bg-[#16103a] text-sm transition hover:scale-110 hover:border-sky-400/50 hover:bg-sky-500/20"
+                            title={`Send live ${emoji} reaction`}
+                          >
+                            {emoji}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex flex-col items-start gap-5 sm:flex-row sm:items-center">
@@ -306,9 +586,17 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
                       </h3>
                       <p className="text-sm text-sky-200/90">
                         {liveSnapshot.currentTrack.artist} ·{' '}
-                        <span className="text-purple-200/80">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenUserProfile?.(
+                              liveSnapshot.currentTrack.uploaderUsername
+                            )
+                          }
+                          className="text-purple-200/85 hover:text-sky-200 hover:underline"
+                        >
                           uploaded by @{liveSnapshot.currentTrack.uploaderUsername}
-                        </span>
+                        </button>
                       </p>
                       {liveSnapshot.currentTrack.description && (
                         <p className="line-clamp-2 text-xs text-purple-200/70">
@@ -607,6 +895,265 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
                     );
                   })}
                 </div>
+              </div>
+            </div>
+          )}
+
+          {/* ================= LIVE DEMOCRACY VOTE + GLOBAL STREAM CHAT LOUNGE ================= */}
+          {liveSnapshot && (
+            <div className="grid gap-6 lg:grid-cols-[1fr_1.35fr]">
+              {/* Listener "Vote Next Song" Democracy Panel */}
+              <div className="galaxy-card rounded-3xl p-5 sm:p-6">
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <h4 className="font-heading inline-flex items-center gap-2 text-base font-bold text-white">
+                    <Vote className="h-4 w-4 text-sky-300" />
+                    Vote Next Song · Democracy Mode
+                  </h4>
+                  <span className="rounded-full border border-sky-400/35 bg-sky-500/15 px-2.5 py-0.5 text-[10px] font-bold text-sky-200">
+                    {totalRoundVotes} Vote{totalRoundVotes === 1 ? '' : 's'}
+                  </span>
+                </div>
+                <p className="mb-4 text-xs text-purple-300/75">
+                  {liveSnapshot.forcedUpcomingTracks.length > 0
+                    ? 'A Developer Broadcast Queue is currently active — votes resume as soon as the forced set finishes!'
+                    : 'Pick which song plays next for everyone tuned in! Highest-voted song wins automatically.'}
+                </p>
+
+                <div className="space-y-2.5">
+                  {democracyCandidates.map((cand) => {
+                    const count = Object.values(activeVoteMap).filter(
+                      (tid) => tid === cand.id
+                    ).length;
+                    const pct =
+                      totalRoundVotes > 0
+                        ? Math.round((count / totalRoundVotes) * 100)
+                        : 0;
+                    const isMine = myVotedTrackId === cand.id;
+                    const disabledByDev =
+                      liveSnapshot.forcedUpcomingTracks.length > 0;
+
+                    return (
+                      <button
+                        key={cand.id}
+                        type="button"
+                        disabled={
+                          disabledByDev ||
+                          !onVoteNextStreamSong ||
+                          votingTrackId === cand.id
+                        }
+                        onClick={async () => {
+                          if (!onVoteNextStreamSong || !democracyRoundKey) return;
+                          setVotingTrackId(cand.id);
+                          try {
+                            await onVoteNextStreamSong(
+                              democracyRoundKey,
+                              cand.id
+                            );
+                          } finally {
+                            setVotingTrackId(null);
+                          }
+                        }}
+                        className={`relative w-full overflow-hidden rounded-2xl border p-3 text-left transition ${
+                          isMine
+                            ? 'border-sky-400/65 bg-sky-500/15 shadow-sm'
+                            : 'border-purple-400/20 bg-[#0d0826]/80 hover:border-purple-300/45'
+                        } disabled:cursor-not-allowed disabled:opacity-55`}
+                      >
+                        <div
+                          className="pointer-events-none absolute inset-y-0 left-0 bg-gradient-to-r from-sky-500/20 to-purple-500/15 transition-all duration-300"
+                          style={{ width: `${pct}%` }}
+                        />
+                        <div className="relative z-10 flex items-center justify-between gap-3">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <img
+                              src={
+                                cand.coverUrl ||
+                                generateGalaxyCoverSvg(
+                                  `${cand.id}:${cand.title}:${cand.uploaderUsername}`
+                                )
+                              }
+                              alt={cand.title}
+                              className="h-10 w-10 shrink-0 rounded-xl object-cover"
+                            />
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-bold text-white sm:text-sm">
+                                {cand.title}
+                              </p>
+                              <p className="truncate text-[11px] text-purple-300/80">
+                                {cand.artist} · @{cand.uploaderUsername}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="shrink-0 text-right">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold ${
+                                isMine
+                                  ? 'bg-sky-500/30 text-sky-100'
+                                  : 'bg-purple-500/20 text-purple-200'
+                              }`}
+                            >
+                              {isMine ? 'Voted ✓' : 'Vote'} · {count}
+                            </span>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Live Global Stream Chat */}
+              <div className="galaxy-card flex flex-col rounded-3xl p-5 sm:p-6">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="font-heading inline-flex items-center gap-2 text-base font-bold text-white">
+                      <MessageSquare className="h-4 w-4 text-purple-300" />
+                      Live Broadcast Lounge Chat
+                    </h4>
+                    <p className="text-xs text-purple-300/75">
+                      Chat in real time with everyone listening across the galaxy
+                    </p>
+                  </div>
+                  {isDevMode &&
+                    onDeleteStreamChat &&
+                    (globalStreamHub?.chatMessages.length || 0) > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteStreamChat(null, true)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-400/40 bg-rose-500/15 px-2.5 py-1 text-[10px] font-bold text-rose-200 hover:bg-rose-500/30"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>Clear Chat</span>
+                      </button>
+                    )}
+                </div>
+
+                <div className="mb-3 flex h-56 flex-col gap-2 overflow-y-auto rounded-2xl border border-purple-400/15 bg-[#09061d]/80 p-3">
+                  {!globalStreamHub || globalStreamHub.chatMessages.length === 0 ? (
+                    <div className="flex flex-1 flex-col items-center justify-center text-center text-xs text-purple-300/70">
+                      <Sparkles className="mb-1.5 h-5 w-5 text-sky-300/70" />
+                      <p>No messages yet — say hello to fellow stargazers!</p>
+                    </div>
+                  ) : (
+                    globalStreamHub.chatMessages.map((msg) => {
+                      const avatar =
+                        msg.avatarUrl ||
+                        userAvatars[msg.authorUsername.toLowerCase()] ||
+                        null;
+                      const canDelete =
+                        isDevMode ||
+                        Boolean(
+                          currentUser && msg.authorId === currentUser.id
+                        );
+                      return (
+                        <div
+                          key={msg.id}
+                          className="flex items-start gap-2.5 rounded-xl border border-purple-400/10 bg-[#120c31]/70 px-3 py-2"
+                        >
+                          <UserAvatar
+                            username={msg.authorUsername}
+                            avatarUrl={avatar}
+                            sizeClass="mt-0.5 h-7 w-7 text-[10px]"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!msg.isGuest && onOpenUserProfile) {
+                                    onOpenUserProfile(msg.authorUsername);
+                                  }
+                                }}
+                                className={`text-xs font-bold ${
+                                  msg.isGuest
+                                    ? 'cursor-default text-purple-200'
+                                    : 'text-sky-300 hover:underline'
+                                }`}
+                              >
+                                {msg.isGuest
+                                  ? msg.authorUsername
+                                  : `@${msg.authorUsername}`}
+                              </button>
+                              {msg.isGuest && (
+                                <span className="rounded bg-purple-500/20 px-1.5 py-0.2 text-[9px] font-semibold text-purple-300">
+                                  Guest
+                                </span>
+                              )}
+                              <span className="text-[10px] text-purple-400/70">
+                                {new Date(msg.createdAt).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </span>
+                            </div>
+                            <p className="break-words text-xs text-purple-100/95">
+                              {msg.body}
+                            </p>
+                          </div>
+                          {canDelete && onDeleteStreamChat && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteStreamChat(msg.id, false)}
+                              className="rounded p-1 text-purple-400/70 hover:bg-rose-500/20 hover:text-rose-200"
+                              title="Delete message"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                {onPostStreamChat && (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      const trimmed = chatInput.trim();
+                      if (!trimmed || sendingChat) return;
+                      setSendingChat(true);
+                      try {
+                        await onPostStreamChat(trimmed, guestName.trim() || undefined);
+                        setChatInput('');
+                      } finally {
+                        setSendingChat(false);
+                      }
+                    }}
+                    className="flex flex-col gap-2 sm:flex-row"
+                  >
+                    {!currentUser && (
+                      <input
+                        type="text"
+                        maxLength={20}
+                        value={guestName}
+                        onChange={(e) => setGuestName(e.target.value)}
+                        placeholder="Nickname (optional)"
+                        className="galaxy-input rounded-xl px-3 py-2 text-xs text-white sm:w-36"
+                      />
+                    )}
+                    <input
+                      type="text"
+                      maxLength={280}
+                      value={chatInput}
+                      onChange={(e) => setChatInput(e.target.value)}
+                      placeholder={
+                        currentUser
+                          ? `Chat live as @${currentUser.username}...`
+                          : 'Say something to everyone listening...'
+                      }
+                      className="galaxy-input flex-1 rounded-xl px-3.5 py-2 text-xs text-white"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!chatInput.trim() || sendingChat}
+                      className="galaxy-btn-primary inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      <span>Send</span>
+                    </button>
+                  </form>
+                )}
               </div>
             </div>
           )}

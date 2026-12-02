@@ -6,15 +6,18 @@ import {
   CreateMusicRequestInput,
   CreatePatchNoteInput,
   CreatePlaylistInput,
+  GlobalStreamHubState,
   GlobalStreamQueueState,
   MusicBackend,
   MusicRequest,
   PatchNoteEntry,
   Playlist,
+  PublicUserProfile,
   Track,
   UpdatePlaylistInput,
   UpdateProfilePictureInput,
   UpdateTrackInput,
+  UpdateUserProfileInput,
   UploadTrackInput,
   User,
   VoteValue,
@@ -140,6 +143,44 @@ export class ApiBackend implements MusicBackend {
     return res.avatars || {};
   }
 
+  async updateUserProfile(input: UpdateUserProfileInput): Promise<User> {
+    const res = await this.request<{ user: User }>('/auth/profile', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+    try {
+      const raw = localStorage.getItem(API_SESSION_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as AuthSession;
+        localStorage.setItem(
+          API_SESSION_KEY,
+          JSON.stringify({ ...parsed, user: res.user })
+        );
+      }
+    } catch {
+      // ignore
+    }
+    return res.user;
+  }
+
+  async syncUserFavourites(favouriteTrackIds: string[]): Promise<string[]> {
+    const res = await this.request<{ favouriteTrackIds: string[] }>(
+      '/auth/favourites',
+      {
+        method: 'PUT',
+        body: JSON.stringify({ favouriteTrackIds }),
+      }
+    );
+    return Array.isArray(res.favouriteTrackIds) ? res.favouriteTrackIds : [];
+  }
+
+  async listPublicUserProfiles(): Promise<PublicUserProfile[]> {
+    const res = await this.request<{ profiles: PublicUserProfile[] }>(
+      '/users/profiles'
+    );
+    return Array.isArray(res.profiles) ? res.profiles : [];
+  }
+
   async listTracks(): Promise<Track[]> {
     const res = await this.request<{ tracks: Track[] }>('/tracks');
     return res.tracks;
@@ -152,6 +193,9 @@ export class ApiBackend implements MusicBackend {
     form.append('genre', input.genre);
     form.append('subGenres', JSON.stringify(input.subGenres || []));
     form.append('description', input.description);
+    if (typeof input.lyrics === 'string') {
+      form.append('lyrics', input.lyrics);
+    }
     form.append('duration', String(input.duration || 0));
     form.append('allowedEditors', JSON.stringify(input.allowedEditors || []));
     form.append('allowAnyoneToEdit', String(Boolean(input.allowAnyoneToEdit)));
@@ -188,6 +232,9 @@ export class ApiBackend implements MusicBackend {
       }
       if (typeof input.description === 'string') {
         form.append('description', input.description);
+      }
+      if (typeof input.lyrics === 'string') {
+        form.append('lyrics', input.lyrics);
       }
       if (typeof input.removeCover === 'boolean') {
         form.append('removeCover', String(input.removeCover));
@@ -622,5 +669,108 @@ export class ApiBackend implements MusicBackend {
       }),
     });
     return res.queue;
+  }
+
+  async getGlobalStreamHub(): Promise<GlobalStreamHubState> {
+    const res = await this.request<{ hub: GlobalStreamHubState }>('/stream/hub');
+    return res.hub;
+  }
+
+  async heartbeatGlobalStreamListener(input: {
+    clientId: string;
+    username?: string | null;
+    avatarUrl?: string | null;
+    tunedIn: boolean;
+    leaving?: boolean;
+  }): Promise<GlobalStreamHubState> {
+    const res = await this.request<{ hub: GlobalStreamHubState }>(
+      '/stream/heartbeat',
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    );
+    return res.hub;
+  }
+
+  async postGlobalStreamChat(input: {
+    clientId: string;
+    body: string;
+    guestName?: string;
+  }): Promise<GlobalStreamHubState> {
+    const res = await this.request<{ hub: GlobalStreamHubState }>(
+      '/stream/chat',
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    );
+    return res.hub;
+  }
+
+  async deleteGlobalStreamChatMessage(
+    messageId: string | null,
+    options?: { devPasscode?: string; clearAll?: boolean }
+  ): Promise<GlobalStreamHubState> {
+    const headers: Record<string, string> = {};
+    if (options?.devPasscode) headers['X-Dev-Passcode'] = options.devPasscode;
+    const res = await this.request<{ hub: GlobalStreamHubState }>(
+      '/stream/chat',
+      {
+        method: 'DELETE',
+        headers,
+        body: JSON.stringify({
+          messageId,
+          clearAll: Boolean(options?.clearAll),
+        }),
+      }
+    );
+    return res.hub;
+  }
+
+  async sendGlobalStreamReaction(input: {
+    clientId: string;
+    emoji: string;
+    username?: string | null;
+  }): Promise<GlobalStreamHubState> {
+    const res = await this.request<{ hub: GlobalStreamHubState }>(
+      '/stream/reaction',
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    );
+    return res.hub;
+  }
+
+  async voteGlobalStreamNextSong(input: {
+    clientId: string;
+    roundKey: string;
+    trackId: string;
+  }): Promise<GlobalStreamHubState> {
+    const res = await this.request<{ hub: GlobalStreamHubState }>(
+      '/stream/vote',
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    );
+    return res.hub;
+  }
+
+  async promoteGlobalStreamDemocracyWinner(input: {
+    roundKey: string;
+    currentTrackId: string;
+    currentStartedAtMs: number;
+    candidateIds: string[];
+  }): Promise<GlobalStreamHubState> {
+    const res = await this.request<{ hub: GlobalStreamHubState }>(
+      '/stream/promote-winner',
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    );
+    return res.hub;
   }
 }

@@ -947,10 +947,10 @@ test('Astral Radiance Music API — accounts, uploads, cover art, edit permissio
     '../src/data/patchNotesHistory.ts'
   );
   assert.ok(
-    Array.isArray(BUILT_IN_PATCH_NOTES) && BUILT_IN_PATCH_NOTES.length >= 11,
-    'Should include built-in release history v1.0 through v2.0'
+    Array.isArray(BUILT_IN_PATCH_NOTES) && BUILT_IN_PATCH_NOTES.length >= 12,
+    'Should include built-in release history v1.0 through v2.1'
   );
-  assert.equal(BUILT_IN_PATCH_NOTES[0].version, 'v2.0');
+  assert.equal(BUILT_IN_PATCH_NOTES[0].version, 'v2.1');
 
   const initPatchRes = await fetch(`${baseUrl}/api/patch-notes`);
   assert.equal(initPatchRes.status, 200);
@@ -1240,4 +1240,213 @@ test('Astral Radiance Music API — accounts, uploads, cover art, edit permissio
   const publicAvatarsAfterRemoveRes = await fetch(`${baseUrl}/api/users/avatars`);
   const { avatars: publicAvatars2 } = await publicAvatarsAfterRemoveRes.json();
   assert.equal('alice star ✨' in publicAvatars2, false);
+
+  // 16. v2.1 Stargazer Profiles, Cloud Favourites, Track Lyrics, Global Stream Hub & Utilities
+  const {
+    parseLyrics,
+    findActiveLyricIndex,
+    buildDeepLinkUrl,
+    parseDeepLinkSearch,
+  } = await import('../src/utils/lyricsAndShare.ts');
+  const { computeStargazerStatsAndBadges } = await import(
+    '../src/utils/cosmicBadges.ts'
+  );
+  const { detectDuplicateTracks } = await import(
+    '../src/utils/audioCompressor.ts'
+  );
+
+  // 16a. .LRC timestamped & plain lyrics parser + active line lookup
+  const parsedSynced = parseLyrics(
+    '[ti:Nebula]\n[00:05.50] First starlight\n[00:12.00][00:24.25] Chorus in orbit'
+  );
+  assert.equal(parsedSynced.isSynced, true);
+  assert.equal(parsedSynced.lines.length, 3);
+  assert.equal(parsedSynced.lines[0].timeSec, 5.5);
+  assert.equal(parsedSynced.lines[2].timeSec, 24.25);
+  assert.equal(findActiveLyricIndex(parsedSynced.lines, 4.0), -1);
+  assert.equal(findActiveLyricIndex(parsedSynced.lines, 6.0), 0);
+  assert.equal(findActiveLyricIndex(parsedSynced.lines, 25.0), 2);
+
+  // 16b. Deep-Link URL builder & parser
+  const builtShare = buildDeepLinkUrl(
+    { trackId: 'trk-99', timeSec: 42.8, username: '@alice' },
+    'https://astralradiance.github.io/Music/'
+  );
+  const parsedDeep = parseDeepLinkSearch(new URL(builtShare).search);
+  assert.ok(parsedDeep);
+  assert.equal(parsedDeep.trackId, 'trk-99');
+  assert.equal(parsedDeep.timeSec, 42);
+  assert.equal(parsedDeep.username, 'alice');
+
+  // 16c. Duplicate Song Detector
+  const dupMatches = detectDuplicateTracks(
+    { title: 'Aurora Overture (Official Audio)', artist: 'Nova', durationSec: 60 },
+    [
+      {
+        id: 't1',
+        title: 'Aurora Overture',
+        artist: 'Nova',
+        fileName: 'aurora.mp3',
+        duration: 60,
+        uploaderUsername: 'nova',
+      },
+    ]
+  );
+  assert.equal(dupMatches.length, 1);
+  assert.equal(dupMatches[0].trackId, 't1');
+
+  // 16d. Stargazer Profile Bio & Pinned Song + Cloud Favourites Sync
+  const profileUpdateRes = await fetch(`${baseUrl}/api/auth/profile`, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${alice.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      bio: 'Synthwave explorer across Andromeda.',
+      pinnedTrackId: 'track-star-1',
+    }),
+  });
+  assert.equal(profileUpdateRes.status, 200);
+  const { user: updatedAliceProfile } = await profileUpdateRes.json();
+  assert.equal(updatedAliceProfile.bio, 'Synthwave explorer across Andromeda.');
+  assert.equal(updatedAliceProfile.pinnedTrackId, 'track-star-1');
+
+  const syncFavsRes = await fetch(`${baseUrl}/api/auth/favourites`, {
+    method: 'PUT',
+    headers: {
+      Authorization: `Bearer ${alice.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ favouriteTrackIds: ['fav-1', 'fav-2', 'fav-1'] }),
+  });
+  assert.equal(syncFavsRes.status, 200);
+  const { favouriteTrackIds: syncedFavs } = await syncFavsRes.json();
+  assert.deepEqual(syncedFavs, ['fav-1', 'fav-2']);
+
+  const pubProfilesRes = await fetch(`${baseUrl}/api/users/profiles`);
+  assert.equal(pubProfilesRes.status, 200);
+  const { profiles: pubProfiles } = await pubProfilesRes.json();
+  const alicePub = pubProfiles.find((p) => p.id === alice.user.id);
+  assert.ok(alicePub);
+  assert.equal(alicePub.bio, 'Synthwave explorer across Andromeda.');
+  assert.equal(alicePub.pinnedTrackId, 'track-star-1');
+
+  // 16e. Track Upload & Update with Lyrics + Unlockable Cosmic Badges
+  const lyricUploadForm = new FormData();
+  lyricUploadForm.append('title', 'Celestial Karaoke');
+  lyricUploadForm.append('artist', 'Alice Star');
+  lyricUploadForm.append('genre', 'Cosmic Synthwave');
+  lyricUploadForm.append('lyrics', '[00:01.00] Singing among nebulae');
+  lyricUploadForm.append('duration', '18');
+  lyricUploadForm.append(
+    'audio',
+    new Blob([new Uint8Array([0xff, 0xfb, 0x90, 0x64])], { type: 'audio/mpeg' }),
+    'karaoke.mp3'
+  );
+  const lyricTrackRes = await fetch(`${baseUrl}/api/tracks`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${alice.token}` },
+    body: lyricUploadForm,
+  });
+  assert.equal(lyricTrackRes.status, 201);
+  const { track: lyricTrack } = await lyricTrackRes.json();
+  assert.equal(lyricTrack.lyrics, '[00:01.00] Singing among nebulae');
+
+  const badgeCheck = computeStargazerStatsAndBadges({
+    username: alice.user.username,
+    tracks: [lyricTrack],
+    playlists: [],
+    communityPosts: [],
+    musicRequests: [],
+    profile: { bio: alicePub.bio, pinnedTrackId: alicePub.pinnedTrackId },
+  });
+  assert.ok(
+    badgeCheck.badges.some((b) => b.id === 'first-transmission'),
+    'Should unlock First Transmission'
+  );
+  assert.ok(
+    badgeCheck.badges.some((b) => b.id === 'lyric-scribe'),
+    'Should unlock Lyric Scribe'
+  );
+  assert.ok(
+    badgeCheck.badges.some((b) => b.id === 'signature-star'),
+    'Should unlock Signature Star'
+  );
+
+  // 16f. Global Stream Hub: Presence Heartbeat, Live Chat, Reactions & Democracy Vote Promotion
+  const hbRes = await fetch(`${baseUrl}/api/stream/heartbeat`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${alice.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ clientId: 'sg-test-alice', tunedIn: true }),
+  });
+  assert.equal(hbRes.status, 200);
+  const { hub: hubAfterHb } = await hbRes.json();
+  assert.equal(hubAfterHb.activeListeners.length, 1);
+  assert.equal(hubAfterHb.activeListeners[0].tunedIn, true);
+
+  const chatRes = await fetch(`${baseUrl}/api/stream/chat`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${alice.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      clientId: 'sg-test-alice',
+      body: 'Loving this cosmic synthwave set!',
+    }),
+  });
+  assert.equal(chatRes.status, 201);
+  const { hub: hubAfterChat } = await chatRes.json();
+  assert.equal(hubAfterChat.chatMessages.length, 1);
+  assert.equal(
+    hubAfterChat.chatMessages[0].body,
+    'Loving this cosmic synthwave set!'
+  );
+
+  const rxnRes = await fetch(`${baseUrl}/api/stream/reaction`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      clientId: 'sg-test-alice',
+      emoji: '🪐',
+      username: 'Alice',
+    }),
+  });
+  assert.equal(rxnRes.status, 200);
+  const { hub: hubAfterRxn } = await rxnRes.json();
+  assert.equal(hubAfterRxn.recentReactions.length, 1);
+  assert.equal(hubAfterRxn.recentReactions[0].emoji, '🪐');
+
+  // Democracy Vote + Auto-Promote Winner
+  const voteRes = await fetch(`${baseUrl}/api/stream/vote`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      clientId: 'sg-test-alice',
+      roundKey: 'round:7:track-a',
+      trackId: lyricTrack.id,
+    }),
+  });
+  assert.equal(voteRes.status, 200);
+  const { hub: hubAfterVote } = await voteRes.json();
+  assert.equal(hubAfterVote.nextSongVotes['sg-test-alice'], lyricTrack.id);
+
+  const promoteRes = await fetch(`${baseUrl}/api/stream/promote-winner`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      roundKey: 'round:7:track-a',
+      currentTrackId: 'track-a',
+      currentStartedAtMs: 777000,
+      candidateIds: ['track-b', lyricTrack.id],
+    }),
+  });
+  assert.equal(promoteRes.status, 200);
+  const { hub: hubAfterPromote } = await promoteRes.json();
+  assert.deepEqual(hubAfterPromote.queueTrackIds, ['track-a', lyricTrack.id]);
+  assert.equal(hubAfterPromote.updatedBy, 'Community Vote');
 });

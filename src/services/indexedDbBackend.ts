@@ -7,16 +7,22 @@ import {
   CreateMusicRequestInput,
   CreatePatchNoteInput,
   CreatePlaylistInput,
+  GlobalStreamChatMessage,
+  GlobalStreamHubState,
+  GlobalStreamListenerPresence,
   GlobalStreamQueueState,
+  GlobalStreamReaction,
   MusicBackend,
   MusicRequest,
   PatchNoteEntry,
   Playlist,
+  PublicUserProfile,
   SemiPlaylist,
   Track,
   UpdatePlaylistInput,
   UpdateProfilePictureInput,
   UpdateTrackInput,
+  UpdateUserProfileInput,
   UploadTrackInput,
   User,
   VoteValue,
@@ -40,6 +46,16 @@ const DB_VERSION = 2;
 const SESSION_KEY = 'astral_local_session_v1';
 const LOCAL_PATCH_NOTES_KEY = 'astral_local_patch_notes_v1';
 const LOCAL_GLOBAL_QUEUE_KEY = 'astral_local_global_queue_v1';
+const LOCAL_GLOBAL_HUB_KEY = 'astral_local_global_hub_v1';
+
+interface LocalStoredGlobalHub {
+  chatMessages: GlobalStreamChatMessage[];
+  recentReactions: GlobalStreamReaction[];
+  activeListeners: GlobalStreamListenerPresence[];
+  voteRoundKey: string;
+  nextSongVotes: Record<string, string>;
+  lockedRoundKey: string;
+}
 
 interface StoredUser extends User {
   usernameLower: string;
@@ -56,6 +72,7 @@ interface StoredTrack {
   genre: string;
   subGenres?: string[];
   description: string;
+  lyrics?: string;
   uploaderId: string;
   uploaderUsername: string;
   allowedEditors?: string[];
@@ -148,6 +165,13 @@ export class IndexedDbBackend implements MusicBackend {
       id: u.id,
       username: u.username,
       ...(avatarUrl ? { avatarUrl } : {}),
+      bio: typeof u.bio === 'string' ? u.bio : '',
+      ...(typeof u.pinnedTrackId === 'string' && u.pinnedTrackId
+        ? { pinnedTrackId: u.pinnedTrackId }
+        : {}),
+      favouriteTrackIds: Array.isArray(u.favouriteTrackIds)
+        ? u.favouriteTrackIds
+        : [],
       createdAt: u.createdAt,
     };
   }
@@ -530,6 +554,106 @@ export class IndexedDbBackend implements MusicBackend {
     return out;
   }
 
+  async updateUserProfile(input: UpdateUserProfileInput): Promise<User> {
+    const session = await this.getCurrentSession();
+    if (!session) throw new Error('Please sign in to update your profile.');
+
+    const db = await this.openDb();
+    const updatedUser = await new Promise<StoredUser>((resolve, reject) => {
+      const tx = db.transaction('users', 'readwrite');
+      const store = tx.objectStore('users');
+      const req = store.get(session.user.id);
+      req.onsuccess = () => {
+        const rec = req.result as StoredUser | undefined;
+        if (!rec) {
+          reject(new Error('Account not found.'));
+          return;
+        }
+        if (typeof input.bio === 'string') {
+          rec.bio = input.bio.trim().slice(0, 400);
+        }
+        if (input.clearPinnedTrack || input.pinnedTrackId === null) {
+          rec.pinnedTrackId = undefined;
+        } else if (typeof input.pinnedTrackId === 'string') {
+          rec.pinnedTrackId = input.pinnedTrackId.trim() || undefined;
+        }
+        store.put(rec);
+        tx.oncomplete = () => resolve(rec);
+      };
+      req.onerror = () => reject(req.error);
+    });
+
+    const serialized = this.serializeStoredUser(updatedUser);
+    localStorage.setItem(
+      SESSION_KEY,
+      JSON.stringify({ token: session.token, user: serialized })
+    );
+    return serialized;
+  }
+
+  async syncUserFavourites(favouriteTrackIds: string[]): Promise<string[]> {
+    const session = await this.getCurrentSession();
+    if (!session) return favouriteTrackIds;
+
+    const cleanIds = Array.from(
+      new Set((favouriteTrackIds || []).map((id) => String(id).trim()).filter(Boolean))
+    ).slice(0, 1000);
+
+    const db = await this.openDb();
+    const updatedUser = await new Promise<StoredUser>((resolve, reject) => {
+      const tx = db.transaction('users', 'readwrite');
+      const store = tx.objectStore('users');
+      const req = store.get(session.user.id);
+      req.onsuccess = () => {
+        const rec = req.result as StoredUser | undefined;
+        if (!rec) {
+          reject(new Error('Account not found.'));
+          return;
+        }
+        rec.favouriteTrackIds = cleanIds;
+        store.put(rec);
+        tx.oncomplete = () => resolve(rec);
+      };
+      req.onerror = () => reject(req.error);
+    });
+
+    const serialized = this.serializeStoredUser(updatedUser);
+    localStorage.setItem(
+      SESSION_KEY,
+      JSON.stringify({ token: session.token, user: serialized })
+    );
+    return cleanIds;
+  }
+
+  async listPublicUserProfiles(): Promise<PublicUserProfile[]> {
+    await this.ensureSeeded();
+    const db = await this.openDb();
+    const rawUsers = await new Promise<StoredUser[]>((resolve, reject) => {
+      const tx = db.transaction('users', 'readonly');
+      const req = tx.objectStore('users').getAll();
+      req.onsuccess = () => resolve((req.result || []) as StoredUser[]);
+      req.onerror = () => reject(req.error);
+    });
+    return rawUsers
+      .sort(
+        (a, b) =>
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      )
+      .map((u) => {
+        const avatarUrl = this.resolveStoredUserAvatar(u);
+        return {
+          id: u.id,
+          username: u.username,
+          ...(avatarUrl ? { avatarUrl } : {}),
+          bio: typeof u.bio === 'string' ? u.bio : '',
+          ...(typeof u.pinnedTrackId === 'string' && u.pinnedTrackId
+            ? { pinnedTrackId: u.pinnedTrackId }
+            : {}),
+          createdAt: u.createdAt,
+        };
+      });
+  }
+
   private hydrateTrack(rec: StoredTrack, currentUserId: string | null): Track {
     let urls = this.objectUrlCache.get(rec.id);
     if (!urls) {
@@ -558,6 +682,7 @@ export class IndexedDbBackend implements MusicBackend {
       genre: rec.genre,
       subGenres: normalizeSubGenres(rec.subGenres),
       description: rec.description,
+      lyrics: rec.lyrics || undefined,
       uploaderId: rec.uploaderId,
       uploaderUsername: rec.uploaderUsername,
       allowedEditors: rec.allowedEditors || [],
@@ -651,6 +776,7 @@ export class IndexedDbBackend implements MusicBackend {
       genre: input.genre.trim() || 'Cosmic',
       subGenres: normalizeSubGenres(input.subGenres),
       description: input.description.trim(),
+      lyrics: typeof input.lyrics === 'string' ? input.lyrics : '',
       uploaderId: session.user.id,
       uploaderUsername: session.user.username,
       allowedEditors: normalizeEditorUsernames(input.allowedEditors || []),
@@ -765,6 +891,9 @@ export class IndexedDbBackend implements MusicBackend {
         }
         if (typeof input.description === 'string') {
           rec.description = input.description.trim();
+        }
+        if (typeof input.lyrics === 'string') {
+          rec.lyrics = input.lyrics;
         }
         if (incomingAudioBlob && input.audioFile) {
           rec.audioBlob = incomingAudioBlob;
@@ -2053,5 +2182,265 @@ export class IndexedDbBackend implements MusicBackend {
     };
     localStorage.setItem(LOCAL_GLOBAL_QUEUE_KEY, JSON.stringify(nextState));
     return nextState;
+  }
+
+  private readLocalGlobalHub(): LocalStoredGlobalHub {
+    try {
+      const raw = localStorage.getItem(LOCAL_GLOBAL_HUB_KEY);
+      if (!raw) {
+        return {
+          chatMessages: [],
+          recentReactions: [],
+          activeListeners: [],
+          voteRoundKey: '',
+          nextSongVotes: {},
+          lockedRoundKey: '',
+        };
+      }
+      const parsed = JSON.parse(raw) as Partial<LocalStoredGlobalHub>;
+      return {
+        chatMessages: Array.isArray(parsed.chatMessages) ? parsed.chatMessages : [],
+        recentReactions: Array.isArray(parsed.recentReactions)
+          ? parsed.recentReactions
+          : [],
+        activeListeners: Array.isArray(parsed.activeListeners)
+          ? parsed.activeListeners
+          : [],
+        voteRoundKey: String(parsed.voteRoundKey || ''),
+        nextSongVotes:
+          parsed.nextSongVotes && typeof parsed.nextSongVotes === 'object'
+            ? parsed.nextSongVotes
+            : {},
+        lockedRoundKey: String(parsed.lockedRoundKey || ''),
+      };
+    } catch {
+      return {
+        chatMessages: [],
+        recentReactions: [],
+        activeListeners: [],
+        voteRoundKey: '',
+        nextSongVotes: {},
+        lockedRoundKey: '',
+      };
+    }
+  }
+
+  private saveLocalGlobalHub(hub: LocalStoredGlobalHub) {
+    localStorage.setItem(LOCAL_GLOBAL_HUB_KEY, JSON.stringify(hub));
+  }
+
+  private async serializeLocalGlobalHub(): Promise<GlobalStreamHubState> {
+    const queue = await this.getGlobalStreamQueue();
+    const hub = this.readLocalGlobalHub();
+    const nowMs = Date.now();
+    const activeListeners = hub.activeListeners.filter(
+      (l) => l && Number(l.lastSeenMs || 0) >= nowMs - 30000
+    );
+    const recentReactions = hub.recentReactions.filter(
+      (r) => r && Number(r.createdAtMs || 0) >= nowMs - 25000
+    );
+    return {
+      ...queue,
+      chatMessages: hub.chatMessages,
+      recentReactions,
+      activeListeners,
+      voteRoundKey: hub.voteRoundKey,
+      nextSongVotes: { ...hub.nextSongVotes },
+      lockedRoundKey: hub.lockedRoundKey,
+    };
+  }
+
+  async getGlobalStreamHub(): Promise<GlobalStreamHubState> {
+    return this.serializeLocalGlobalHub();
+  }
+
+  async heartbeatGlobalStreamListener(input: {
+    clientId: string;
+    username?: string | null;
+    avatarUrl?: string | null;
+    tunedIn: boolean;
+    leaving?: boolean;
+  }): Promise<GlobalStreamHubState> {
+    const cleanClient = String(input.clientId || '').trim();
+    if (!cleanClient) return this.serializeLocalGlobalHub();
+    const hub = this.readLocalGlobalHub();
+    const nowMs = Date.now();
+    hub.activeListeners = hub.activeListeners.filter(
+      (l) =>
+        l &&
+        Number(l.lastSeenMs || 0) >= nowMs - 30000 &&
+        l.clientId !== cleanClient
+    );
+    if (!input.leaving) {
+      hub.activeListeners.unshift({
+        clientId: cleanClient,
+        ...(input.username?.trim() ? { username: input.username.trim() } : {}),
+        ...(input.avatarUrl?.trim() ? { avatarUrl: input.avatarUrl.trim() } : {}),
+        tunedIn: Boolean(input.tunedIn),
+        lastSeenMs: nowMs,
+      });
+      hub.activeListeners = hub.activeListeners.slice(0, 120);
+    }
+    this.saveLocalGlobalHub(hub);
+    return this.serializeLocalGlobalHub();
+  }
+
+  async postGlobalStreamChat(input: {
+    clientId: string;
+    body: string;
+    guestName?: string;
+  }): Promise<GlobalStreamHubState> {
+    const cleanBody = String(input.body || '').trim().slice(0, 280);
+    if (!cleanBody) throw new Error('Chat message cannot be empty.');
+    const session = await this.getCurrentSession();
+    const cleanClient = String(input.clientId || 'anon').trim().slice(0, 32);
+    const authorUsername =
+      session?.user.username ||
+      String(input.guestName || '').trim().slice(0, 24) ||
+      'Stargazer';
+
+    const hub = this.readLocalGlobalHub();
+    const msg: GlobalStreamChatMessage = {
+      id: `gmsg-${generateRandomHex(6)}`,
+      authorId: session ? session.user.id : `guest:${cleanClient}`,
+      authorUsername,
+      ...(session?.user.avatarUrl ? { avatarUrl: session.user.avatarUrl } : {}),
+      isGuest: !session,
+      body: cleanBody,
+      createdAt: new Date().toISOString(),
+    };
+    hub.chatMessages = [...hub.chatMessages, msg].slice(-80);
+    this.saveLocalGlobalHub(hub);
+    return this.serializeLocalGlobalHub();
+  }
+
+  async deleteGlobalStreamChatMessage(
+    messageId: string | null,
+    options?: { devPasscode?: string; clearAll?: boolean }
+  ): Promise<GlobalStreamHubState> {
+    const session = await this.getCurrentSession();
+    const isDev = options?.devPasscode
+      ? await verifyDeveloperPasscode(options.devPasscode)
+      : false;
+    const hub = this.readLocalGlobalHub();
+
+    if (options?.clearAll) {
+      if (!isDev) {
+        throw new Error('Developer Mode required to clear Global Stream chat.');
+      }
+      hub.chatMessages = [];
+      this.saveLocalGlobalHub(hub);
+      return this.serializeLocalGlobalHub();
+    }
+
+    const cleanId = String(messageId || '').trim();
+    hub.chatMessages = hub.chatMessages.filter((m) => {
+      if (m.id !== cleanId) return true;
+      if (isDev || (session?.user && m.authorId === session.user.id)) return false;
+      return true;
+    });
+    this.saveLocalGlobalHub(hub);
+    return this.serializeLocalGlobalHub();
+  }
+
+  async sendGlobalStreamReaction(input: {
+    clientId: string;
+    emoji: string;
+    username?: string | null;
+  }): Promise<GlobalStreamHubState> {
+    const emoji = String(input.emoji || '✨').trim().slice(0, 8) || '✨';
+    const nowMs = Date.now();
+    const hub = this.readLocalGlobalHub();
+    const username = input.username?.trim().slice(0, 24) || undefined;
+    hub.recentReactions = [
+      ...hub.recentReactions.filter(
+        (r) => r && Number(r.createdAtMs || 0) >= nowMs - 25000
+      ),
+      {
+        id: `rxn-${generateRandomHex(5)}`,
+        emoji,
+        ...(username ? { username } : {}),
+        createdAtMs: nowMs,
+      },
+    ].slice(-40);
+    this.saveLocalGlobalHub(hub);
+    return this.serializeLocalGlobalHub();
+  }
+
+  async voteGlobalStreamNextSong(input: {
+    clientId: string;
+    roundKey: string;
+    trackId: string;
+  }): Promise<GlobalStreamHubState> {
+    const cleanClient = String(input.clientId || '').trim().slice(0, 64);
+    const cleanRound = String(input.roundKey || '').trim().slice(0, 140);
+    const cleanTrack = String(input.trackId || '').trim();
+    if (!cleanClient || !cleanRound) {
+      return this.serializeLocalGlobalHub();
+    }
+    const hub = this.readLocalGlobalHub();
+    if (hub.voteRoundKey !== cleanRound) {
+      hub.voteRoundKey = cleanRound;
+      hub.nextSongVotes = {};
+    }
+    if (!cleanTrack || hub.nextSongVotes[cleanClient] === cleanTrack) {
+      delete hub.nextSongVotes[cleanClient];
+    } else {
+      hub.nextSongVotes[cleanClient] = cleanTrack;
+    }
+    this.saveLocalGlobalHub(hub);
+    return this.serializeLocalGlobalHub();
+  }
+
+  async promoteGlobalStreamDemocracyWinner(input: {
+    roundKey: string;
+    currentTrackId: string;
+    currentStartedAtMs: number;
+    candidateIds: string[];
+  }): Promise<GlobalStreamHubState> {
+    const cleanRound = String(input.roundKey || '').trim();
+    const cleanCurrentId = String(input.currentTrackId || '').trim();
+    const candidates = Array.isArray(input.candidateIds)
+      ? input.candidateIds.map((c) => String(c || '').trim()).filter(Boolean)
+      : [];
+    const hub = this.readLocalGlobalHub();
+
+    if (
+      !cleanRound ||
+      hub.lockedRoundKey === cleanRound ||
+      hub.voteRoundKey !== cleanRound
+    ) {
+      return this.serializeLocalGlobalHub();
+    }
+
+    let bestId = '';
+    let bestCount = 0;
+    for (const cid of candidates) {
+      const cnt = Object.values(hub.nextSongVotes).filter((v) => v === cid).length;
+      if (cnt > bestCount) {
+        bestCount = cnt;
+        bestId = cid;
+      }
+    }
+
+    if (bestCount > 0 && bestId && cleanCurrentId) {
+      const nextQueueState: GlobalStreamQueueState = {
+        queueTrackIds: [cleanCurrentId, bestId],
+        startedAtMs: Math.max(
+          0,
+          Math.round(Number(input.currentStartedAtMs) || Date.now())
+        ),
+        updatedBy: 'Community Vote',
+        updatedAt: new Date().toISOString(),
+      };
+      localStorage.setItem(
+        LOCAL_GLOBAL_QUEUE_KEY,
+        JSON.stringify(nextQueueState)
+      );
+      hub.lockedRoundKey = cleanRound;
+      this.saveLocalGlobalHub(hub);
+    }
+
+    return this.serializeLocalGlobalHub();
   }
 }
