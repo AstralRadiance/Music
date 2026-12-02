@@ -940,4 +940,75 @@ test('Astral Radiance Music API — accounts, uploads, cover art, edit permissio
     .digest('hex');
   assert.equal(verifyDevPasscodeServer(testSecret, testHash, testSalt), true);
   assert.equal(verifyDevPasscodeServer('wrong', testHash, testSalt), false);
+
+  // 13. Patch Notes API (public read, Developer-protected publish & delete) + Built-in Patch Notes
+  const { BUILT_IN_PATCH_NOTES } = await import(
+    '../src/data/patchNotesHistory.ts'
+  );
+  assert.ok(
+    Array.isArray(BUILT_IN_PATCH_NOTES) && BUILT_IN_PATCH_NOTES.length >= 9,
+    'Should include built-in release history v1.0 through v1.8'
+  );
+  assert.equal(BUILT_IN_PATCH_NOTES[0].version, 'v1.8');
+
+  const initPatchRes = await fetch(`${baseUrl}/api/patch-notes`);
+  assert.equal(initPatchRes.status, 200);
+  const initPatchData = await initPatchRes.json();
+  assert.deepEqual(initPatchData.patchNotes, []);
+
+  // Unauthorized publish rejected with 403
+  const unauthPatchRes = await fetch(`${baseUrl}/api/patch-notes`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      version: 'v1.9',
+      title: 'Unauthorized Release',
+      summary: 'Should fail',
+      changes: [{ category: 'feature', text: 'Nope' }],
+    }),
+  });
+  assert.equal(unauthPatchRes.status, 403);
+
+  // Authorized Developer publish succeeds
+  const createPatchRes = await fetch(`${baseUrl}/api/patch-notes`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Dev-Passcode': unitTestDevSecret,
+    },
+    body: JSON.stringify({
+      version: 'v1.9',
+      title: 'Supernova Acoustics Update',
+      summary: 'Adds extra celestial reverb options.',
+      highlights: ['Celestial Reverb', 'Studio Polish'],
+      changes: [
+        { category: 'feature', text: 'Added Supernova reverb toggle.' },
+        { category: 'improvement', text: 'Smoother artist pill transitions.' },
+      ],
+      authorUsername: 'Astral Dev',
+    }),
+  });
+  assert.equal(createPatchRes.status, 201);
+  const { patchNote: createdNote } = await createPatchRes.json();
+  assert.equal(createdNote.version, 'v1.9');
+  assert.equal(createdNote.changes.length, 2);
+
+  const afterCreatePatchRes = await fetch(`${baseUrl}/api/patch-notes`);
+  const afterCreatePatchData = await afterCreatePatchRes.json();
+  assert.equal(afterCreatePatchData.patchNotes.length, 1);
+  assert.equal(afterCreatePatchData.patchNotes[0].id, createdNote.id);
+
+  // Delete custom patch note as Developer
+  const delPatchRes = await fetch(
+    `${baseUrl}/api/patch-notes/${createdNote.id}`,
+    {
+      method: 'DELETE',
+      headers: { 'X-Dev-Passcode': unitTestDevSecret },
+    }
+  );
+  assert.equal(delPatchRes.status, 200);
+
+  const afterDelPatchRes = await fetch(`${baseUrl}/api/patch-notes`);
+  const afterDelPatchData = await afterDelPatchRes.json();
+  assert.equal(afterDelPatchData.patchNotes.length, 0);
 });

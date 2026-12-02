@@ -7,9 +7,13 @@ import {
   CommunityPost,
   CreateCommunityPostInput,
   CreateMusicRequestInput,
+  CreatePatchNoteInput,
   CreatePlaylistInput,
   MusicBackend,
   MusicRequest,
+  PatchNoteCategory,
+  PatchNoteChangeItem,
+  PatchNoteEntry,
   Playlist,
   SemiPlaylist,
   Track,
@@ -19,6 +23,7 @@ import {
   User,
   VoteValue,
 } from '../types';
+import { BUILT_IN_PATCH_NOTES } from '../data/patchNotesHistory';
 import { generateRandomHex } from '../config/security';
 import {
   normalizeEditorUsernames,
@@ -949,5 +954,82 @@ export class SupabaseBackend implements MusicBackend {
     });
     if (error) throw new Error(error.message);
     return data as BackendStorageStats;
+  }
+
+  private mapPatchNoteRow(row: Record<string, unknown>): PatchNoteEntry {
+    const rawChanges = Array.isArray(row.changes) ? row.changes : [];
+    const changes: PatchNoteChangeItem[] = rawChanges
+      .map((item) => {
+        const obj = (item || {}) as Record<string, unknown>;
+        const cat = String(obj.category || 'feature');
+        const category: PatchNoteCategory =
+          cat === 'feature' ||
+          cat === 'improvement' ||
+          cat === 'cloud' ||
+          cat === 'developer'
+            ? cat
+            : 'feature';
+        return {
+          category,
+          text: String(obj.text || '').trim(),
+        };
+      })
+      .filter((item) => item.text.length > 0);
+
+    return {
+      id: String(row.id),
+      version: String(row.version || ''),
+      title: String(row.title || ''),
+      summary: String(row.summary || ''),
+      highlights: Array.isArray(row.highlights)
+        ? row.highlights.map((h) => String(h)).filter(Boolean)
+        : [],
+      changes,
+      authorUsername: String(row.author_username || 'Developer'),
+      releasedAt: String(row.released_at || new Date().toISOString()),
+    };
+  }
+
+  async listPatchNotes(): Promise<PatchNoteEntry[]> {
+    const { data, error } = await this.client
+      .from('patch_notes')
+      .select('*')
+      .order('released_at', { ascending: false });
+
+    if (error) {
+      return [...BUILT_IN_PATCH_NOTES];
+    }
+
+    const custom = Array.isArray(data)
+      ? data.map((row) => this.mapPatchNoteRow(row as Record<string, unknown>))
+      : [];
+    return [...custom, ...BUILT_IN_PATCH_NOTES];
+  }
+
+  async createPatchNote(
+    input: CreatePatchNoteInput,
+    devPasscode: string
+  ): Promise<PatchNoteEntry> {
+    const session = this.getStoredSession();
+    const { data, error } = await this.client.rpc('create_patch_note_as_dev', {
+      p_dev_passcode: devPasscode,
+      p_version: input.version.trim(),
+      p_title: input.title.trim(),
+      p_summary: input.summary.trim(),
+      p_highlights: (input.highlights || []).map((h) => h.trim()).filter(Boolean),
+      p_changes: input.changes,
+      p_author_username:
+        input.authorUsername?.trim() || session?.user.username || 'Developer',
+    });
+    if (error) throw new Error(error.message);
+    return this.mapPatchNoteRow(data as Record<string, unknown>);
+  }
+
+  async deletePatchNote(noteId: string, devPasscode: string): Promise<void> {
+    const { error } = await this.client.rpc('delete_patch_note_as_dev', {
+      p_note_id: noteId,
+      p_dev_passcode: devPasscode,
+    });
+    if (error) throw new Error(error.message);
   }
 }

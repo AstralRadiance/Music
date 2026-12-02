@@ -1239,4 +1239,99 @@ $$;
 
 grant execute on function public.delete_registered_user_as_dev(uuid, text) to anon, authenticated;
 
+-- Patch Notes Table & Developer RPCs
+create table if not exists public.patch_notes (
+  id uuid primary key default gen_random_uuid(),
+  version text not null,
+  title text not null,
+  summary text not null default '',
+  highlights text[] not null default '{}',
+  changes jsonb not null default '[]'::jsonb,
+  author_username text not null default 'Developer',
+  released_at timestamptz not null default now()
+);
+
+alter table public.patch_notes enable row level security;
+
+drop policy if exists "Public can read patch notes" on public.patch_notes;
+create policy "Public can read patch notes"
+  on public.patch_notes for select
+  using (true);
+
+create or replace function public.create_patch_note_as_dev(
+  p_dev_passcode text,
+  p_version text,
+  p_title text,
+  p_summary text default '',
+  p_highlights text[] default '{}',
+  p_changes jsonb default '[]'::jsonb,
+  p_author_username text default 'Developer'
+)
+returns public.patch_notes
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_dev_salt constant text := '04803f7afd880d2c9b708b9bd831e00a';
+  v_dev_hash constant text := 'dac49a7ec9daec469e5a5a9c23a4d78e49edc42eb375356ef3a3e78b6346d9d0';
+  v_note public.patch_notes;
+begin
+  if p_dev_passcode is null or btrim(p_dev_passcode) = '' or
+     encode(digest(v_dev_salt || ':' || btrim(p_dev_passcode), 'sha256'), 'hex') <> v_dev_hash then
+    raise exception 'Developer Mode passcode required to publish patch notes';
+  end if;
+
+  if btrim(coalesce(p_version, '')) = '' or btrim(coalesce(p_title, '')) = '' then
+    raise exception 'Version and title are required';
+  end if;
+
+  insert into public.patch_notes (
+    version, title, summary, highlights, changes, author_username
+  )
+  values (
+    btrim(p_version),
+    btrim(p_title),
+    btrim(coalesce(p_summary, '')),
+    coalesce(p_highlights, '{}'),
+    coalesce(p_changes, '[]'::jsonb),
+    coalesce(nullif(btrim(p_author_username), ''), 'Developer')
+  )
+  returning * into v_note;
+
+  return v_note;
+end;
+$$;
+
+create or replace function public.delete_patch_note_as_dev(
+  p_note_id uuid,
+  p_dev_passcode text
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_dev_salt constant text := '04803f7afd880d2c9b708b9bd831e00a';
+  v_dev_hash constant text := 'dac49a7ec9daec469e5a5a9c23a4d78e49edc42eb375356ef3a3e78b6346d9d0';
+begin
+  if p_dev_passcode is null or btrim(p_dev_passcode) = '' or
+     encode(digest(v_dev_salt || ':' || btrim(p_dev_passcode), 'sha256'), 'hex') <> v_dev_hash then
+    raise exception 'Developer Mode passcode required to delete patch notes';
+  end if;
+
+  delete from public.patch_notes where id = p_note_id;
+end;
+$$;
+
+grant execute on function public.create_patch_note_as_dev(
+  text, text, text, text, text[], jsonb, text
+) to anon, authenticated;
+
+grant execute on function public.delete_patch_note_as_dev(
+  uuid, text
+) to anon, authenticated;
+
+
 

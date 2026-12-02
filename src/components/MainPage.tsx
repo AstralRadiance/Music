@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Compass,
+  FileText,
   ListMusic,
   ListPlus,
   MessageSquare,
@@ -306,6 +307,32 @@ export const MainPage: React.FC<MainPageProps> = ({
                 {openRequestsCount === 1 ? 'request' : 'requests'} to fulfill
               </p>
             </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigateTab('patch-notes')}
+            className="galaxy-card col-span-2 flex items-center justify-between gap-3 rounded-2xl p-4 text-left transition hover:border-fuchsia-400/50"
+          >
+            <div className="flex items-center gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-fuchsia-500/20 text-fuchsia-300">
+                <FileText className="h-4 w-4" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="font-heading text-sm font-bold text-white sm:text-base">
+                    Patch Notes & Release Log
+                  </span>
+                  <span className="rounded-full border border-fuchsia-400/35 bg-fuchsia-500/15 px-2 py-0.5 text-[10px] font-bold text-fuchsia-200">
+                    v1.8 Live
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[11px] text-purple-200/75">
+                  Read everything added across every update of Astral Radiance
+                </p>
+              </div>
+            </div>
+            <ArrowRight className="h-4 w-4 shrink-0 text-fuchsia-300" />
           </button>
         </div>
       </div>

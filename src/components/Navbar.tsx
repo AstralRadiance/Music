@@ -3,6 +3,7 @@ import {
   ChevronDown,
   Compass,
   Disc3,
+  FileText,
   Home,
   ListMusic,
   ListPlus,
@@ -29,6 +30,7 @@ export type ActiveTab =
   | 'playlists'
   | 'community'
   | 'requests'
+  | 'patch-notes'
   | 'my-uploads';
 
 interface NavbarProps {
@@ -268,6 +270,19 @@ export const Navbar: React.FC<NavbarProps> = ({
             )}
           </button>
 
+          <button
+            type="button"
+            onClick={() => onTabChange('patch-notes')}
+            className={`flex shrink-0 items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition sm:text-sm ${
+              activeTab === 'patch-notes'
+                ? 'bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white shadow-sm shadow-purple-900/50'
+                : 'text-purple-200/75 hover:bg-purple-500/10 hover:text-white'
+            }`}
+          >
+            <FileText className="h-4 w-4 shrink-0 text-fuchsia-300" />
+            <span>Patch Notes</span>
+          </button>
+
           {currentUser && (
             <button
               type="button"
@@ -420,7 +435,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       onTabChange('discover');
                     }
                   }}
-                  placeholder="Quick search songs, #tags, @users..."
+                  placeholder="Quick search songs, artists, #tags..."
                   aria-label="Search music tracks"
                   className="w-full rounded-xl border border-purple-400/25 bg-[#0a0720] py-2 pl-8 pr-7 text-base text-purple-50 placeholder-purple-300/45 focus:border-sky-400 focus:outline-none sm:text-xs"
                 />
@@ -482,6 +497,23 @@ export const Navbar: React.FC<NavbarProps> = ({
                     </span>
                   </button>
                 )}
+
+                {/* 3b. Patch Notes / Changelog */}
+                <button
+                  type="button"
+                  onClick={() =>
+                    runMenuChoice(() => onTabChange('patch-notes'))
+                  }
+                  className="flex w-full items-center justify-between rounded-xl border border-purple-400/20 bg-[#140e35]/85 px-3.5 py-2.5 text-left text-xs font-semibold text-purple-100 transition hover:border-fuchsia-400/45 hover:bg-purple-500/20 hover:text-white"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <FileText className="h-4 w-4 shrink-0 text-fuchsia-300" />
+                    <span>Patch Notes & Changelog</span>
+                  </span>
+                  <span className="rounded-full bg-fuchsia-500/20 px-2 py-0.5 text-[10px] font-bold text-fuchsia-200">
+                    v1.8
+                  </span>
+                </button>
 
                 {/* 4. Developer Mode */}
                 <button

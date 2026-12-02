@@ -5,9 +5,11 @@ import {
   CommunityPost,
   CreateCommunityPostInput,
   CreateMusicRequestInput,
+  CreatePatchNoteInput,
   CreatePlaylistInput,
   MusicBackend,
   MusicRequest,
+  PatchNoteEntry,
   Playlist,
   SemiPlaylist,
   Track,
@@ -17,6 +19,7 @@ import {
   User,
   VoteValue,
 } from '../types';
+import { BUILT_IN_PATCH_NOTES } from '../data/patchNotesHistory';
 import {
   generateRandomHex,
   hashUserPassword,
@@ -32,6 +35,7 @@ import { normalizeSubGenres } from '../utils/genreTaxonomy';
 const DB_NAME = 'astral_radiance_music_db';
 const DB_VERSION = 2;
 const SESSION_KEY = 'astral_local_session_v1';
+const LOCAL_PATCH_NOTES_KEY = 'astral_local_patch_notes_v1';
 
 interface StoredUser extends User {
   usernameLower: string;
@@ -1835,5 +1839,71 @@ export class IndexedDbBackend implements MusicBackend {
       estimatedSongsRemaining: Math.floor(remainingBytes / (2.2 * 1024 * 1024)),
       quotaLabel: 'Browser Local IndexedDB Quota',
     };
+  }
+
+  private getStoredCustomPatchNotes(): PatchNoteEntry[] {
+    try {
+      const raw = localStorage.getItem(LOCAL_PATCH_NOTES_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as PatchNoteEntry[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private saveCustomPatchNotes(notes: PatchNoteEntry[]): void {
+    localStorage.setItem(LOCAL_PATCH_NOTES_KEY, JSON.stringify(notes));
+  }
+
+  async listPatchNotes(): Promise<PatchNoteEntry[]> {
+    const custom = this.getStoredCustomPatchNotes().sort((a, b) =>
+      b.releasedAt.localeCompare(a.releasedAt)
+    );
+    return [...custom, ...BUILT_IN_PATCH_NOTES];
+  }
+
+  async createPatchNote(
+    input: CreatePatchNoteInput,
+    devPasscode: string
+  ): Promise<PatchNoteEntry> {
+    const isDev = await verifyDeveloperPasscode(devPasscode);
+    if (!isDev) {
+      throw new Error('Developer Mode passcode required to publish patch notes.');
+    }
+    const version = input.version.trim();
+    const title = input.title.trim();
+    if (!version || !title) {
+      throw new Error('Version and title are required.');
+    }
+    const session = await this.getCurrentSession();
+    const note: PatchNoteEntry = {
+      id: `local-patch-${generateRandomHex(8)}`,
+      version,
+      title,
+      summary: input.summary.trim(),
+      highlights: (input.highlights || []).map((h) => h.trim()).filter(Boolean),
+      changes: input.changes
+        .map((c) => ({ category: c.category, text: c.text.trim() }))
+        .filter((c) => c.text.length > 0),
+      authorUsername:
+        input.authorUsername?.trim() || session?.user.username || 'Developer',
+      releasedAt: new Date().toISOString(),
+    };
+    const custom = this.getStoredCustomPatchNotes();
+    custom.unshift(note);
+    this.saveCustomPatchNotes(custom);
+    return note;
+  }
+
+  async deletePatchNote(noteId: string, devPasscode: string): Promise<void> {
+    const isDev = await verifyDeveloperPasscode(devPasscode);
+    if (!isDev) {
+      throw new Error('Developer Mode passcode required to delete patch notes.');
+    }
+    const custom = this.getStoredCustomPatchNotes().filter(
+      (n) => n.id !== noteId
+    );
+    this.saveCustomPatchNotes(custom);
   }
 }
