@@ -25,9 +25,12 @@ import {
   evaluateLowerRatePresetsForTrack,
   recompressExistingTrackAudio,
 } from '../utils/audioCompressor';
+import { GENRE_PRESETS, normalizeSubGenres } from '../utils/genreTaxonomy';
+import { SubGenreTagInput } from './SubGenreTagInput';
 
 interface EditTrackModalProps {
   track: Track | null;
+  allTracks?: Track[];
   currentUser: User | null;
   isDevMode: boolean;
   asDevMode: boolean;
@@ -40,21 +43,9 @@ interface EditTrackModalProps {
   ) => Promise<Track>;
 }
 
-const GENRE_PRESETS = [
-  'Cosmic Synthwave',
-  'Celestial Ambient',
-  'Lo-Fi Nebula',
-  'Electronic',
-  'Pop',
-  'Indie',
-  'Hip-Hop',
-  'Rock',
-  'Classical',
-  'Soundtrack',
-];
-
 export const EditTrackModal: React.FC<EditTrackModalProps> = ({
   track,
+  allTracks = [],
   currentUser,
   isDevMode,
   asDevMode,
@@ -64,6 +55,7 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
   const [title, setTitle] = useState('');
   const [artist, setArtist] = useState('');
   const [genre, setGenre] = useState('');
+  const [subGenres, setSubGenres] = useState<string[]>([]);
   const [description, setDescription] = useState('');
 
   // Song profile picture editing
@@ -101,6 +93,7 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
       setTitle(track.title);
       setArtist(track.artist);
       setGenre(track.genre || 'Cosmic');
+      setSubGenres(track.subGenres || []);
       setDescription(track.description || '');
       setAllowedEditors(track.allowedEditors || []);
       setAllowAnyoneToEdit(Boolean(track.allowAnyoneToEdit));
@@ -186,6 +179,7 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
       title: title.trim() || track.title,
       artist: artist.trim(),
       genre: genre.trim() || 'Cosmic',
+      subGenres: normalizeSubGenres(subGenres),
       description: description.trim(),
       coverFile,
       removeCover,
@@ -599,23 +593,30 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
 
           <div>
             <label className="mb-1.5 block text-xs font-semibold text-purple-100">
-              Genre / Cosmic Vibe
+              Primary Genre / Cosmic Vibe
             </label>
             <div className="mb-2 flex flex-wrap gap-1.5">
-              {GENRE_PRESETS.map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => setGenre(preset)}
-                  className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
-                    genre === preset
-                      ? 'border-sky-400/60 bg-sky-500/25 text-sky-100'
-                      : 'border-purple-400/20 bg-[#0c0824]/70 text-purple-200/75 hover:border-purple-300/40'
-                  }`}
-                >
-                  {preset}
-                </button>
-              ))}
+              {Array.from(
+                new Set([
+                  ...allTracks.map((t) => t.genre).filter(Boolean),
+                  ...GENRE_PRESETS,
+                ])
+              )
+                .slice(0, 14)
+                .map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setGenre(preset)}
+                    className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                      genre === preset
+                        ? 'border-sky-400/60 bg-sky-500/25 text-sky-100'
+                        : 'border-purple-400/20 bg-[#0c0824]/70 text-purple-200/75 hover:border-purple-300/40'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
             </div>
             <input
               type="text"
@@ -625,6 +626,14 @@ export const EditTrackModal: React.FC<EditTrackModalProps> = ({
               className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824] px-3.5 py-2 text-base text-white placeholder-purple-300/40 focus:border-sky-400 focus:outline-none sm:text-xs"
             />
           </div>
+
+          <SubGenreTagInput
+            genre={genre}
+            value={subGenres}
+            onChange={setSubGenres}
+            allTracks={allTracks}
+            disabled={isBusy}
+          />
 
           <div>
             <label className="mb-1 block text-xs font-semibold text-purple-100">

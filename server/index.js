@@ -62,6 +62,41 @@ function parseMaybeBool(val) {
   return undefined;
 }
 
+function normalizeSubGenresServer(raw, maxTags = 8) {
+  let candidates = [];
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === 'string') candidates.push(...item.split(','));
+    }
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    const maybeArr = parseMaybeJson(trimmed);
+    if (Array.isArray(maybeArr)) return normalizeSubGenresServer(maybeArr, maxTags);
+    candidates = trimmed.split(',');
+  } else {
+    return [];
+  }
+
+  const seen = new Set();
+  const out = [];
+  for (const c of candidates) {
+    const cleaned = String(c)
+      .trim()
+      .replace(/^#+/, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 32);
+    if (!cleaned) continue;
+    const lower = cleaned.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    out.push(cleaned);
+    if (out.length >= maxTags) break;
+  }
+  return out;
+}
+
 function normalizePlaylistStructureServer(rawSemiPlaylists, rawTrackIds) {
   const seenInSemi = new Set();
   const semiPlaylists = [];
@@ -254,6 +289,7 @@ function loadOrCreateDb() {
       title: 'Starlight Lullaby in Andromeda',
       artist: 'Celeste Moon',
       genre: 'Celestial Ambient',
+      subGenres: ['Space Ambient', 'Ethereal Pads', 'Stargazing'],
       description:
         'Dreamy violet nebula pads woven with crystalline starlight chimes drifting across the Andromeda spiral.',
       uploaderId: 'seed-user-celeste',
@@ -276,6 +312,7 @@ function loadOrCreateDb() {
       title: 'Midnight Orbit Over Neptune',
       artist: 'Orion Synth',
       genre: 'Cosmic Synthwave',
+      subGenres: ['Spacewave', 'Outrun', 'Arpeggio'],
       description:
         'Deep sapphire synth basslines and shimmering orbital arpeggios inspired by ice rings glittering at midnight.',
       uploaderId: 'seed-user-orion',
@@ -298,6 +335,7 @@ function loadOrCreateDb() {
       title: 'Whispers of the Violet Nebula',
       artist: 'Nova Dreamer',
       genre: 'Lo-Fi Nebula',
+      subGenres: ['Chillhop', 'Study Beats', 'Electric Keys'],
       description:
         'Warm floating electric keys and gentle cosmic dust harmonics for late-night stargazing sessions.',
       uploaderId: 'seed-user-nova',
@@ -327,6 +365,7 @@ function loadOrCreateDb() {
       title: s.title,
       artist: s.artist,
       genre: s.genre,
+      subGenres: s.subGenres || [],
       description: s.description,
       uploaderId: s.uploaderId,
       uploaderUsername: s.uploaderUsername,
@@ -450,6 +489,7 @@ export function createMusicApiApp() {
       title: rec.title,
       artist: rec.artist,
       genre: rec.genre,
+      subGenres: normalizeSubGenresServer(rec.subGenres),
       description: rec.description,
       uploaderId: rec.uploaderId,
       uploaderUsername: rec.uploaderUsername,
@@ -642,12 +682,14 @@ export function createMusicApiApp() {
       }
 
       const parsedEditors = normalizeEditors(parseMaybeJson(req.body?.allowedEditors));
+      const parsedSubGenres = normalizeSubGenresServer(req.body?.subGenres);
 
       const rec = {
         id: `track-${crypto.randomBytes(10).toString('hex')}`,
         title,
         artist: String(req.body?.artist || '').trim() || user.username,
         genre: String(req.body?.genre || '').trim() || 'Cosmic',
+        subGenres: parsedSubGenres,
         description: String(req.body?.description || '').trim(),
         uploaderId: user.id,
         uploaderUsername: user.username,
@@ -752,6 +794,9 @@ export function createMusicApiApp() {
     rec.title = cleanTitle;
     rec.artist = String(req.body?.artist ?? '').trim() || rec.uploaderUsername;
     rec.genre = String(req.body?.genre ?? '').trim() || 'Cosmic';
+    if (req.body?.subGenres !== undefined) {
+      rec.subGenres = normalizeSubGenresServer(req.body.subGenres);
+    }
     if (typeof req.body?.description === 'string') {
       rec.description = req.body.description.trim();
     }

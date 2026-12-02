@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Filter,
+  Hash,
   LayoutGrid,
   ListPlus,
   Music,
@@ -12,6 +13,7 @@ import {
   Shuffle,
   Sparkles,
   Star,
+  Tag,
   Upload,
   X,
   Zap,
@@ -45,6 +47,7 @@ import {
 } from './utils/galaxyStreamSync';
 import {
   canUserEditPlaylist,
+  canUserEditTrack,
   DefaultEditPermissionConfig,
   FilesPerRowOption,
   loadClientFavourites,
@@ -52,6 +55,10 @@ import {
   saveClientFavourites,
   saveFilesPerRow,
 } from './utils/clientFavourites';
+import {
+  normalizeSubGenres,
+  trackMatchesSubGenreFilter,
+} from './utils/genreTaxonomy';
 import { StarfieldCanvas } from './components/StarfieldCanvas';
 import { ActiveTab, Navbar } from './components/Navbar';
 import { HeroBanner } from './components/HeroBanner';
@@ -61,6 +68,10 @@ import { BatchUploadOptions, UploadModal } from './components/UploadModal';
 import { EditTrackModal } from './components/EditTrackModal';
 import { EditPermissionsModal } from './components/EditPermissionsModal';
 import { BulkPlaylistModal } from './components/BulkPlaylistModal';
+import {
+  BulkSubGenreModal,
+  BulkSubGenreMode,
+} from './components/BulkSubGenreModal';
 import { PlaylistView } from './components/PlaylistView';
 import { CommunityPage } from './components/CommunityPage';
 import { MusicRequestsPage } from './components/MusicRequestsPage';
@@ -124,13 +135,17 @@ export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<ActiveTab>('discover');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedGenre, setSelectedGenre] = useState<string>('All');
+  const [selectedSubGenres, setSelectedSubGenres] = useState<string[]>([]);
+  const [subGenreMatchMode, setSubGenreMatchMode] = useState<'any' | 'all'>('any');
+  const [onlyUntaggedSubGenres, setOnlyUntaggedSubGenres] = useState(false);
   const [uploaderFilter, setUploaderFilter] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<SortOption>('randomized');
 
-  // Multi-select state for batch adding tracks to playlists
+  // Multi-select state for batch adding tracks to playlists or sub-genre tags
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedTrackIds, setSelectedTrackIds] = useState<Set<string>>(new Set());
   const [bulkPlaylistModalOpen, setBulkPlaylistModalOpen] = useState(false);
+  const [bulkSubGenreModalOpen, setBulkSubGenreModalOpen] = useState(false);
 
   // Modals & Edit state
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -259,6 +274,9 @@ export const App: React.FC = () => {
   }, [
     searchQuery,
     selectedGenre,
+    selectedSubGenres,
+    subGenreMatchMode,
+    onlyUntaggedSubGenres,
     uploaderFilter,
     onlyFavouritesFilter,
     activeTab,
@@ -746,6 +764,23 @@ export const App: React.FC = () => {
     );
   };
 
+  const handleToggleSubGenreEnabled = (subGenre: string, enable: boolean) => {
+    const lower = subGenre.toLowerCase();
+    const next = new Set(disabledTrackIds);
+    for (const t of tracks) {
+      if ((t.subGenres || []).some((sg) => sg.toLowerCase() === lower)) {
+        if (enable) next.delete(t.id);
+        else next.add(t.id);
+      }
+    }
+    persistDisabledSet(next);
+    pushToast(
+      enable
+        ? `Enabled #${subGenre} tracks in your Personal Stream`
+        : `Disabled #${subGenre} tracks in your Personal Stream`
+    );
+  };
+
   const handleSetAllTracksEnabled = (enable: boolean) => {
     const next = enable ? new Set<string>() : new Set(tracks.map((t) => t.id));
     persistDisabledSet(next);
@@ -1020,14 +1055,142 @@ export const App: React.FC = () => {
     pushToast('Music request removed.');
   };
 
+  // Bulk Sub-Genre Tagging handler (for selected editable tracks)
+  const handleApplyBulkSubGenres = async (
+    editableTracks: Track[],
+    mode: BulkSubGenreMode,
+    tags: string[]
+  ) => {
+    if (!backend || editableTracks.length === 0) return;
+
+    const updatedMap = new Map<string, Track>();
+    const removeLower = new Set(tags.map((t) => t.toLowerCase()));
+
+    for (const track of editableTracks) {
+      let nextSubGenres: string[];
+      const current = track.subGenres || [];
+      if (mode === 'add') {
+        nextSubGenres = normalizeSubGenres([...current, ...tags]);
+      } else if (mode === 'remove') {
+        nextSubGenres = current.filter((sg) => !removeLower.has(sg.toLowerCase()));
+      } else {
+        nextSubGenres = normalizeSubGenres(tags);
+      }
+
+      const directAccess = canUserEditTrack(track, currentUser, false);
+      const useDevAuth = !directAccess.canEdit && isDevMode && Boolean(devPasscode);
+
+      const updated = await backend.updateTrack(
+        track.id,
+        {
+          title: track.title,
+          artist: track.artist,
+          genre: track.genre,
+          subGenres: nextSubGenres,
+          description: track.description,
+        },
+        useDevAuth && devPasscode ? { devPasscode } : undefined
+      );
+      updatedMap.set(track.id, updated);
+    }
+
+    setTracks((prev) => prev.map((t) => updatedMap.get(t.id) || t));
+    setSelectedTrackIds(new Set());
+    setSelectionMode(false);
+    pushToast(
+      `Updated sub-genre tags on ${updatedMap.size} ${
+        updatedMap.size === 1 ? 'song' : 'songs'
+      }!`
+    );
+  };
+
+  const handleToggleSubGenreFilter = useCallback((tag: string) => {
+    setOnlyUntaggedSubGenres(false);
+    setSelectedSubGenres((prev) => {
+      const exists = prev.some((item) => item.toLowerCase() === tag.toLowerCase());
+      if (exists) {
+        return prev.filter((item) => item.toLowerCase() !== tag.toLowerCase());
+      }
+      return [...prev, tag];
+    });
+  }, []);
+
   // Filtered & sorted tracks (searching across ALL tracks in catalog)
   const genres = useMemo(() => {
-    const set = new Set<string>();
+    const counts = new Map<string, number>();
     tracks.forEach((t) => {
-      if (t.genre) set.add(t.genre);
+      if (t.genre) counts.set(t.genre, (counts.get(t.genre) || 0) + 1);
     });
-    return ['All', ...Array.from(set)];
+    return {
+      list: ['All', ...Array.from(counts.keys())],
+      counts,
+    };
   }, [tracks]);
+
+  // Sub-genre tags available within the active tab/genre scope
+  const subGenreOverview = useMemo(() => {
+    const scopedTracks = tracks.filter((t) => {
+      if (activeTab === 'my-uploads' && (!currentUser || t.uploaderId !== currentUser.id)) {
+        return false;
+      }
+      if (onlyFavouritesFilter && !favouriteTrackIds.has(t.id)) {
+        return false;
+      }
+      if (uploaderFilter && t.uploaderUsername.toLowerCase() !== uploaderFilter.toLowerCase()) {
+        return false;
+      }
+      if (selectedGenre !== 'All' && t.genre !== selectedGenre) {
+        return false;
+      }
+      return true;
+    });
+
+    const tagMap = new Map<string, { label: string; count: number }>();
+    let untaggedCount = 0;
+
+    for (const t of scopedTracks) {
+      const sgs = t.subGenres || [];
+      if (sgs.length === 0) {
+        untaggedCount++;
+      } else {
+        for (const sg of sgs) {
+          const lower = sg.toLowerCase();
+          const prev = tagMap.get(lower);
+          tagMap.set(lower, {
+            label: prev ? prev.label : sg,
+            count: (prev?.count || 0) + 1,
+          });
+        }
+      }
+    }
+
+    // Ensure any currently selected sub-genre remains visible as a toggle pill even if 0 in new genre
+    for (const sel of selectedSubGenres) {
+      const lower = sel.toLowerCase();
+      if (!tagMap.has(lower)) {
+        tagMap.set(lower, { label: sel, count: 0 });
+      }
+    }
+
+    const tags = Array.from(tagMap.values()).sort(
+      (a, b) => b.count - a.count || a.label.localeCompare(b.label)
+    );
+
+    return {
+      tags,
+      untaggedCount,
+      totalScoped: scopedTracks.length,
+    };
+  }, [
+    tracks,
+    activeTab,
+    currentUser,
+    onlyFavouritesFilter,
+    favouriteTrackIds,
+    uploaderFilter,
+    selectedGenre,
+    selectedSubGenres,
+  ]);
 
   const favouriteCountInCatalog = useMemo(
     () => tracks.filter((t) => favouriteTrackIds.has(t.id)).length,
@@ -1036,6 +1199,7 @@ export const App: React.FC = () => {
 
   const visibleTracks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const qStrippedHash = q.replace(/^#+/, '');
     const list = tracks.filter((t) => {
       if (activeTab === 'my-uploads' && (!currentUser || t.uploaderId !== currentUser.id)) {
         return false;
@@ -1049,11 +1213,25 @@ export const App: React.FC = () => {
       if (selectedGenre !== 'All' && t.genre !== selectedGenre) {
         return false;
       }
+      if (
+        !trackMatchesSubGenreFilter(
+          t.subGenres,
+          selectedSubGenres,
+          subGenreMatchMode,
+          onlyUntaggedSubGenres
+        )
+      ) {
+        return false;
+      }
       if (!q) return true;
       return (
         t.title.toLowerCase().includes(q) ||
         t.artist.toLowerCase().includes(q) ||
         t.genre.toLowerCase().includes(q) ||
+        (qStrippedHash.length > 0 &&
+          (t.subGenres || []).some((sg) =>
+            sg.toLowerCase().includes(qStrippedHash)
+          )) ||
         t.description.toLowerCase().includes(q) ||
         t.uploaderUsername.toLowerCase().includes(q.replace(/^@/, ''))
       );
@@ -1085,6 +1263,9 @@ export const App: React.FC = () => {
     favouriteTrackIds,
     uploaderFilter,
     selectedGenre,
+    selectedSubGenres,
+    subGenreMatchMode,
+    onlyUntaggedSubGenres,
     searchQuery,
     sortBy,
     homeRandomSeed,
@@ -1273,6 +1454,7 @@ export const App: React.FC = () => {
               onReshufflePersonalStream={() => launchPersonalStream(true)}
               onToggleTrackEnabled={handleToggleTrackEnabled}
               onTogglePlaylistEnabled={handleTogglePlaylistEnabled}
+              onToggleSubGenreEnabled={handleToggleSubGenreEnabled}
               onSetAllTracksEnabled={handleSetAllTracksEnabled}
               onEnableOnlyFavourites={handleEnableOnlyFavourites}
             />
@@ -1359,7 +1541,7 @@ export const App: React.FC = () => {
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder={`Search across all ${tracks.length} music files by song title, artist, genre tag, or @uploader...`}
+                    placeholder={`Search across all ${tracks.length} music files by song title, artist, genre, #sub-genre, or @uploader...`}
                     aria-label="Search all music files"
                     className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824]/90 py-2.5 pl-10 pr-9 text-sm text-white placeholder-purple-300/50 focus:border-sky-400 focus:outline-none"
                   />
@@ -1550,23 +1732,144 @@ export const App: React.FC = () => {
                 </div>
               </div>
 
-              {/* Genre Filter Pills */}
-              {genres.length > 2 && (
-                <div className="flex gap-1.5 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible">
-                  {genres.map((g) => (
-                    <button
-                      key={g}
-                      type="button"
-                      onClick={() => setSelectedGenre(g)}
-                      className={`shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition ${
-                        selectedGenre === g
-                          ? 'border-sky-400/60 bg-gradient-to-r from-purple-600/80 to-indigo-600/80 text-white shadow-sm'
-                          : 'border-purple-400/20 bg-[#120d31]/65 text-purple-200/75 hover:border-purple-300/40 hover:text-white'
-                      }`}
-                    >
-                      {g}
-                    </button>
-                  ))}
+              {/* Genre & Sub-Genre Tag Organiser Bar */}
+              {(genres.list.length > 1 ||
+                subGenreOverview.tags.length > 0 ||
+                selectedSubGenres.length > 0 ||
+                onlyUntaggedSubGenres) && (
+                <div className="galaxy-card space-y-2.5 rounded-2xl p-3 sm:p-3.5">
+                  {/* Primary Genre Filter Row */}
+                  {genres.list.length > 1 && (
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible">
+                      <span className="mr-1 shrink-0 text-[11px] font-bold uppercase tracking-wider text-purple-300/75">
+                        Genre:
+                      </span>
+                      {genres.list.map((g) => {
+                        const count =
+                          g === 'All'
+                            ? tracks.length
+                            : genres.counts.get(g) || 0;
+                        return (
+                          <button
+                            key={g}
+                            type="button"
+                            onClick={() => setSelectedGenre(g)}
+                            className={`shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition ${
+                              selectedGenre === g
+                                ? 'border-sky-400/60 bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white shadow-sm'
+                                : 'border-purple-400/20 bg-[#120d31]/65 text-purple-200/75 hover:border-purple-300/40 hover:text-white'
+                            }`}
+                          >
+                            <span>{g}</span>
+                            <span className="ml-1 text-[10px] opacity-70">
+                              ({count})
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Sub-Genre Tags Organiser Row */}
+                  {(subGenreOverview.tags.length > 0 ||
+                    selectedSubGenres.length > 0 ||
+                    onlyUntaggedSubGenres ||
+                    subGenreOverview.untaggedCount > 0) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-purple-400/15 pt-2.5">
+                      <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible">
+                        <span className="mr-1 inline-flex shrink-0 items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-sky-300/85">
+                          <Hash className="h-3 w-3" />
+                          <span>Sub-Genres:</span>
+                        </span>
+
+                        {subGenreOverview.tags.length === 0 && (
+                          <span className="text-[11px] text-purple-300/65">
+                            No sub-genre tags added yet — edit a song or use{' '}
+                            <strong className="text-sky-200">Select Multiple → Tag Sub-Genres</strong>{' '}
+                            to organise!
+                          </span>
+                        )}
+
+                        {subGenreOverview.tags.map(({ label, count }) => {
+                          const active = selectedSubGenres.some(
+                            (s) => s.toLowerCase() === label.toLowerCase()
+                          );
+                          return (
+                            <button
+                              key={label}
+                              type="button"
+                              onClick={() => handleToggleSubGenreFilter(label)}
+                              className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                                active
+                                  ? 'border-sky-400/70 bg-sky-500/25 text-sky-100 shadow-sm'
+                                  : 'border-sky-400/20 bg-[#0d0926]/80 text-sky-200/80 hover:border-sky-300/50 hover:text-white'
+                              }`}
+                            >
+                              <span className="text-sky-300">#</span>
+                              <span>{label}</span>
+                              <span className="text-[10px] opacity-70">
+                                ({count})
+                              </span>
+                            </button>
+                          );
+                        })}
+
+                        {subGenreOverview.untaggedCount > 0 &&
+                          subGenreOverview.tags.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOnlyUntaggedSubGenres((prev) => {
+                                  const next = !prev;
+                                  if (next) setSelectedSubGenres([]);
+                                  return next;
+                                });
+                              }}
+                              title="Show songs that don't have any sub-genre tags yet"
+                              className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
+                                onlyUntaggedSubGenres
+                                  ? 'border-amber-400/65 bg-amber-500/25 text-amber-100'
+                                  : 'border-purple-400/20 bg-[#0d0926]/55 text-purple-300/70 hover:border-amber-300/40 hover:text-amber-100'
+                              }`}
+                            >
+                              <span>Untagged ({subGenreOverview.untaggedCount})</span>
+                            </button>
+                          )}
+                      </div>
+
+                      {(selectedSubGenres.length > 0 || onlyUntaggedSubGenres) && (
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {selectedSubGenres.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSubGenreMatchMode((m) =>
+                                  m === 'any' ? 'all' : 'any'
+                                )
+                              }
+                              className="rounded-lg border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 text-[10px] font-bold text-sky-200 hover:bg-sky-500/25"
+                              title="Switch between matching ANY selected sub-genre or ALL selected sub-genres"
+                            >
+                              {subGenreMatchMode === 'any'
+                                ? 'Match: Any Tag'
+                                : 'Match: All Tags'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedSubGenres([]);
+                              setOnlyUntaggedSubGenres(false);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-purple-400/25 bg-[#120d31] px-2 py-0.5 text-[10px] font-semibold text-purple-200 hover:border-rose-400/40 hover:text-rose-200"
+                          >
+                            <X className="h-3 w-3" />
+                            <span>Clear Tags</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1668,6 +1971,11 @@ export const App: React.FC = () => {
                         setActiveTab('discover');
                         setUploaderFilter(u);
                       }}
+                      onFilterByGenre={(g) => {
+                        setSelectedGenre((prev) => (prev === g ? 'All' : g));
+                      }}
+                      onFilterBySubGenre={handleToggleSubGenreFilter}
+                      activeSubGenres={selectedSubGenres}
                       onRequireAuth={() => {
                         pushToast('Sign in or create a quick account first!');
                         setAuthModalOpen(true);
@@ -1747,6 +2055,22 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
+                  if (!currentUser && !isDevMode) {
+                    pushToast('Sign in or unlock Developer Mode to edit sub-genre tags!');
+                    setAuthModalOpen(true);
+                    return;
+                  }
+                  setBulkSubGenreModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/45 bg-sky-500/20 px-3 py-2 text-xs font-bold text-sky-100 hover:bg-sky-500/30 sm:px-3.5 sm:text-sm"
+              >
+                <Tag className="h-4 w-4 text-sky-300" />
+                <span>Tag Sub-Genres</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
                   const ids = selectedTracksList.map((t) => t.id);
                   if (ids.length === 0) return;
                   setStreamMode('none');
@@ -1809,6 +2133,7 @@ export const App: React.FC = () => {
       <UploadModal
         isOpen={uploadModalOpen}
         currentUser={currentUser}
+        allTracks={tracks}
         prefillRequest={uploadPrefillRequest}
         onClose={() => {
           setUploadModalOpen(false);
@@ -1820,6 +2145,7 @@ export const App: React.FC = () => {
 
       <EditTrackModal
         track={editingTarget?.track ?? null}
+        allTracks={tracks}
         currentUser={currentUser}
         isDevMode={isDevMode}
         asDevMode={editingTarget?.asDevMode ?? false}
@@ -1842,6 +2168,16 @@ export const App: React.FC = () => {
         onClose={() => setBulkPlaylistModalOpen(false)}
         onAddTracksToPlaylists={handleBulkAddTracksToPlaylists}
         onCreatePlaylistWithTracks={handleBulkCreatePlaylistWithTracks}
+      />
+
+      <BulkSubGenreModal
+        isOpen={bulkSubGenreModalOpen}
+        selectedTracks={selectedTracksList}
+        allTracks={tracks}
+        currentUser={currentUser}
+        isDevMode={isDevMode}
+        onClose={() => setBulkSubGenreModalOpen(false)}
+        onApplyBulkSubGenres={handleApplyBulkSubGenres}
       />
 
       <DevModeModal

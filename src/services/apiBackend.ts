@@ -101,6 +101,7 @@ export class ApiBackend implements MusicBackend {
     form.append('title', input.title);
     form.append('artist', input.artist);
     form.append('genre', input.genre);
+    form.append('subGenres', JSON.stringify(input.subGenres || []));
     form.append('description', input.description);
     form.append('duration', String(input.duration || 0));
     form.append('allowedEditors', JSON.stringify(input.allowedEditors || []));
@@ -133,6 +134,9 @@ export class ApiBackend implements MusicBackend {
       form.append('title', input.title);
       form.append('artist', input.artist);
       form.append('genre', input.genre);
+      if (Array.isArray(input.subGenres)) {
+        form.append('subGenres', JSON.stringify(input.subGenres));
+      }
       if (typeof input.description === 'string') {
         form.append('description', input.description);
       }
@@ -166,6 +170,7 @@ export class ApiBackend implements MusicBackend {
         title: input.title,
         artist: input.artist,
         genre: input.genre,
+        subGenres: input.subGenres,
         description: input.description,
         removeCover: input.removeCover,
         allowedEditors: input.allowedEditors,

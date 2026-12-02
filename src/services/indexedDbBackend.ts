@@ -27,6 +27,7 @@ import {
   normalizeEditorUsernames,
   normalizePlaylistStructure,
 } from '../utils/clientFavourites';
+import { normalizeSubGenres } from '../utils/genreTaxonomy';
 
 const DB_NAME = 'astral_radiance_music_db';
 const DB_VERSION = 2;
@@ -43,6 +44,7 @@ interface StoredTrack {
   title: string;
   artist: string;
   genre: string;
+  subGenres?: string[];
   description: string;
   uploaderId: string;
   uploaderUsername: string;
@@ -170,6 +172,7 @@ export class IndexedDbBackend implements MusicBackend {
           title: spec.title,
           artist: spec.artist,
           genre: spec.genre,
+          subGenres: spec.subGenres || [],
           description: spec.description,
           uploaderId: spec.uploaderId,
           uploaderUsername: spec.uploaderUsername,
@@ -451,6 +454,7 @@ export class IndexedDbBackend implements MusicBackend {
       title: rec.title,
       artist: rec.artist,
       genre: rec.genre,
+      subGenres: normalizeSubGenres(rec.subGenres),
       description: rec.description,
       uploaderId: rec.uploaderId,
       uploaderUsername: rec.uploaderUsername,
@@ -543,6 +547,7 @@ export class IndexedDbBackend implements MusicBackend {
       title: cleanTitle,
       artist: input.artist.trim() || session.user.username,
       genre: input.genre.trim() || 'Cosmic',
+      subGenres: normalizeSubGenres(input.subGenres),
       description: input.description.trim(),
       uploaderId: session.user.id,
       uploaderUsername: session.user.username,
@@ -653,6 +658,9 @@ export class IndexedDbBackend implements MusicBackend {
         rec.title = cleanTitle;
         rec.artist = input.artist.trim() || rec.uploaderUsername;
         rec.genre = input.genre.trim() || 'Cosmic';
+        if (Array.isArray(input.subGenres)) {
+          rec.subGenres = normalizeSubGenres(input.subGenres);
+        }
         if (typeof input.description === 'string') {
           rec.description = input.description.trim();
         }
