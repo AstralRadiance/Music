@@ -5,6 +5,7 @@ export interface SeedTrackSpec {
   title: string;
   artist: string;
   genre: string;
+  subGenres: string[];
   description: string;
   uploaderId: string;
   uploaderUsername: string;
@@ -23,6 +24,7 @@ export const STARTER_COSMIC_SPECS: SeedTrackSpec[] = [
     title: 'Starlight Lullaby in Andromeda',
     artist: 'Celeste Moon',
     genre: 'Celestial Ambient',
+    subGenres: ['Space Ambient', 'Ethereal Pads', 'Stargazing'],
     description:
       'Dreamy violet nebula pads woven with crystalline starlight chimes drifting across the Andromeda spiral.',
     uploaderId: 'seed-user-celeste',
@@ -45,6 +47,7 @@ export const STARTER_COSMIC_SPECS: SeedTrackSpec[] = [
     title: 'Midnight Orbit Over Neptune',
     artist: 'Orion Synth',
     genre: 'Cosmic Synthwave',
+    subGenres: ['Spacewave', 'Outrun', 'Arpeggio'],
     description:
       'Deep sapphire synth basslines and shimmering orbital arpeggios inspired by ice rings glittering at midnight.',
     uploaderId: 'seed-user-orion',
@@ -67,6 +70,7 @@ export const STARTER_COSMIC_SPECS: SeedTrackSpec[] = [
     title: 'Whispers of the Violet Nebula',
     artist: 'Nova Dreamer',
     genre: 'Lo-Fi Nebula',
+    subGenres: ['Chillhop', 'Study Beats', 'Electric Keys'],
     description:
       'Warm floating electric keys and gentle cosmic dust harmonics for late-night stargazing sessions.',
     uploaderId: 'seed-user-nova',

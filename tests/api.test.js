@@ -593,6 +593,79 @@ test('Astral Radiance Music API — accounts, uploads, cover art, edit permissio
     'Returns null cleanly when every track is excluded from Global Stream'
   );
 
+  // 10e. Sub-Genre Tags upload, edit, normalization & filter organisation
+  const {
+    normalizeSubGenres,
+    getSuggestedSubGenres,
+    trackMatchesSubGenreFilter,
+  } = await import('../src/utils/genreTaxonomy.ts');
+
+  assert.deepEqual(
+    normalizeSubGenres(['#Battle Theme', ' battle  theme ', 'Chiptune, #Chapter 2']),
+    ['Battle Theme', 'Chiptune', 'Chapter 2']
+  );
+  const ostSuggestions = getSuggestedSubGenres('Deltarune', ['Secret Boss']);
+  assert.equal(ostSuggestions[0], 'Secret Boss');
+  assert.ok(ostSuggestions.includes('Battle Theme'));
+
+  assert.equal(
+    trackMatchesSubGenreFilter(['Battle Theme', 'Chapter 2'], ['battle theme'], 'any', false),
+    true
+  );
+  assert.equal(
+    trackMatchesSubGenreFilter(['Battle Theme'], ['Battle Theme', 'Chapter 2'], 'all', false),
+    false
+  );
+  assert.equal(
+    trackMatchesSubGenreFilter([], [], 'any', true),
+    true
+  );
+  assert.equal(
+    trackMatchesSubGenreFilter(['Outrun'], [], 'any', true),
+    false
+  );
+
+  const subGenreUploadForm = new FormData();
+  subGenreUploadForm.append('title', 'Rude Buster Remix');
+  subGenreUploadForm.append('artist', 'Charlie');
+  subGenreUploadForm.append('genre', 'Deltarune');
+  subGenreUploadForm.append(
+    'subGenres',
+    JSON.stringify(['#Battle Theme', 'Chapter 1', 'battle theme'])
+  );
+  subGenreUploadForm.append('description', 'Energetic battle theme');
+  subGenreUploadForm.append('duration', '95');
+  subGenreUploadForm.append(
+    'audio',
+    new Blob([new Uint8Array(1024)], { type: 'audio/mpeg' }),
+    'rude_buster.mp3'
+  );
+  const subGenreUploadRes = await fetch(`${baseUrl}/api/tracks`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${charlie2.token}` },
+    body: subGenreUploadForm,
+  });
+  assert.equal(subGenreUploadRes.status, 201);
+  const { track: taggedTrack } = await subGenreUploadRes.json();
+  assert.deepEqual(taggedTrack.subGenres, ['Battle Theme', 'Chapter 1']);
+
+  const subGenrePatchRes = await fetch(`${baseUrl}/api/tracks/${taggedTrack.id}`, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${charlie2.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      title: taggedTrack.title,
+      artist: taggedTrack.artist,
+      genre: taggedTrack.genre,
+      subGenres: ['Battle Theme', 'Boss Theme', 'Synth'],
+    }),
+  });
+  assert.equal(subGenrePatchRes.status, 200);
+  const { track: retaggedTrack } = await subGenrePatchRes.json();
+  assert.deepEqual(retaggedTrack.subGenres, ['Battle Theme', 'Boss Theme', 'Synth']);
+
   // 11. MP3 compression playability & audible-signal regression tests across all presets/rates
   const { Mp3Encoder } = await import('@breezystack/lamejs');
   const {

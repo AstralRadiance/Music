@@ -26,6 +26,7 @@ import {
 } from '../utils/clientFavourites';
 import { compressCoverImageFile } from '../utils/audioCompressor';
 import { createCosmicWavBlob, STARTER_COSMIC_SPECS } from '../utils/cosmicAudio';
+import { normalizeSubGenres } from '../utils/genreTaxonomy';
 
 const SUPABASE_SESSION_KEY = 'astral_supabase_session_v1';
 const BUCKET_NAME = 'music-files';
@@ -48,6 +49,7 @@ interface DbTrackRow {
   title: string;
   artist: string;
   genre: string;
+  sub_genres?: string[] | null;
   description: string;
   uploader_id: string;
   uploader_username: string;
@@ -244,6 +246,7 @@ export class SupabaseBackend implements MusicBackend {
         title: row.title,
         artist: row.artist,
         genre: row.genre,
+        subGenres: normalizeSubGenres(row.sub_genres),
         description: row.description,
         uploaderId: row.uploader_id,
         uploaderUsername: row.uploader_username,
@@ -293,6 +296,7 @@ export class SupabaseBackend implements MusicBackend {
     }
 
     const cleanEditors = normalizeEditorUsernames(input.allowedEditors || []);
+    const cleanSubGenres = normalizeSubGenres(input.subGenres);
 
     const { data, error } = await this.client.rpc('create_track_record', {
       p_token: session.token,
@@ -310,6 +314,7 @@ export class SupabaseBackend implements MusicBackend {
       p_duration: input.duration || 0,
       p_allowed_editors: cleanEditors,
       p_allow_anyone_to_edit: Boolean(input.allowAnyoneToEdit),
+      p_sub_genres: cleanSubGenres,
     });
 
     if (error) throw new Error(error.message);
@@ -320,6 +325,7 @@ export class SupabaseBackend implements MusicBackend {
       title: row.title,
       artist: row.artist,
       genre: row.genre,
+      subGenres: normalizeSubGenres(row.sub_genres),
       description: row.description,
       uploaderId: row.uploader_id,
       uploaderUsername: row.uploader_username,
@@ -423,6 +429,9 @@ export class SupabaseBackend implements MusicBackend {
         typeof input.excludeFromGlobalStream === 'boolean'
           ? input.excludeFromGlobalStream
           : null,
+      p_sub_genres: Array.isArray(input.subGenres)
+        ? normalizeSubGenres(input.subGenres)
+        : null,
     });
 
     if (error) {

@@ -18,6 +18,7 @@ export interface Track {
   title: string;
   artist: string;
   genre: string;
+  subGenres: string[];
   description: string;
   uploaderId: string;
   uploaderUsername: string;
@@ -40,6 +41,7 @@ export interface UploadTrackInput {
   title: string;
   artist: string;
   genre: string;
+  subGenres?: string[];
   description: string;
   audioFile: File;
   coverFile?: File | null;
@@ -52,6 +54,7 @@ export interface UpdateTrackInput {
   title: string;
   artist: string;
   genre: string;
+  subGenres?: string[];
   description?: string;
   audioFile?: File | null;
   duration?: number;

@@ -50,6 +50,9 @@ interface TrackCardProps {
   ) => Promise<void>;
   onQuickCreatePlaylistWithTrack: (name: string, trackId: string) => Promise<void>;
   onFilterByUploader: (username: string) => void;
+  onFilterByGenre?: (genre: string) => void;
+  onFilterBySubGenre?: (subGenre: string) => void;
+  activeSubGenres?: string[];
   onRequireAuth: () => void;
 }
 
@@ -73,6 +76,9 @@ export const TrackCard: React.FC<TrackCardProps> = ({
   onToggleTrackInPlaylist,
   onQuickCreatePlaylistWithTrack,
   onFilterByUploader,
+  onFilterByGenre,
+  onFilterBySubGenre,
+  activeSubGenres = [],
   onRequireAuth,
 }) => {
   const [playlistMenuOpen, setPlaylistMenuOpen] = useState(false);
@@ -196,10 +202,22 @@ export const TrackCard: React.FC<TrackCardProps> = ({
 
             <div className="min-w-0 flex-1 space-y-1">
               <div className="flex flex-wrap items-center gap-1">
-                <span className="inline-flex max-w-full items-center gap-1 truncate rounded-full border border-purple-400/30 bg-purple-500/15 px-2 py-0.5 text-[10px] font-medium text-purple-200">
-                  <Music2 className="h-2.5 w-2.5 shrink-0 text-sky-300" />
-                  <span className="truncate">{track.genre || 'Cosmic'}</span>
-                </span>
+                {onFilterByGenre ? (
+                  <button
+                    type="button"
+                    onClick={() => onFilterByGenre(track.genre || 'Cosmic')}
+                    title={`Filter by genre: ${track.genre || 'Cosmic'}`}
+                    className="inline-flex max-w-full items-center gap-1 truncate rounded-full border border-purple-400/30 bg-purple-500/15 px-2 py-0.5 text-[10px] font-medium text-purple-200 transition hover:border-sky-400/50 hover:bg-purple-500/30 hover:text-white"
+                  >
+                    <Music2 className="h-2.5 w-2.5 shrink-0 text-sky-300" />
+                    <span className="truncate">{track.genre || 'Cosmic'}</span>
+                  </button>
+                ) : (
+                  <span className="inline-flex max-w-full items-center gap-1 truncate rounded-full border border-purple-400/30 bg-purple-500/15 px-2 py-0.5 text-[10px] font-medium text-purple-200">
+                    <Music2 className="h-2.5 w-2.5 shrink-0 text-sky-300" />
+                    <span className="truncate">{track.genre || 'Cosmic'}</span>
+                  </span>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-purple-300/70">
@@ -296,6 +314,48 @@ export const TrackCard: React.FC<TrackCardProps> = ({
               </span>
             )}
           </div>
+
+          {track.subGenres && track.subGenres.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+              {track.subGenres.slice(0, 3).map((sg) => {
+                const isTagActive = activeSubGenres.some(
+                  (sel) => sel.toLowerCase() === sg.toLowerCase()
+                );
+                return onFilterBySubGenre ? (
+                  <button
+                    key={sg}
+                    type="button"
+                    onClick={() => onFilterBySubGenre(sg)}
+                    title={`Filter by sub-genre #${sg}`}
+                    className={`inline-flex max-w-full items-center truncate rounded-full border px-2 py-0.5 text-[10px] font-medium transition ${
+                      isTagActive
+                        ? 'border-sky-400/70 bg-sky-500/25 text-sky-100 shadow-sm'
+                        : 'border-sky-400/25 bg-[#0e0a29]/85 text-sky-200/85 hover:border-sky-300/55 hover:bg-sky-500/20 hover:text-white'
+                    }`}
+                  >
+                    <span className="mr-0.5 text-sky-300/80">#</span>
+                    <span className="truncate">{sg}</span>
+                  </button>
+                ) : (
+                  <span
+                    key={sg}
+                    className="inline-flex max-w-full items-center truncate rounded-full border border-sky-400/25 bg-[#0e0a29]/85 px-2 py-0.5 text-[10px] font-medium text-sky-200/85"
+                  >
+                    <span className="mr-0.5 text-sky-300/80">#</span>
+                    <span className="truncate">{sg}</span>
+                  </span>
+                );
+              })}
+              {track.subGenres.length > 3 && (
+                <span
+                  className="rounded-full border border-purple-400/25 bg-purple-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-purple-200"
+                  title={track.subGenres.map((s) => `#${s}`).join(', ')}
+                >
+                  +{track.subGenres.length - 3}
+                </span>
+              )}
+            </div>
+          )}
 
           {track.description && (
             <p className="line-clamp-2 text-[11px] leading-relaxed text-purple-200/70">

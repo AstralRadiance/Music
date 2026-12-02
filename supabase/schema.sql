@@ -26,6 +26,7 @@ create table if not exists public.tracks (
   title text not null,
   artist text not null default '',
   genre text not null default 'Cosmic',
+  sub_genres text[] not null default '{}',
   description text not null default '',
   uploader_id uuid not null references public.app_users(id) on delete cascade,
   uploader_username text not null,
@@ -45,6 +46,7 @@ create table if not exists public.tracks (
 alter table public.tracks add column if not exists allowed_editors text[] not null default '{}';
 alter table public.tracks add column if not exists allow_anyone_to_edit boolean not null default false;
 alter table public.tracks add column if not exists exclude_from_global_stream boolean not null default false;
+alter table public.tracks add column if not exists sub_genres text[] not null default '{}';
 
 create table if not exists public.track_votes (
   track_id uuid not null references public.tracks(id) on delete cascade,
@@ -241,6 +243,10 @@ as $$
   delete from public.app_sessions where token = p_token;
 $$;
 
+drop function if exists public.create_track_record(
+  text, text, text, text, text, text, text, text, text, text, text, bigint, double precision, text[], boolean
+);
+
 create or replace function public.create_track_record(
   p_token text,
   p_title text,
@@ -256,7 +262,8 @@ create or replace function public.create_track_record(
   p_file_size bigint,
   p_duration double precision,
   p_allowed_editors text[] default '{}',
-  p_allow_anyone_to_edit boolean default false
+  p_allow_anyone_to_edit boolean default false,
+  p_sub_genres text[] default '{}'
 )
 returns public.tracks
 language plpgsql
@@ -275,7 +282,7 @@ begin
   if not found then raise exception 'Authentication required to upload music'; end if;
 
   insert into public.tracks (
-    title, artist, genre, description,
+    title, artist, genre, sub_genres, description,
     uploader_id, uploader_username,
     allowed_editors, allow_anyone_to_edit,
     audio_url, audio_storage_path,
@@ -284,6 +291,7 @@ begin
   )
   values (
     btrim(p_title), btrim(coalesce(p_artist, '')), btrim(coalesce(p_genre, 'Cosmic')),
+    coalesce(p_sub_genres, '{}'),
     btrim(coalesce(p_description, '')),
     v_user.id, v_user.username,
     coalesce(p_allowed_editors, '{}'), coalesce(p_allow_anyone_to_edit, false),
@@ -330,6 +338,10 @@ drop function if exists public.update_track_authorized(
   uuid, text, text, text, text, text, text, boolean, text[], boolean, text, text,
   text, text, text, text, bigint, double precision
 );
+drop function if exists public.update_track_authorized(
+  uuid, text, text, text, text, text, text, boolean, text[], boolean, text, text,
+  text, text, text, text, bigint, double precision, boolean
+);
 
 create or replace function public.update_track_authorized(
   p_track_id uuid,
@@ -350,7 +362,8 @@ create or replace function public.update_track_authorized(
   p_mime_type text default null,
   p_file_size bigint default null,
   p_duration double precision default null,
-  p_exclude_from_global_stream boolean default null
+  p_exclude_from_global_stream boolean default null,
+  p_sub_genres text[] default null
 )
 returns public.tracks
 language plpgsql
@@ -412,6 +425,7 @@ begin
   set title = btrim(p_title),
       artist = coalesce(nullif(btrim(p_artist), ''), v_track.uploader_username),
       genre = coalesce(nullif(btrim(p_genre), ''), 'Cosmic'),
+      sub_genres = coalesce(p_sub_genres, v_track.sub_genres),
       description = coalesce(p_description, v_track.description),
       audio_url = coalesce(p_audio_url, v_track.audio_url),
       audio_storage_path = coalesce(p_audio_storage_path, v_track.audio_storage_path),

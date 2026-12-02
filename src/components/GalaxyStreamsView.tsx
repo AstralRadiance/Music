@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Ban,
   Check,
+  Hash,
   ListMusic,
   Pause,
   Play,
@@ -42,6 +43,7 @@ interface GalaxyStreamsViewProps {
   onReshufflePersonalStream: () => void;
   onToggleTrackEnabled: (trackId: string) => void;
   onTogglePlaylistEnabled: (playlist: Playlist, enable: boolean) => void;
+  onToggleSubGenreEnabled?: (subGenre: string, enable: boolean) => void;
   onSetAllTracksEnabled: (enable: boolean) => void;
   onEnableOnlyFavourites: () => void;
 }
@@ -63,6 +65,7 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
   onReshufflePersonalStream,
   onToggleTrackEnabled,
   onTogglePlaylistEnabled,
+  onToggleSubGenreEnabled,
   onSetAllTracksEnabled,
   onEnableOnlyFavourites,
 }) => {
@@ -100,16 +103,39 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
   );
 
   const filteredTracks = useMemo(() => {
-    const q = trackFilter.trim().toLowerCase();
+    const q = trackFilter.trim().toLowerCase().replace(/^#/, '');
     if (!q) return tracks;
     return tracks.filter(
       (t) =>
         t.title.toLowerCase().includes(q) ||
         t.artist.toLowerCase().includes(q) ||
         t.genre.toLowerCase().includes(q) ||
+        (t.subGenres || []).some((sg) => sg.toLowerCase().includes(q)) ||
         t.uploaderUsername.toLowerCase().includes(q)
     );
   }, [tracks, trackFilter]);
+
+  const subGenreStats = useMemo(() => {
+    const map = new Map<
+      string,
+      { label: string; total: number; enabledCount: number }
+    >();
+    for (const t of tracks) {
+      const isEnabled = !disabledTrackIds.has(t.id);
+      for (const sg of t.subGenres || []) {
+        const key = sg.toLowerCase();
+        const prev = map.get(key);
+        map.set(key, {
+          label: prev ? prev.label : sg,
+          total: (prev?.total || 0) + 1,
+          enabledCount: (prev?.enabledCount || 0) + (isEnabled ? 1 : 0),
+        });
+      }
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => b.total - a.total || a.label.localeCompare(b.label)
+    );
+  }, [tracks, disabledTrackIds]);
 
   const isGlobalActive = streamMode === 'global-synced' && isPlaying;
   const isPersonalActive = streamMode === 'personal-random' && isPlaying;
@@ -213,9 +239,19 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
                     />
 
                     <div className="min-w-0 flex-1 space-y-2">
-                      <span className="rounded-full border border-purple-400/30 bg-purple-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-purple-200">
-                        {liveSnapshot.currentTrack.genre || 'Cosmic'}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="rounded-full border border-purple-400/30 bg-purple-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-purple-200">
+                          {liveSnapshot.currentTrack.genre || 'Cosmic'}
+                        </span>
+                        {(liveSnapshot.currentTrack.subGenres || []).map((sg) => (
+                          <span
+                            key={sg}
+                            className="rounded-full border border-sky-400/30 bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-200"
+                          >
+                            #{sg}
+                          </span>
+                        ))}
+                      </div>
                       <h3 className="font-heading break-words text-xl font-bold leading-snug text-white sm:text-2xl">
                         {liveSnapshot.currentTrack.title}
                       </h3>
@@ -634,6 +670,47 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
                   })}
                 </div>
               )}
+
+              {/* Quick Toggle by Sub-Genre Tag */}
+              {subGenreStats.length > 0 && onToggleSubGenreEnabled && (
+                <div className="space-y-2.5 border-t border-purple-400/15 pt-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
+                      <Hash className="h-3.5 w-3.5 text-sky-300" />
+                      Toggle by Sub-Genre Tag
+                    </span>
+                    <span className="text-[11px] text-purple-300/70">
+                      Click to enable/disable
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {subGenreStats.map(({ label, total, enabledCount }) => {
+                      const allOn = enabledCount === total;
+                      const someOn = enabledCount > 0 && enabledCount < total;
+                      return (
+                        <button
+                          key={label}
+                          type="button"
+                          onClick={() => onToggleSubGenreEnabled(label, !allOn)}
+                          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+                            allOn
+                              ? 'border-sky-400/60 bg-sky-500/25 text-sky-100'
+                              : someOn
+                                ? 'border-purple-400/45 bg-purple-500/20 text-purple-100'
+                                : 'border-purple-400/20 bg-[#0a071d]/70 text-purple-300/65 hover:border-purple-300/45 hover:text-white'
+                          }`}
+                        >
+                          <span className="text-sky-300">#</span>
+                          <span>{label}</span>
+                          <span className="text-[10px] opacity-75">
+                            ({enabledCount}/{total})
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Enable / Disable Individual Music Files */}
@@ -667,7 +744,7 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
                   type="text"
                   value={trackFilter}
                   onChange={(e) => setTrackFilter(e.target.value)}
-                  placeholder="Filter music files by title, artist, genre, or @uploader..."
+                  placeholder="Filter music files by title, artist, genre, #sub-genre, or @uploader..."
                   className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824] py-2 pl-8 pr-3 text-base text-white placeholder-purple-300/45 focus:border-sky-400 focus:outline-none sm:text-xs"
                 />
               </div>
@@ -712,6 +789,9 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
                           </div>
                           <p className="truncate text-xs text-purple-300/75">
                             {track.artist} · @{track.uploaderUsername} · {track.genre}
+                            {track.subGenres && track.subGenres.length > 0
+                              ? ` · ${track.subGenres.map((s) => `#${s}`).join(' ')}`
+                              : ''}
                           </p>
                         </div>
                       </div>
