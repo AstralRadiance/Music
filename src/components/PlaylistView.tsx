@@ -3,7 +3,9 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  CheckCircle2,
   CheckSquare,
+  DownloadCloud,
   FolderPlus,
   Globe,
   Image as ImageIcon,
@@ -75,6 +77,8 @@ interface PlaylistViewProps {
   ) => Promise<void>;
   initialSelectedPlaylistId?: string | null;
   onOpenUserProfile?: (username: string) => void;
+  offlineCachedIds?: Set<string>;
+  onCachePlaylistOffline?: (playlist: Playlist) => Promise<void>;
   onRequireAuth: () => void;
 }
 
@@ -96,6 +100,8 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
   onAddTracksToPlaylist,
   initialSelectedPlaylistId = null,
   onOpenUserProfile,
+  offlineCachedIds = new Set<string>(),
+  onCachePlaylistOffline,
   onRequireAuth,
 }) => {
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(
@@ -1216,6 +1222,35 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
                             </>
                           )}
                         </button>
+
+                        {onCachePlaylistOffline && resolvedAllTracks.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => void onCachePlaylistOffline(activePlaylist)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-200 hover:border-emerald-300/60 hover:bg-emerald-500/25 sm:text-sm"
+                            title="Save all songs in this playlist into your device's Offline Starlight Vault (0 cloud storage)"
+                          >
+                            {resolvedAllTracks.every((t) => offlineCachedIds.has(t.id)) ? (
+                              <>
+                                <CheckCircle2 className="h-4 w-4 text-emerald-300" />
+                                <span>Saved Offline ({resolvedAllTracks.length})</span>
+                              </>
+                            ) : (
+                              <>
+                                <DownloadCloud className="h-4 w-4 text-emerald-300" />
+                                <span>
+                                  Keep Offline (
+                                  {
+                                    resolvedAllTracks.filter((t) =>
+                                      offlineCachedIds.has(t.id)
+                                    ).length
+                                  }
+                                  /{resolvedAllTracks.length})
+                                </span>
+                              </>
+                            )}
+                          </button>
+                        )}
 
                         {access.canEdit && (
                           <button

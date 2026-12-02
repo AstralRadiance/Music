@@ -7,13 +7,24 @@
   --font-display: 'Cinzel Decorative', serif;
   --font-heading: 'Space Grotesk Variable', system-ui, sans-serif;
   --font-sans: 'Plus Jakarta Sans Variable', system-ui, sans-serif;
+  --galaxy-bg: #070514;
+  --galaxy-glass-from: rgba(24, 16, 58, 0.76);
+  --galaxy-glass-to: rgba(13, 10, 36, 0.84);
+  --galaxy-glass-border: rgba(167, 139, 250, 0.22);
+  --galaxy-card-from: rgba(30, 20, 72, 0.62);
+  --galaxy-card-to: rgba(15, 12, 42, 0.78);
+  --galaxy-card-border: rgba(139, 92, 246, 0.22);
+  --galaxy-card-hover-border: rgba(125, 211, 252, 0.44);
+  --galaxy-btn-gradient: linear-gradient(135deg, #7c3aed 0%, #4f46e5 52%, #0284c7 100%);
+  --galaxy-btn-shadow: rgba(124, 58, 237, 0.55);
 }
 
 body {
   font-family: var(--font-sans);
-  background-color: #070514;
+  background-color: var(--galaxy-bg);
   color: #f5f3ff;
   overflow-x: hidden;
+  transition: background-color 0.45s ease;
 }
 
 .font-galaxy-brand {
@@ -28,12 +39,12 @@ body {
 .galaxy-glass {
   background: linear-gradient(
     145deg,
-    rgba(24, 16, 58, 0.76) 0%,
-    rgba(13, 10, 36, 0.84) 100%
+    var(--galaxy-glass-from) 0%,
+    var(--galaxy-glass-to) 100%
   );
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
-  border: 1px solid rgba(167, 139, 250, 0.2);
+  border: 1px solid var(--galaxy-glass-border);
   box-shadow:
     0 12px 40px -12px rgba(8, 4, 24, 0.85),
     inset 0 1px 0 0 rgba(216, 180, 254, 0.14);
@@ -42,12 +53,12 @@ body {
 .galaxy-card {
   background: linear-gradient(
     160deg,
-    rgba(30, 20, 72, 0.62) 0%,
-    rgba(15, 12, 42, 0.78) 100%
+    var(--galaxy-card-from) 0%,
+    var(--galaxy-card-to) 100%
   );
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(139, 92, 246, 0.22);
+  border: 1px solid var(--galaxy-card-border);
   transition:
     transform 0.25s cubic-bezier(0.22, 1, 0.36, 1),
     border-color 0.25s ease,
@@ -55,16 +66,16 @@ body {
 }
 
 .galaxy-card:hover {
-  border-color: rgba(125, 211, 252, 0.42);
+  border-color: var(--galaxy-card-hover-border);
   box-shadow:
     0 16px 38px -12px rgba(99, 102, 241, 0.32),
     0 0 24px -6px rgba(168, 85, 247, 0.22);
 }
 
 .galaxy-btn-primary {
-  background: linear-gradient(135deg, #7c3aed 0%, #4f46e5 52%, #0284c7 100%);
+  background: var(--galaxy-btn-gradient);
   box-shadow:
-    0 6px 22px -4px rgba(124, 58, 237, 0.55),
+    0 6px 22px -4px var(--galaxy-btn-shadow),
     inset 0 1px 0 rgba(255, 255, 255, 0.25);
   transition: all 0.2s ease;
 }

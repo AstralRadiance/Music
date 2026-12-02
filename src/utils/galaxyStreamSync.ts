@@ -278,6 +278,69 @@ export function buildUpdatedUpcomingGlobalQueue(
   };
 }
 
+export interface ConstellationRoomPlaybackSnapshot {
+  currentTrack: Track;
+  offsetSec: number;
+  trackDurationSec: number;
+  upcomingTracks: Track[];
+  isPaused: boolean;
+}
+
+export function computeConstellationRoomSnapshot(
+  tracks: Track[],
+  room: {
+    queueTrackIds: string[];
+    startedAtMs: number;
+    isPaused: boolean;
+    pausedOffsetSec: number;
+  } | null,
+  nowMs = Date.now()
+): ConstellationRoomPlaybackSnapshot | null {
+  if (!room || tracks.length === 0) return null;
+  const trackMap = new Map(tracks.map((t) => [t.id, t]));
+  const orderedPool = room.queueTrackIds
+    .map((id) => trackMap.get(id))
+    .filter((t): t is Track => Boolean(t));
+  const pool = orderedPool.length > 0 ? orderedPool : tracks;
+  if (pool.length === 0) return null;
+
+  const durations = pool.map((t) =>
+    Math.max(5, Number.isFinite(t.duration) && t.duration > 0 ? t.duration : 180)
+  );
+  const cycleSec = durations.reduce((s, d) => s + d, 0);
+  if (cycleSec <= 0) return null;
+
+  const rawElapsedSec = room.isPaused
+    ? Math.max(0, room.pausedOffsetSec || 0)
+    : Math.max(0, (nowMs - (room.startedAtMs || nowMs)) / 1000);
+  const posInCycle = ((rawElapsedSec % cycleSec) + cycleSec) % cycleSec;
+
+  let acc = 0;
+  let activeIdx = 0;
+  let offsetSec = 0;
+  for (let i = 0; i < pool.length; i++) {
+    if (posInCycle < acc + durations[i]) {
+      activeIdx = i;
+      offsetSec = posInCycle - acc;
+      break;
+    }
+    acc += durations[i];
+  }
+
+  const upcomingTracks: Track[] = [];
+  for (let step = 1; step <= Math.min(6, pool.length - 1); step++) {
+    upcomingTracks.push(pool[(activeIdx + step) % pool.length]);
+  }
+
+  return {
+    currentTrack: pool[activeIdx],
+    offsetSec,
+    trackDurationSec: durations[activeIdx],
+    upcomingTracks,
+    isPaused: room.isPaused,
+  };
+}
+
 /**
  * Calibrates client clock against server `/api/stream/sync` when running on Express,
  * falling back to 0ms offset (standard UTC clock) on static hosts.

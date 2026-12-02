@@ -1961,6 +1961,631 @@ $$;
 
 grant execute on function public.promote_global_stream_democracy_winner(text, text, bigint, text[]) to anon, authenticated;
 
+-- v2.2 Ephemeral Zero-Storage-Bloat Constellation Listening Rooms (Auto-Prunes Idle > 2h, Max 25 Active)
+create table if not exists public.constellation_rooms (
+  slug text primary key,
+  name text not null,
+  vibe_tag text not null default 'Cosmic Chill',
+  is_private boolean not null default false,
+  access_code text,
+  allow_guest_dj boolean not null default true,
+  host_client_id text not null,
+  host_user_id uuid,
+  host_username text not null default 'Stargazer',
+  queue_track_ids text[] not null default '{}',
+  started_at_ms bigint not null default 0,
+  is_paused boolean not null default false,
+  paused_offset_sec double precision not null default 0,
+  active_listeners jsonb not null default '{}'::jsonb,
+  chat_messages jsonb not null default '[]'::jsonb,
+  recent_reactions jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.constellation_rooms enable row level security;
+
+create or replace function public.prune_expired_constellation_rooms()
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+begin
+  delete from public.constellation_rooms
+  where updated_at < now() - interval '2 hours';
+
+  delete from public.constellation_rooms
+  where slug in (
+    select slug
+    from public.constellation_rooms
+    order by updated_at desc
+    offset 25
+  );
+end;
+$$;
+
+create or replace function public.serialize_constellation_room_json(
+  p_room public.constellation_rooms,
+  p_include_hub boolean default true
+)
+returns jsonb
+language plpgsql
+stable
+set search_path = public, extensions
+as $$
+declare
+  v_now_ms bigint := (extract(epoch from now()) * 1000)::bigint;
+  v_listener_cutoff bigint := v_now_ms - 25000;
+  v_rxn_cutoff bigint := v_now_ms - 15000;
+  v_listeners jsonb := '[]'::jsonb;
+  v_rxns jsonb := '[]'::jsonb;
+  v_base jsonb;
+begin
+  select coalesce(
+    jsonb_agg(
+      jsonb_strip_nulls(jsonb_build_object(
+        'clientId', coalesce(v->>'clientId', k),
+        'username', v->>'username',
+        'avatarUrl', v->>'avatarUrl',
+        'tunedIn', coalesce((v->>'tunedIn')::boolean, true),
+        'lastSeenMs', coalesce((v->>'lastSeenMs')::bigint, v_now_ms)
+      ))
+      order by coalesce((v->>'lastSeenMs')::bigint, 0) desc
+    ),
+    '[]'::jsonb
+  )
+  into v_listeners
+  from jsonb_each(coalesce(p_room.active_listeners, '{}'::jsonb)) as e(k, v)
+  where coalesce((v->>'lastSeenMs')::bigint, 0) >= v_listener_cutoff;
+
+  v_base := jsonb_build_object(
+    'slug', p_room.slug,
+    'name', p_room.name,
+    'vibeTag', p_room.vibe_tag,
+    'isPrivate', p_room.is_private,
+    'hasAccessCode', (p_room.access_code is not null and btrim(p_room.access_code) <> ''),
+    'allowGuestDj', p_room.allow_guest_dj,
+    'hostClientId', p_room.host_client_id,
+    'hostUsername', p_room.host_username,
+    'queueTrackIds', coalesce(to_jsonb(p_room.queue_track_ids), '[]'::jsonb),
+    'startedAtMs', p_room.started_at_ms,
+    'isPaused', p_room.is_paused,
+    'pausedOffsetSec', p_room.paused_offset_sec,
+    'listenerCount', jsonb_array_length(v_listeners),
+    'activeListeners', v_listeners,
+    'updatedAt', p_room.updated_at,
+    'expiresAt', (p_room.updated_at + interval '2 hours')
+  );
+
+  if not p_include_hub then
+    return v_base;
+  end if;
+
+  select coalesce(jsonb_agg(elem), '[]'::jsonb)
+  into v_rxns
+  from jsonb_array_elements(coalesce(p_room.recent_reactions, '[]'::jsonb)) as elem
+  where coalesce((elem->>'createdAtMs')::bigint, 0) >= v_rxn_cutoff;
+
+  return v_base || jsonb_build_object(
+    'chatMessages', coalesce(p_room.chat_messages, '[]'::jsonb),
+    'recentReactions', v_rxns
+  );
+end;
+$$;
+
+create or replace function public.list_public_constellation_rooms()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_result jsonb;
+begin
+  perform public.prune_expired_constellation_rooms();
+
+  select coalesce(
+    jsonb_agg(public.serialize_constellation_room_json(r, false) order by r.updated_at desc),
+    '[]'::jsonb
+  )
+  into v_result
+  from public.constellation_rooms r
+  where r.is_private = false;
+
+  return v_result;
+end;
+$$;
+
+grant execute on function public.list_public_constellation_rooms() to anon, authenticated;
+
+create or replace function public.save_constellation_room(
+  p_slug text,
+  p_name text,
+  p_vibe_tag text default 'Cosmic Chill',
+  p_is_private boolean default false,
+  p_access_code text default null,
+  p_allow_guest_dj boolean default true,
+  p_client_id text default '',
+  p_token text default null,
+  p_guest_name text default null,
+  p_queue_track_ids text[] default '{}',
+  p_started_at_ms bigint default 0
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_clean_slug text := lower(regexp_replace(btrim(coalesce(p_slug, '')), '[^a-zA-Z0-9-]+', '-', 'g'));
+  v_clean_name text := left(btrim(coalesce(p_name, '')), 60);
+  v_user public.app_users;
+  v_host_name text;
+  v_existing public.constellation_rooms;
+  v_room public.constellation_rooms;
+  v_now_ms bigint := (extract(epoch from now()) * 1000)::bigint;
+  v_listeners jsonb;
+begin
+  perform public.prune_expired_constellation_rooms();
+
+  v_clean_slug := regexp_replace(v_clean_slug, '(^-+|-+$)', '', 'g');
+  v_clean_slug := left(v_clean_slug, 48);
+  if v_clean_slug = '' then
+    v_clean_slug := 'room-' || substr(md5(random()::text), 1, 6);
+  end if;
+  if v_clean_name = '' then
+    raise exception 'Room name is required';
+  end if;
+  if btrim(coalesce(p_client_id, '')) = '' then
+    raise exception 'Client ID is required';
+  end if;
+
+  if p_token is not null and btrim(p_token) <> '' then
+    select u.* into v_user
+    from public.app_sessions s
+    join public.app_users u on u.id = s.user_id
+    where s.token = p_token;
+  end if;
+
+  v_host_name := coalesce(
+    v_user.username,
+    nullif(left(btrim(coalesce(p_guest_name, '')), 24), ''),
+    'Stargazer'
+  );
+
+  select * into v_existing from public.constellation_rooms where slug = v_clean_slug;
+  if found then
+    if v_existing.host_client_id <> btrim(p_client_id)
+       and (v_user.id is null or v_existing.host_user_id is distinct from v_user.id) then
+      raise exception 'A Constellation Room with that invite slug is already active';
+    end if;
+  end if;
+
+  v_listeners := jsonb_build_object(
+    btrim(p_client_id),
+    jsonb_strip_nulls(jsonb_build_object(
+      'clientId', btrim(p_client_id),
+      'username', v_host_name,
+      'avatarUrl', v_user.avatar_url,
+      'tunedIn', true,
+      'lastSeenMs', v_now_ms
+    ))
+  );
+
+  insert into public.constellation_rooms (
+    slug, name, vibe_tag, is_private, access_code, allow_guest_dj,
+    host_client_id, host_user_id, host_username,
+    queue_track_ids, started_at_ms, is_paused, paused_offset_sec,
+    active_listeners, updated_at
+  )
+  values (
+    v_clean_slug,
+    v_clean_name,
+    coalesce(nullif(left(btrim(coalesce(p_vibe_tag, '')), 32), ''), 'Cosmic Chill'),
+    coalesce(p_is_private, false),
+    nullif(left(btrim(coalesce(p_access_code, '')), 32), ''),
+    coalesce(p_allow_guest_dj, true),
+    btrim(p_client_id),
+    v_user.id,
+    v_host_name,
+    coalesce(p_queue_track_ids, '{}'),
+    case when coalesce(p_started_at_ms, 0) > 0 then p_started_at_ms else v_now_ms end,
+    false,
+    0,
+    v_listeners,
+    now()
+  )
+  on conflict (slug) do update
+  set name = excluded.name,
+      vibe_tag = excluded.vibe_tag,
+      is_private = excluded.is_private,
+      access_code = excluded.access_code,
+      allow_guest_dj = excluded.allow_guest_dj,
+      updated_at = now()
+  returning * into v_room;
+
+  return public.serialize_constellation_room_json(v_room, true);
+end;
+$$;
+
+grant execute on function public.save_constellation_room(text, text, text, boolean, text, boolean, text, text, text, text[], bigint) to anon, authenticated;
+
+create or replace function public.get_or_heartbeat_constellation_room(
+  p_slug text,
+  p_client_id text,
+  p_access_code text default null,
+  p_token text default null,
+  p_guest_name text default null,
+  p_tuned_in boolean default true,
+  p_leaving boolean default false
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_room public.constellation_rooms;
+  v_user public.app_users;
+  v_now_ms bigint := (extract(epoch from now()) * 1000)::bigint;
+  v_cutoff_ms bigint := v_now_ms - 25000;
+  v_rxn_cutoff_ms bigint := v_now_ms - 15000;
+  v_cleaned_listeners jsonb := '{}'::jsonb;
+  v_cleaned_rxns jsonb := '[]'::jsonb;
+  v_display_name text;
+begin
+  perform public.prune_expired_constellation_rooms();
+
+  select * into v_room
+  from public.constellation_rooms
+  where slug = lower(btrim(coalesce(p_slug, '')))
+  for update;
+
+  if not found then
+    raise exception 'Constellation Room not found or has dissolved';
+  end if;
+
+  if p_token is not null and btrim(p_token) <> '' then
+    select u.* into v_user
+    from public.app_sessions s
+    join public.app_users u on u.id = s.user_id
+    where s.token = p_token;
+  end if;
+
+  if v_room.access_code is not null and btrim(v_room.access_code) <> ''
+     and v_room.host_client_id <> btrim(coalesce(p_client_id, ''))
+     and (v_user.id is null or v_room.host_user_id is distinct from v_user.id) then
+    if btrim(coalesce(p_access_code, '')) <> btrim(v_room.access_code) then
+      raise exception 'PASSCODE_REQUIRED:This Constellation Room requires an invite code';
+    end if;
+  end if;
+
+  select coalesce(jsonb_object_agg(k, v), '{}'::jsonb)
+  into v_cleaned_listeners
+  from jsonb_each(coalesce(v_room.active_listeners, '{}'::jsonb)) as e(k, v)
+  where coalesce((v->>'lastSeenMs')::bigint, 0) >= v_cutoff_ms
+    and k <> btrim(coalesce(p_client_id, ''));
+
+  if not coalesce(p_leaving, false) and btrim(coalesce(p_client_id, '')) <> '' then
+    v_display_name := coalesce(
+      v_user.username,
+      nullif(left(btrim(coalesce(p_guest_name, '')), 24), '')
+    );
+    v_cleaned_listeners := v_cleaned_listeners || jsonb_build_object(
+      btrim(p_client_id),
+      jsonb_strip_nulls(jsonb_build_object(
+        'clientId', btrim(p_client_id),
+        'username', v_display_name,
+        'avatarUrl', v_user.avatar_url,
+        'tunedIn', coalesce(p_tuned_in, true),
+        'lastSeenMs', v_now_ms
+      ))
+    );
+  end if;
+
+  select coalesce(jsonb_agg(elem), '[]'::jsonb)
+  into v_cleaned_rxns
+  from jsonb_array_elements(coalesce(v_room.recent_reactions, '[]'::jsonb)) as elem
+  where coalesce((elem->>'createdAtMs')::bigint, 0) >= v_rxn_cutoff_ms;
+
+  update public.constellation_rooms
+  set active_listeners = v_cleaned_listeners,
+      recent_reactions = v_cleaned_rxns,
+      updated_at = case when coalesce(p_leaving, false) then updated_at else now() end
+  where slug = v_room.slug
+  returning * into v_room;
+
+  return public.serialize_constellation_room_json(v_room, true);
+end;
+$$;
+
+grant execute on function public.get_or_heartbeat_constellation_room(text, text, text, text, text, boolean, boolean) to anon, authenticated;
+
+create or replace function public.update_constellation_room_playback(
+  p_slug text,
+  p_client_id text,
+  p_access_code text default null,
+  p_token text default null,
+  p_dev_passcode text default null,
+  p_queue_track_ids text[] default null,
+  p_started_at_ms bigint default null,
+  p_is_paused boolean default null,
+  p_paused_offset_sec double precision default null,
+  p_allow_guest_dj boolean default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_room public.constellation_rooms;
+  v_user public.app_users;
+  v_is_host boolean := false;
+  v_is_dev boolean := false;
+  v_dev_salt constant text := '04803f7afd880d2c9b708b9bd831e00a';
+  v_dev_hash constant text := 'dac49a7ec9daec469e5a5a9c23a4d78e49edc42eb375356ef3a3e78b6346d9d0';
+begin
+  select * into v_room
+  from public.constellation_rooms
+  where slug = lower(btrim(coalesce(p_slug, '')))
+  for update;
+
+  if not found then
+    raise exception 'Constellation Room not found';
+  end if;
+
+  if p_dev_passcode is not null and btrim(p_dev_passcode) <> '' then
+    if encode(digest(v_dev_salt || ':' || btrim(p_dev_passcode), 'sha256'), 'hex') = v_dev_hash then
+      v_is_dev := true;
+    end if;
+  end if;
+
+  if p_token is not null and btrim(p_token) <> '' then
+    select u.* into v_user
+    from public.app_sessions s
+    join public.app_users u on u.id = s.user_id
+    where s.token = p_token;
+  end if;
+
+  v_is_host := (v_room.host_client_id = btrim(coalesce(p_client_id, '')))
+    or (v_user.id is not null and v_room.host_user_id = v_user.id);
+
+  if not v_is_host and not v_is_dev then
+    if v_room.access_code is not null and btrim(v_room.access_code) <> ''
+       and btrim(coalesce(p_access_code, '')) <> btrim(v_room.access_code) then
+      raise exception 'Invalid room invite code';
+    end if;
+    if not v_room.allow_guest_dj then
+      raise exception 'Only the Room Host can control playback right now';
+    end if;
+  end if;
+
+  update public.constellation_rooms
+  set queue_track_ids = coalesce(p_queue_track_ids, queue_track_ids),
+      started_at_ms = coalesce(p_started_at_ms, started_at_ms),
+      is_paused = coalesce(p_is_paused, is_paused),
+      paused_offset_sec = coalesce(p_paused_offset_sec, paused_offset_sec),
+      allow_guest_dj = case when (v_is_host or v_is_dev) and p_allow_guest_dj is not null then p_allow_guest_dj else allow_guest_dj end,
+      updated_at = now()
+  where slug = v_room.slug
+  returning * into v_room;
+
+  return public.serialize_constellation_room_json(v_room, true);
+end;
+$$;
+
+grant execute on function public.update_constellation_room_playback(text, text, text, text, text, text[], bigint, boolean, double precision, boolean) to anon, authenticated;
+
+create or replace function public.post_constellation_room_chat(
+  p_slug text,
+  p_client_id text,
+  p_access_code text default null,
+  p_token text default null,
+  p_guest_name text default null,
+  p_body text default ''
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_room public.constellation_rooms;
+  v_user public.app_users;
+  v_clean_body text := left(btrim(coalesce(p_body, '')), 240);
+  v_author_name text;
+  v_msg jsonb;
+  v_msgs jsonb;
+begin
+  if v_clean_body = '' then
+    raise exception 'Message cannot be empty';
+  end if;
+
+  select * into v_room
+  from public.constellation_rooms
+  where slug = lower(btrim(coalesce(p_slug, '')))
+  for update;
+
+  if not found then
+    raise exception 'Constellation Room not found';
+  end if;
+
+  if p_token is not null and btrim(p_token) <> '' then
+    select u.* into v_user
+    from public.app_sessions s
+    join public.app_users u on u.id = s.user_id
+    where s.token = p_token;
+  end if;
+
+  if v_room.access_code is not null and btrim(v_room.access_code) <> ''
+     and v_room.host_client_id <> btrim(coalesce(p_client_id, ''))
+     and (v_user.id is null or v_room.host_user_id is distinct from v_user.id)
+     and btrim(coalesce(p_access_code, '')) <> btrim(v_room.access_code) then
+    raise exception 'Invalid room invite code';
+  end if;
+
+  v_author_name := coalesce(
+    v_user.username,
+    nullif(left(btrim(coalesce(p_guest_name, '')), 24), ''),
+    'Stargazer'
+  );
+
+  v_msg := jsonb_strip_nulls(jsonb_build_object(
+    'id', gen_random_uuid()::text,
+    'authorId', coalesce(v_user.id::text, 'guest:' || btrim(coalesce(p_client_id, 'anon'))),
+    'authorUsername', v_author_name,
+    'avatarUrl', v_user.avatar_url,
+    'isGuest', (v_user.id is null),
+    'body', v_clean_body,
+    'createdAt', now()
+  ));
+
+  select coalesce(jsonb_agg(elem), '[]'::jsonb)
+  into v_msgs
+  from (
+    select elem, ord
+    from jsonb_array_elements(coalesce(v_room.chat_messages, '[]'::jsonb) || jsonb_build_array(v_msg)) with ordinality as t(elem, ord)
+    order by ord desc
+    limit 30
+  ) sub;
+
+  select coalesce(jsonb_agg(elem order by ord desc), '[]'::jsonb)
+  into v_msgs
+  from jsonb_array_elements(v_msgs) with ordinality as t(elem, ord);
+
+  update public.constellation_rooms
+  set chat_messages = v_msgs,
+      updated_at = now()
+  where slug = v_room.slug
+  returning * into v_room;
+
+  return public.serialize_constellation_room_json(v_room, true);
+end;
+$$;
+
+grant execute on function public.post_constellation_room_chat(text, text, text, text, text, text) to anon, authenticated;
+
+create or replace function public.send_constellation_room_reaction(
+  p_slug text,
+  p_client_id text,
+  p_access_code text default null,
+  p_emoji text default '✨',
+  p_username text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_room public.constellation_rooms;
+  v_now_ms bigint := (extract(epoch from now()) * 1000)::bigint;
+  v_cutoff_ms bigint := v_now_ms - 15000;
+  v_rxns jsonb;
+  v_new_rxn jsonb;
+begin
+  if p_emoji is null or not (p_emoji = any(array['✨', '🪐', '🔥', '💜', '🌙', '🎵'])) then
+    raise exception 'Unsupported reaction';
+  end if;
+
+  select * into v_room
+  from public.constellation_rooms
+  where slug = lower(btrim(coalesce(p_slug, '')))
+  for update;
+
+  if not found then
+    raise exception 'Constellation Room not found';
+  end if;
+
+  if v_room.access_code is not null and btrim(v_room.access_code) <> ''
+     and v_room.host_client_id <> btrim(coalesce(p_client_id, ''))
+     and btrim(coalesce(p_access_code, '')) <> btrim(v_room.access_code) then
+    raise exception 'Invalid room invite code';
+  end if;
+
+  v_new_rxn := jsonb_strip_nulls(jsonb_build_object(
+    'id', gen_random_uuid()::text,
+    'emoji', p_emoji,
+    'username', nullif(left(btrim(coalesce(p_username, '')), 24), ''),
+    'createdAtMs', v_now_ms
+  ));
+
+  select coalesce(jsonb_agg(elem), '[]'::jsonb)
+  into v_rxns
+  from (
+    select elem
+    from jsonb_array_elements(coalesce(v_room.recent_reactions, '[]'::jsonb) || jsonb_build_array(v_new_rxn)) with ordinality as t(elem, ord)
+    where coalesce((elem->>'createdAtMs')::bigint, 0) >= v_cutoff_ms
+    order by ord desc
+    limit 30
+  ) sub;
+
+  update public.constellation_rooms
+  set recent_reactions = v_rxns,
+      updated_at = now()
+  where slug = v_room.slug
+  returning * into v_room;
+
+  return public.serialize_constellation_room_json(v_room, true);
+end;
+$$;
+
+grant execute on function public.send_constellation_room_reaction(text, text, text, text, text) to anon, authenticated;
+
+create or replace function public.dissolve_constellation_room(
+  p_slug text,
+  p_client_id text,
+  p_token text default null,
+  p_dev_passcode text default null
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_room public.constellation_rooms;
+  v_user public.app_users;
+  v_is_dev boolean := false;
+  v_dev_salt constant text := '04803f7afd880d2c9b708b9bd831e00a';
+  v_dev_hash constant text := 'dac49a7ec9daec469e5a5a9c23a4d78e49edc42eb375356ef3a3e78b6346d9d0';
+begin
+  select * into v_room
+  from public.constellation_rooms
+  where slug = lower(btrim(coalesce(p_slug, '')));
+
+  if not found then
+    return;
+  end if;
+
+  if p_dev_passcode is not null and btrim(p_dev_passcode) <> '' then
+    if encode(digest(v_dev_salt || ':' || btrim(p_dev_passcode), 'sha256'), 'hex') = v_dev_hash then
+      v_is_dev := true;
+    end if;
+  end if;
+
+  if p_token is not null and btrim(p_token) <> '' then
+    select u.* into v_user
+    from public.app_sessions s
+    join public.app_users u on u.id = s.user_id
+    where s.token = p_token;
+  end if;
+
+  if not v_is_dev
+     and v_room.host_client_id <> btrim(coalesce(p_client_id, ''))
+     and (v_user.id is null or v_room.host_user_id is distinct from v_user.id) then
+    raise exception 'Only the Room Host or a Developer can dissolve this room';
+  end if;
+
+  delete from public.constellation_rooms where slug = v_room.slug;
+end;
+$$;
+
+grant execute on function public.dissolve_constellation_room(text, text, text, text) to anon, authenticated;
+
+
 
 
 

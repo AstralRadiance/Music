@@ -5,6 +5,8 @@ import {
   CloudConfig,
   CommunityComment,
   CommunityPost,
+  ConstellationRoomState,
+  ConstellationRoomSummary,
   CreateCommunityPostInput,
   CreateMusicRequestInput,
   CreatePatchNoteInput,
@@ -21,6 +23,7 @@ import {
   PatchNoteEntry,
   Playlist,
   PublicUserProfile,
+  SaveConstellationRoomInput,
   SemiPlaylist,
   Track,
   UpdatePlaylistInput,
@@ -1458,5 +1461,206 @@ export class SupabaseBackend implements MusicBackend {
     return this.mapGlobalStreamHubPayload(
       (data as Record<string, unknown>) || null
     );
+  }
+
+  private mapConstellationRoomPayload(
+    raw: Record<string, unknown>,
+    includeHub = true
+  ): ConstellationRoomState {
+    const summary: ConstellationRoomSummary = {
+      slug: String(raw.slug || ''),
+      name: String(raw.name || 'Constellation Room'),
+      vibeTag: String(raw.vibeTag || 'Cosmic Chill'),
+      isPrivate: Boolean(raw.isPrivate),
+      hasAccessCode: Boolean(raw.hasAccessCode),
+      allowGuestDj: raw.allowGuestDj !== false,
+      hostClientId: String(raw.hostClientId || ''),
+      hostUsername: String(raw.hostUsername || 'Stargazer'),
+      queueTrackIds: Array.isArray(raw.queueTrackIds)
+        ? raw.queueTrackIds.map((id) => String(id)).filter(Boolean)
+        : [],
+      startedAtMs: Number(raw.startedAtMs || 0),
+      isPaused: Boolean(raw.isPaused),
+      pausedOffsetSec: Number(raw.pausedOffsetSec || 0),
+      listenerCount: Number(raw.listenerCount || 0),
+      activeListeners: Array.isArray(raw.activeListeners)
+        ? (raw.activeListeners as GlobalStreamListenerPresence[])
+        : [],
+      updatedAt: String(raw.updatedAt || new Date().toISOString()),
+      expiresAt: String(raw.expiresAt || new Date().toISOString()),
+    };
+    return {
+      ...summary,
+      chatMessages:
+        includeHub && Array.isArray(raw.chatMessages)
+          ? (raw.chatMessages as GlobalStreamChatMessage[])
+          : [],
+      recentReactions:
+        includeHub && Array.isArray(raw.recentReactions)
+          ? (raw.recentReactions as GlobalStreamReaction[])
+          : [],
+    };
+  }
+
+  async listPublicConstellationRooms(): Promise<ConstellationRoomSummary[]> {
+    const { data, error } = await this.client.rpc(
+      'list_public_constellation_rooms'
+    );
+    if (error || !Array.isArray(data)) return [];
+    return data.map((item) =>
+      this.mapConstellationRoomPayload(item as Record<string, unknown>, false)
+    );
+  }
+
+  async saveConstellationRoom(
+    input: SaveConstellationRoomInput
+  ): Promise<ConstellationRoomState> {
+    const session = this.getStoredSession();
+    const { data, error } = await this.client.rpc('save_constellation_room', {
+      p_slug: input.slug || input.name,
+      p_name: input.name,
+      p_vibe_tag: input.vibeTag || 'Cosmic Chill',
+      p_is_private: Boolean(input.isPrivate),
+      p_access_code: input.accessCode || null,
+      p_allow_guest_dj: input.allowGuestDj !== false,
+      p_client_id: input.clientId,
+      p_token: session?.token || null,
+      p_guest_name: input.guestName || null,
+      p_queue_track_ids: input.queueTrackIds || [],
+      p_started_at_ms: Math.round(input.startedAtMs || Date.now()),
+    });
+    if (error) throw new Error(error.message);
+    return this.mapConstellationRoomPayload(
+      (data as Record<string, unknown>) || {},
+      true
+    );
+  }
+
+  async heartbeatConstellationRoom(input: {
+    slug: string;
+    clientId: string;
+    accessCode?: string | null;
+    guestName?: string | null;
+    tunedIn?: boolean;
+    leaving?: boolean;
+  }): Promise<ConstellationRoomState> {
+    const session = this.getStoredSession();
+    const { data, error } = await this.client.rpc(
+      'get_or_heartbeat_constellation_room',
+      {
+        p_slug: input.slug,
+        p_client_id: input.clientId,
+        p_access_code: input.accessCode || null,
+        p_token: session?.token || null,
+        p_guest_name: input.guestName || null,
+        p_tuned_in: input.tunedIn !== false,
+        p_leaving: Boolean(input.leaving),
+      }
+    );
+    if (error) throw new Error(error.message);
+    return this.mapConstellationRoomPayload(
+      (data as Record<string, unknown>) || {},
+      true
+    );
+  }
+
+  async updateConstellationRoomPlayback(input: {
+    slug: string;
+    clientId: string;
+    accessCode?: string | null;
+    devPasscode?: string;
+    queueTrackIds?: string[];
+    startedAtMs?: number;
+    isPaused?: boolean;
+    pausedOffsetSec?: number;
+    allowGuestDj?: boolean;
+  }): Promise<ConstellationRoomState> {
+    const session = this.getStoredSession();
+    const { data, error } = await this.client.rpc(
+      'update_constellation_room_playback',
+      {
+        p_slug: input.slug,
+        p_client_id: input.clientId,
+        p_access_code: input.accessCode || null,
+        p_token: session?.token || null,
+        p_dev_passcode: input.devPasscode || null,
+        p_queue_track_ids: input.queueTrackIds ?? null,
+        p_started_at_ms:
+          input.startedAtMs !== undefined ? Math.round(input.startedAtMs) : null,
+        p_is_paused: input.isPaused ?? null,
+        p_paused_offset_sec: input.pausedOffsetSec ?? null,
+        p_allow_guest_dj: input.allowGuestDj ?? null,
+      }
+    );
+    if (error) throw new Error(error.message);
+    return this.mapConstellationRoomPayload(
+      (data as Record<string, unknown>) || {},
+      true
+    );
+  }
+
+  async postConstellationRoomChat(input: {
+    slug: string;
+    clientId: string;
+    accessCode?: string | null;
+    guestName?: string | null;
+    body: string;
+  }): Promise<ConstellationRoomState> {
+    const session = this.getStoredSession();
+    const { data, error } = await this.client.rpc(
+      'post_constellation_room_chat',
+      {
+        p_slug: input.slug,
+        p_client_id: input.clientId,
+        p_access_code: input.accessCode || null,
+        p_token: session?.token || null,
+        p_guest_name: input.guestName || null,
+        p_body: input.body,
+      }
+    );
+    if (error) throw new Error(error.message);
+    return this.mapConstellationRoomPayload(
+      (data as Record<string, unknown>) || {},
+      true
+    );
+  }
+
+  async sendConstellationRoomReaction(input: {
+    slug: string;
+    clientId: string;
+    accessCode?: string | null;
+    emoji: string;
+    username?: string | null;
+  }): Promise<ConstellationRoomState> {
+    const { data, error } = await this.client.rpc(
+      'send_constellation_room_reaction',
+      {
+        p_slug: input.slug,
+        p_client_id: input.clientId,
+        p_access_code: input.accessCode || null,
+        p_emoji: input.emoji,
+        p_username: input.username || null,
+      }
+    );
+    if (error) throw new Error(error.message);
+    return this.mapConstellationRoomPayload(
+      (data as Record<string, unknown>) || {},
+      true
+    );
+  }
+
+  async dissolveConstellationRoom(input: {
+    slug: string;
+    clientId: string;
+    devPasscode?: string;
+  }): Promise<void> {
+    const session = this.getStoredSession();
+    const { error } = await this.client.rpc('dissolve_constellation_room', {
+      p_slug: input.slug,
+      p_client_id: input.clientId,
+      p_token: session?.token || null,
+      p_dev_passcode: input.devPasscode || null,
+    });
+    if (error) throw new Error(error.message);
   }
 }

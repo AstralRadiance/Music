@@ -108,6 +108,7 @@ export interface DeepLinkTarget {
   timeSec?: number;
   playlistId?: string;
   streamGlobal?: boolean;
+  roomSlug?: string;
   username?: string;
 }
 
@@ -124,9 +125,10 @@ export function parseDeepLinkSearch(search: string): DeepLinkTarget | null {
     Number.isFinite(parsedT) && parsedT >= 0 ? parsedT : undefined;
   const playlistId = params.get('playlist')?.trim() || undefined;
   const streamGlobal = params.get('stream')?.trim().toLowerCase() === 'global';
+  const roomSlug = params.get('room')?.trim().toLowerCase() || undefined;
   const rawUser = params.get('user')?.trim().replace(/^@/, '') || undefined;
 
-  if (!trackId && !playlistId && !streamGlobal && !rawUser) {
+  if (!trackId && !playlistId && !streamGlobal && !roomSlug && !rawUser) {
     return null;
   }
 
@@ -135,6 +137,7 @@ export function parseDeepLinkSearch(search: string): DeepLinkTarget | null {
     timeSec,
     playlistId,
     streamGlobal,
+    roomSlug,
     username: rawUser,
   };
 }
@@ -165,6 +168,17 @@ export function buildDeepLinkUrl(
   }
   if (target.streamGlobal) {
     url.searchParams.set('stream', 'global');
+  }
+  if (target.roomSlug) {
+    const cleanSlug = target.roomSlug
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/(^-+|-+$)/g, '')
+      .slice(0, 48);
+    if (cleanSlug) {
+      url.searchParams.set('room', cleanSlug);
+    }
   }
   if (target.username) {
     url.searchParams.set('user', target.username.replace(/^@/, ''));

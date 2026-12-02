@@ -47,10 +47,19 @@ import {
   copyShareUrlToClipboard,
   getOrCreateStargazerClientId,
 } from '../utils/lyricsAndShare';
+import {
+  ConstellationRoomsSection,
+  type ConstellationRoomsSectionProps,
+} from './ConstellationRoomsSection';
 
-export type StreamMode = 'none' | 'global-synced' | 'personal-random';
+export type StreamMode =
+  | 'none'
+  | 'global-synced'
+  | 'personal-random'
+  | 'constellation-room';
 
 interface GalaxyStreamsViewProps {
+  constellationRoomsProps?: ConstellationRoomsSectionProps;
   tracks: Track[];
   playlists: Playlist[];
   favouriteTrackIds: Set<string>;
@@ -105,6 +114,7 @@ interface GalaxyStreamsViewProps {
 }
 
 export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
+  constellationRoomsProps,
   tracks,
   playlists,
   favouriteTrackIds,
@@ -1688,6 +1698,10 @@ export const GalaxyStreamsView: React.FC<GalaxyStreamsViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {constellationRoomsProps && (
+        <ConstellationRoomsSection {...constellationRoomsProps} />
       )}
     </div>
   );

@@ -947,10 +947,10 @@ test('Astral Radiance Music API — accounts, uploads, cover art, edit permissio
     '../src/data/patchNotesHistory.ts'
   );
   assert.ok(
-    Array.isArray(BUILT_IN_PATCH_NOTES) && BUILT_IN_PATCH_NOTES.length >= 12,
-    'Should include built-in release history v1.0 through v2.1'
+    Array.isArray(BUILT_IN_PATCH_NOTES) && BUILT_IN_PATCH_NOTES.length >= 13,
+    'Should include built-in release history v1.0 through v2.2'
   );
-  assert.equal(BUILT_IN_PATCH_NOTES[0].version, 'v2.1');
+  assert.equal(BUILT_IN_PATCH_NOTES[0].version, 'v2.2');
 
   const initPatchRes = await fetch(`${baseUrl}/api/patch-notes`);
   assert.equal(initPatchRes.status, 200);
@@ -1449,4 +1449,246 @@ test('Astral Radiance Music API — accounts, uploads, cover art, edit permissio
   const { hub: hubAfterPromote } = await promoteRes.json();
   assert.deepEqual(hubAfterPromote.queueTrackIds, ['track-a', lyricTrack.id]);
   assert.equal(hubAfterPromote.updatedBy, 'Community Vote');
+
+  // 14. v2.2 Ephemeral Constellation Listening Rooms + ?room=... Deep Links + Trial 5 Harmonic DJ Flow
+  const {
+    buildDeepLinkUrl: buildLinkV22,
+    parseDeepLinkSearch: parseLinkV22,
+  } = await import('../src/utils/lyricsAndShare.ts');
+  const { computeConstellationRoomSnapshot } = await import(
+    '../src/utils/galaxyStreamSync.ts'
+  );
+  const {
+    analyzePcmForBpmKeyEnergy,
+    sortTracksByHarmonicFlow,
+  } = await import('../src/utils/harmonicAnalyzer.ts');
+
+  const roomShareUrl = buildLinkV22(
+    { roomSlug: 'LoFi Observatory!!' },
+    'https://astralradiance.github.io/Music/'
+  );
+  assert.equal(
+    roomShareUrl,
+    'https://astralradiance.github.io/Music/?room=lofi-observatory'
+  );
+  const parsedRoomLink = parseLinkV22('?room=lofi-observatory');
+  assert.equal(parsedRoomLink?.roomSlug, 'lofi-observatory');
+
+  // Create passcode-protected Constellation Room
+  const createRoomRes = await fetch(`${baseUrl}/api/rooms`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${alice.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      slug: 'Midnight Study Nebula',
+      name: 'Midnight Study Nebula',
+      vibeTag: 'Study Nebula',
+      isPrivate: false,
+      accessCode: 'starlight7',
+      allowGuestDj: false,
+      clientId: 'sg-host-alice',
+      queueTrackIds: [lyricTrack.id],
+      startedAtMs: 1_800_000_000_000,
+    }),
+  });
+  assert.equal(createRoomRes.status, 201);
+  const { room: createdRoom } = await createRoomRes.json();
+  assert.equal(createdRoom.slug, 'midnight-study-nebula');
+  assert.equal(createdRoom.hasAccessCode, true);
+  assert.equal(createdRoom.hostUsername, alice.user.username);
+
+  // Public room directory lists public rooms without leaking accessCode
+  const listRoomsRes = await fetch(`${baseUrl}/api/rooms`);
+  assert.equal(listRoomsRes.status, 200);
+  const { rooms: publicRooms } = await listRoomsRes.json();
+  assert.equal(publicRooms.length, 1);
+  assert.equal(publicRooms[0].slug, 'midnight-study-nebula');
+  assert.equal(publicRooms[0].accessCode, undefined);
+
+  // Joining without passcode returns PASSCODE_REQUIRED
+  const joinNoCodeRes = await fetch(
+    `${baseUrl}/api/rooms/midnight-study-nebula/heartbeat`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientId: 'sg-guest-bob',
+        guestName: 'Bob',
+        tunedIn: true,
+      }),
+    }
+  );
+  assert.equal(joinNoCodeRes.status, 403);
+  const joinNoCodeBody = await joinNoCodeRes.json();
+  assert.ok(String(joinNoCodeBody.error).startsWith('PASSCODE_REQUIRED:'));
+
+  // Joining with valid passcode succeeds
+  const joinWithCodeRes = await fetch(
+    `${baseUrl}/api/rooms/midnight-study-nebula/heartbeat`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientId: 'sg-guest-bob',
+        guestName: 'Bob',
+        accessCode: 'starlight7',
+        tunedIn: true,
+      }),
+    }
+  );
+  assert.equal(joinWithCodeRes.status, 200);
+  const { room: joinedRoom } = await joinWithCodeRes.json();
+  assert.equal(joinedRoom.listenerCount, 2);
+
+  // Guest cannot hijack playback when allowGuestDj is false, but Host can pause/update
+  const guestBlockedPlayback = await fetch(
+    `${baseUrl}/api/rooms/midnight-study-nebula/playback`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientId: 'sg-guest-bob',
+        accessCode: 'starlight7',
+        isPaused: true,
+        pausedOffsetSec: 18,
+      }),
+    }
+  );
+  assert.equal(guestBlockedPlayback.status, 403);
+
+  const hostPauseRes = await fetch(
+    `${baseUrl}/api/rooms/midnight-study-nebula/playback`,
+    {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${alice.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        clientId: 'sg-host-alice',
+        isPaused: true,
+        pausedOffsetSec: 11.5,
+      }),
+    }
+  );
+  assert.equal(hostPauseRes.status, 200);
+  const { room: pausedRoom } = await hostPauseRes.json();
+  assert.equal(pausedRoom.isPaused, true);
+  const roomSnap = computeConstellationRoomSnapshot(
+    [lyricTrack],
+    pausedRoom,
+    1_800_000_090_000
+  );
+  assert.equal(roomSnap?.currentTrack.id, lyricTrack.id);
+  assert.equal(roomSnap?.offsetSec, 11.5);
+
+  // Room chat & floating reaction
+  const roomChatRes = await fetch(
+    `${baseUrl}/api/rooms/midnight-study-nebula/chat`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientId: 'sg-guest-bob',
+        guestName: 'Bob',
+        accessCode: 'starlight7',
+        body: 'Synced in the study nebula!',
+      }),
+    }
+  );
+  assert.equal(roomChatRes.status, 201);
+  const { room: chattedRoom } = await roomChatRes.json();
+  assert.equal(chattedRoom.chatMessages.length, 1);
+  assert.equal(chattedRoom.chatMessages[0].body, 'Synced in the study nebula!');
+
+  const roomRxnRes = await fetch(
+    `${baseUrl}/api/rooms/midnight-study-nebula/reaction`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientId: 'sg-guest-bob',
+        username: 'Bob',
+        accessCode: 'starlight7',
+        emoji: '✨',
+      }),
+    }
+  );
+  assert.equal(roomRxnRes.status, 200);
+  const { room: reactedRoom } = await roomRxnRes.json();
+  assert.equal(reactedRoom.recentReactions.length, 1);
+
+  // Host dissolves room -> zero residual rooms
+  const dissolveRes = await fetch(
+    `${baseUrl}/api/rooms/midnight-study-nebula`,
+    {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${alice.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ clientId: 'sg-host-alice' }),
+    }
+  );
+  assert.equal(dissolveRes.status, 200);
+  const listAfterDissolve = await (await fetch(`${baseUrl}/api/rooms`)).json();
+  assert.equal(listAfterDissolve.rooms.length, 0);
+
+  // Trial 5: Synthetic 120 BPM (2 Hz pulses) 440 Hz A-minor triad PCM analysis + Harmonic DJ ordering
+  const sr = 8000;
+  const synthSamples = new Float32Array(sr * 10);
+  for (let i = 0; i < synthSamples.length; i++) {
+    const tSec = i / sr;
+    const beatPhase = (tSec * 2) % 1; // 2 beats/sec = 120 BPM
+    const env = Math.exp(-beatPhase * 6);
+    const tone =
+      0.55 * Math.sin(2 * Math.PI * 220 * tSec) +
+      0.3 * Math.sin(2 * Math.PI * 261.63 * tSec) +
+      0.25 * Math.sin(2 * Math.PI * 329.63 * tSec);
+    synthSamples[i] = env * tone;
+  }
+  const detectedSig = analyzePcmForBpmKeyEnergy(synthSamples, sr);
+  assert.ok(
+    Math.abs(detectedSig.bpm - 120) <= 4,
+    `Expected ~120 BPM, got ${detectedSig.bpm}`
+  );
+  assert.ok(/^\d{1,2}[AB]$/.test(detectedSig.camelot));
+
+  const mockAnchor = { ...lyricTrack, id: 'anchor-8a' };
+  const mockClashing = { ...lyricTrack, id: 'clash-2b' };
+  const mockCompatible = { ...lyricTrack, id: 'match-9a' };
+  const orderedDj = sortTracksByHarmonicFlow(
+    [mockClashing, mockCompatible],
+    {
+      'anchor-8a': {
+        bpm: 120,
+        keyName: 'A Minor',
+        shortKey: 'Am',
+        camelot: '8A',
+        energy: 'groove',
+      },
+      'clash-2b': {
+        bpm: 162,
+        keyName: 'F# Major',
+        shortKey: 'F#',
+        camelot: '2B',
+        energy: 'high',
+      },
+      'match-9a': {
+        bpm: 122,
+        keyName: 'E Minor',
+        shortKey: 'Em',
+        camelot: '9A',
+        energy: 'groove',
+      },
+    },
+    mockAnchor
+  );
+  assert.equal(
+    orderedDj[0].id,
+    'match-9a',
+    'Harmonic DJ Flow prioritizes adjacent Camelot key (8A -> 9A) and matching BPM over clashing key/tempo'
+  );
 });

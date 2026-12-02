@@ -284,6 +284,43 @@ export interface GlobalStreamHubState extends GlobalStreamQueueState {
   lockedRoundKey: string;
 }
 
+export interface ConstellationRoomSummary {
+  slug: string;
+  name: string;
+  vibeTag: string;
+  isPrivate: boolean;
+  hasAccessCode: boolean;
+  allowGuestDj: boolean;
+  hostClientId: string;
+  hostUsername: string;
+  queueTrackIds: string[];
+  startedAtMs: number;
+  isPaused: boolean;
+  pausedOffsetSec: number;
+  listenerCount: number;
+  activeListeners: GlobalStreamListenerPresence[];
+  updatedAt: string;
+  expiresAt: string;
+}
+
+export interface ConstellationRoomState extends ConstellationRoomSummary {
+  chatMessages: GlobalStreamChatMessage[];
+  recentReactions: GlobalStreamReaction[];
+}
+
+export interface SaveConstellationRoomInput {
+  slug?: string;
+  name: string;
+  vibeTag?: string;
+  isPrivate?: boolean;
+  accessCode?: string | null;
+  allowGuestDj?: boolean;
+  clientId: string;
+  guestName?: string;
+  queueTrackIds?: string[];
+  startedAtMs?: number;
+}
+
 export interface MusicBackend {
   readonly mode: StorageMode;
   getCurrentSession(): Promise<AuthSession | null>;
@@ -406,5 +443,49 @@ export interface MusicBackend {
     currentStartedAtMs: number;
     candidateIds: string[];
   }): Promise<GlobalStreamHubState>;
+
+  // v2.2 Ephemeral Zero-Bloat Constellation Listening Rooms
+  listPublicConstellationRooms(): Promise<ConstellationRoomSummary[]>;
+  saveConstellationRoom(
+    input: SaveConstellationRoomInput
+  ): Promise<ConstellationRoomState>;
+  heartbeatConstellationRoom(input: {
+    slug: string;
+    clientId: string;
+    accessCode?: string | null;
+    guestName?: string | null;
+    tunedIn?: boolean;
+    leaving?: boolean;
+  }): Promise<ConstellationRoomState>;
+  updateConstellationRoomPlayback(input: {
+    slug: string;
+    clientId: string;
+    accessCode?: string | null;
+    devPasscode?: string;
+    queueTrackIds?: string[];
+    startedAtMs?: number;
+    isPaused?: boolean;
+    pausedOffsetSec?: number;
+    allowGuestDj?: boolean;
+  }): Promise<ConstellationRoomState>;
+  postConstellationRoomChat(input: {
+    slug: string;
+    clientId: string;
+    accessCode?: string | null;
+    guestName?: string | null;
+    body: string;
+  }): Promise<ConstellationRoomState>;
+  sendConstellationRoomReaction(input: {
+    slug: string;
+    clientId: string;
+    accessCode?: string | null;
+    emoji: string;
+    username?: string | null;
+  }): Promise<ConstellationRoomState>;
+  dissolveConstellationRoom(input: {
+    slug: string;
+    clientId: string;
+    devPasscode?: string;
+  }): Promise<void>;
 }
 

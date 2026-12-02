@@ -2111,6 +2111,353 @@ export function createMusicApiApp() {
     res.json({ hub: pruneAndSerializeGlobalStreamHub() });
   });
 
+  // ================= EPHEMERAL CONSTELLATION LISTENING ROOMS (0 DISK BYTES) =================
+  const ROOM_TTL_MS = 2 * 60 * 60 * 1000;
+  const MAX_ACTIVE_ROOMS = 25;
+  const constellationRooms = new Map();
+
+  function normalizeRoomSlug(rawSlug) {
+    const cleaned = String(rawSlug || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/(^-+|-+$)/g, '')
+      .slice(0, 48);
+    return cleaned || `room-${crypto.randomBytes(3).toString('hex')}`;
+  }
+
+  function pruneConstellationRooms() {
+    const now = Date.now();
+    for (const [slug, room] of constellationRooms.entries()) {
+      if (now - room.updatedAtMs > ROOM_TTL_MS) {
+        constellationRooms.delete(slug);
+      }
+    }
+    if (constellationRooms.size > MAX_ACTIVE_ROOMS) {
+      const oldestFirst = Array.from(constellationRooms.values()).sort(
+        (a, b) => a.updatedAtMs - b.updatedAtMs
+      );
+      while (constellationRooms.size > MAX_ACTIVE_ROOMS && oldestFirst.length > 0) {
+        const victim = oldestFirst.shift();
+        if (victim) constellationRooms.delete(victim.slug);
+      }
+    }
+  }
+
+  function serializeConstellationRoom(room, includeHub = true) {
+    const now = Date.now();
+    const activeListeners = [];
+    for (const [cid, entry] of Object.entries(room.activeListeners || {})) {
+      if (now - Number(entry.lastSeenMs || 0) <= 25000) {
+        activeListeners.push({
+          clientId: cid,
+          username: entry.username || undefined,
+          avatarUrl: entry.avatarUrl || undefined,
+          tunedIn: Boolean(entry.tunedIn),
+          lastSeenMs: Number(entry.lastSeenMs || now),
+        });
+      } else {
+        delete room.activeListeners[cid];
+      }
+    }
+    activeListeners.sort((a, b) => b.lastSeenMs - a.lastSeenMs);
+
+    room.recentReactions = (room.recentReactions || []).filter(
+      (r) => now - Number(r.createdAtMs || 0) <= 15000
+    );
+
+    const summary = {
+      slug: room.slug,
+      name: room.name,
+      vibeTag: room.vibeTag || 'Cosmic Chill',
+      isPrivate: Boolean(room.isPrivate),
+      hasAccessCode: Boolean(room.accessCode),
+      allowGuestDj: Boolean(room.allowGuestDj),
+      hostClientId: room.hostClientId,
+      hostUsername: room.hostUsername || 'Stargazer',
+      queueTrackIds: Array.isArray(room.queueTrackIds) ? room.queueTrackIds : [],
+      startedAtMs: Number(room.startedAtMs || 0),
+      isPaused: Boolean(room.isPaused),
+      pausedOffsetSec: Number(room.pausedOffsetSec || 0),
+      listenerCount: activeListeners.length,
+      activeListeners,
+      updatedAt: new Date(room.updatedAtMs).toISOString(),
+      expiresAt: new Date(room.updatedAtMs + ROOM_TTL_MS).toISOString(),
+    };
+
+    if (!includeHub) return summary;
+    return {
+      ...summary,
+      chatMessages: room.chatMessages || [],
+      recentReactions: room.recentReactions || [],
+    };
+  }
+
+  function verifyRoomAccessCode(room, clientId, user, providedCode) {
+    if (!room.accessCode) return true;
+    if (room.hostClientId === clientId) return true;
+    if (user && room.hostUserId && user.id === room.hostUserId) return true;
+    return String(providedCode || '').trim() === room.accessCode;
+  }
+
+  app.get('/api/rooms', (_req, res) => {
+    pruneConstellationRooms();
+    const publicRooms = Array.from(constellationRooms.values())
+      .filter((r) => !r.isPrivate)
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+      .map((r) => serializeConstellationRoom(r, false));
+    res.json({ rooms: publicRooms });
+  });
+
+  app.post('/api/rooms', (req, res) => {
+    pruneConstellationRooms();
+    const user = getSessionUser(req);
+    const clientId = String(req.body?.clientId || '').trim().slice(0, 64);
+    const name = String(req.body?.name || '').trim().slice(0, 60);
+    if (!clientId) return res.status(400).json({ error: 'clientId is required.' });
+    if (!name) return res.status(400).json({ error: 'Room name is required.' });
+
+    const slug = normalizeRoomSlug(req.body?.slug || name);
+    const existing = constellationRooms.get(slug);
+    if (
+      existing &&
+      existing.hostClientId !== clientId &&
+      (!user || existing.hostUserId !== user.id)
+    ) {
+      return res.status(409).json({
+        error: 'A Constellation Room with that invite slug is already active.',
+      });
+    }
+
+    const now = Date.now();
+    const hostUsername =
+      user?.username ||
+      String(req.body?.guestName || '').trim().slice(0, 24) ||
+      'Stargazer';
+    const hostAvatar = user ? serializeUser(user).avatarUrl : undefined;
+    const accessCode = String(req.body?.accessCode || '').trim().slice(0, 32) || null;
+    const queueTrackIds = Array.isArray(req.body?.queueTrackIds)
+      ? req.body.queueTrackIds.map((id) => String(id || '').trim()).filter(Boolean)
+      : existing?.queueTrackIds || [];
+
+    const room = existing || {
+      slug,
+      hostClientId: clientId,
+      hostUserId: user?.id || null,
+      hostUsername,
+      isPaused: false,
+      pausedOffsetSec: 0,
+      activeListeners: {},
+      chatMessages: [],
+      recentReactions: [],
+    };
+
+    room.name = name;
+    room.vibeTag =
+      String(req.body?.vibeTag || '').trim().slice(0, 32) || 'Cosmic Chill';
+    room.isPrivate = Boolean(req.body?.isPrivate);
+    room.accessCode = accessCode;
+    room.allowGuestDj =
+      req.body?.allowGuestDj === undefined ? true : Boolean(req.body.allowGuestDj);
+    room.queueTrackIds = queueTrackIds;
+    room.startedAtMs =
+      Number(req.body?.startedAtMs) > 0
+        ? Math.round(Number(req.body.startedAtMs))
+        : existing?.startedAtMs || now;
+    room.updatedAtMs = now;
+    room.activeListeners[clientId] = {
+      clientId,
+      username: hostUsername,
+      avatarUrl: hostAvatar,
+      tunedIn: true,
+      lastSeenMs: now,
+    };
+
+    constellationRooms.set(slug, room);
+    pruneConstellationRooms();
+    res.status(existing ? 200 : 201).json({
+      room: serializeConstellationRoom(room, true),
+    });
+  });
+
+  app.post('/api/rooms/:slug/heartbeat', (req, res) => {
+    pruneConstellationRooms();
+    const slug = String(req.params.slug || '').trim().toLowerCase();
+    const room = constellationRooms.get(slug);
+    if (!room) {
+      return res
+        .status(404)
+        .json({ error: 'Constellation Room not found or has dissolved.' });
+    }
+
+    const user = getSessionUser(req);
+    const clientId = String(req.body?.clientId || '').trim().slice(0, 64);
+    if (!verifyRoomAccessCode(room, clientId, user, req.body?.accessCode)) {
+      return res.status(403).json({
+        error: 'PASSCODE_REQUIRED:This Constellation Room requires an invite code.',
+      });
+    }
+
+    const now = Date.now();
+    if (clientId) {
+      if (req.body?.leaving) {
+        delete room.activeListeners[clientId];
+      } else {
+        room.activeListeners[clientId] = {
+          clientId,
+          username:
+            user?.username ||
+            String(req.body?.guestName || '').trim().slice(0, 24) ||
+            undefined,
+          avatarUrl: user ? serializeUser(user).avatarUrl : undefined,
+          tunedIn: req.body?.tunedIn !== false,
+          lastSeenMs: now,
+        };
+        room.updatedAtMs = now;
+      }
+    }
+
+    res.json({ room: serializeConstellationRoom(room, true) });
+  });
+
+  app.put('/api/rooms/:slug/playback', (req, res) => {
+    pruneConstellationRooms();
+    const slug = String(req.params.slug || '').trim().toLowerCase();
+    const room = constellationRooms.get(slug);
+    if (!room) return res.status(404).json({ error: 'Constellation Room not found.' });
+
+    const devCheck = checkDevHeader(req, res);
+    if (devCheck.handled) return;
+    const user = getSessionUser(req);
+    const clientId = String(req.body?.clientId || '').trim().slice(0, 64);
+    const isHost =
+      room.hostClientId === clientId ||
+      Boolean(user && room.hostUserId && user.id === room.hostUserId);
+
+    if (!isHost && !devCheck.valid) {
+      if (!verifyRoomAccessCode(room, clientId, user, req.body?.accessCode)) {
+        return res.status(403).json({ error: 'Invalid room invite code.' });
+      }
+      if (!room.allowGuestDj) {
+        return res
+          .status(403)
+          .json({ error: 'Only the Room Host can control playback right now.' });
+      }
+    }
+
+    if (Array.isArray(req.body?.queueTrackIds)) {
+      room.queueTrackIds = req.body.queueTrackIds
+        .map((id) => String(id || '').trim())
+        .filter(Boolean);
+    }
+    if (req.body?.startedAtMs !== undefined) {
+      room.startedAtMs = Math.max(0, Math.round(Number(req.body.startedAtMs) || 0));
+    }
+    if (typeof req.body?.isPaused === 'boolean') {
+      room.isPaused = req.body.isPaused;
+    }
+    if (req.body?.pausedOffsetSec !== undefined) {
+      room.pausedOffsetSec = Math.max(0, Number(req.body.pausedOffsetSec) || 0);
+    }
+    if ((isHost || devCheck.valid) && typeof req.body?.allowGuestDj === 'boolean') {
+      room.allowGuestDj = req.body.allowGuestDj;
+    }
+    room.updatedAtMs = Date.now();
+
+    res.json({ room: serializeConstellationRoom(room, true) });
+  });
+
+  app.post('/api/rooms/:slug/chat', (req, res) => {
+    pruneConstellationRooms();
+    const slug = String(req.params.slug || '').trim().toLowerCase();
+    const room = constellationRooms.get(slug);
+    if (!room) return res.status(404).json({ error: 'Constellation Room not found.' });
+
+    const user = getSessionUser(req);
+    const clientId = String(req.body?.clientId || '').trim().slice(0, 64);
+    if (!verifyRoomAccessCode(room, clientId, user, req.body?.accessCode)) {
+      return res.status(403).json({ error: 'Invalid room invite code.' });
+    }
+
+    const body = String(req.body?.body || '').trim().slice(0, 240);
+    if (!body) return res.status(400).json({ error: 'Message cannot be empty.' });
+
+    const msg = {
+      id: crypto.randomUUID(),
+      authorId: user?.id || `guest:${clientId || 'anon'}`,
+      authorUsername:
+        user?.username ||
+        String(req.body?.guestName || '').trim().slice(0, 24) ||
+        'Stargazer',
+      avatarUrl: user ? serializeUser(user).avatarUrl : undefined,
+      isGuest: !user,
+      body,
+      createdAt: new Date().toISOString(),
+    };
+
+    room.chatMessages = [...(room.chatMessages || []).slice(-29), msg];
+    room.updatedAtMs = Date.now();
+    res.status(201).json({ room: serializeConstellationRoom(room, true) });
+  });
+
+  app.post('/api/rooms/:slug/reaction', (req, res) => {
+    pruneConstellationRooms();
+    const slug = String(req.params.slug || '').trim().toLowerCase();
+    const room = constellationRooms.get(slug);
+    if (!room) return res.status(404).json({ error: 'Constellation Room not found.' });
+
+    const user = getSessionUser(req);
+    const clientId = String(req.body?.clientId || '').trim().slice(0, 64);
+    if (!verifyRoomAccessCode(room, clientId, user, req.body?.accessCode)) {
+      return res.status(403).json({ error: 'Invalid room invite code.' });
+    }
+
+    const emoji = String(req.body?.emoji || '').trim();
+    if (!['✨', '🪐', '🔥', '💜', '🌙', '🎵'].includes(emoji)) {
+      return res.status(400).json({ error: 'Unsupported reaction.' });
+    }
+
+    const now = Date.now();
+    room.recentReactions = [
+      ...(room.recentReactions || [])
+        .filter((r) => now - Number(r.createdAtMs || 0) <= 15000)
+        .slice(-29),
+      {
+        id: crypto.randomUUID(),
+        emoji,
+        username: String(req.body?.username || '').trim().slice(0, 24) || undefined,
+        createdAtMs: now,
+      },
+    ];
+    room.updatedAtMs = now;
+    res.json({ room: serializeConstellationRoom(room, true) });
+  });
+
+  app.delete('/api/rooms/:slug', (req, res) => {
+    const slug = String(req.params.slug || '').trim().toLowerCase();
+    const room = constellationRooms.get(slug);
+    if (!room) return res.json({ ok: true });
+
+    const devCheck = checkDevHeader(req, res);
+    if (devCheck.handled) return;
+    const user = getSessionUser(req);
+    const clientId = String(req.query?.clientId || req.body?.clientId || '')
+      .trim()
+      .slice(0, 64);
+    const isHost =
+      room.hostClientId === clientId ||
+      Boolean(user && room.hostUserId && user.id === room.hostUserId);
+
+    if (!isHost && !devCheck.valid) {
+      return res.status(403).json({
+        error: 'Only the Room Host or Developer Mode can dissolve this room.',
+      });
+    }
+
+    constellationRooms.delete(slug);
+    res.json({ ok: true });
+  });
+
   return app;
 }
 

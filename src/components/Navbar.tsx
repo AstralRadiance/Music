@@ -1,16 +1,20 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   Camera,
   ChevronDown,
   Compass,
   Disc3,
+  DownloadCloud,
   FileText,
+  Flame,
   Home,
   Layers,
   ListMusic,
   ListPlus,
   LogOut,
   MessageSquare,
+  Palette,
   Radio,
   Search,
   Shield,
@@ -60,6 +64,12 @@ interface NavbarProps {
   onOpenDevModal: () => void;
   storageMode: StorageMode;
   streamMode: StreamMode;
+  onOpenCosmicWrapped?: () => void;
+  onOpenSanctuaryThemes?: () => void;
+  onOpenOfflineVault?: () => void;
+  offlineCachedCount?: number;
+  harmonicTrialEnabled?: boolean;
+  onToggleHarmonicTrial?: (enabled: boolean) => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -79,6 +89,12 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenDevModal,
   storageMode,
   streamMode,
+  onOpenCosmicWrapped,
+  onOpenSanctuaryThemes,
+  onOpenOfflineVault,
+  offlineCachedCount = 0,
+  harmonicTrialEnabled = false,
+  onToggleHarmonicTrial,
 }) => {
   // Right-side Account & Actions Expandable Box ("Cosmic Menu")
   const [menuExpanded, setMenuExpanded] = useState(false);
@@ -730,6 +746,80 @@ export const Navbar: React.FC<NavbarProps> = ({
                   </button>
                 )}
 
+                {/* 3a. Cosmic Wrapped, Sanctuary Themes, Offline Vault & Trial 5 */}
+                {onOpenCosmicWrapped && (
+                  <button
+                    type="button"
+                    onClick={() => runMenuChoice(onOpenCosmicWrapped)}
+                    className="flex w-full items-center justify-between rounded-xl border border-amber-400/25 bg-amber-500/10 px-3.5 py-2.5 text-left text-xs font-semibold text-amber-100 transition hover:border-amber-300/55 hover:bg-amber-500/20 hover:text-white"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Flame className="h-4 w-4 shrink-0 text-amber-300" />
+                      <span>Cosmic Wrapped &amp; Stats</span>
+                    </span>
+                    <span className="rounded-full bg-amber-400/20 px-2 py-0.5 text-[10px] font-bold text-amber-200">
+                      New
+                    </span>
+                  </button>
+                )}
+
+                {onOpenSanctuaryThemes && (
+                  <button
+                    type="button"
+                    onClick={() => runMenuChoice(onOpenSanctuaryThemes)}
+                    className="flex w-full items-center justify-between rounded-xl border border-purple-400/20 bg-[#140e35]/85 px-3.5 py-2.5 text-left text-xs font-semibold text-purple-100 transition hover:border-fuchsia-400/45 hover:bg-purple-500/20 hover:text-white"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Palette className="h-4 w-4 shrink-0 text-fuchsia-300" />
+                      <span>Sanctuary Themes &amp; Bass Pulse</span>
+                    </span>
+                  </button>
+                )}
+
+                {onOpenOfflineVault && (
+                  <button
+                    type="button"
+                    onClick={() => runMenuChoice(onOpenOfflineVault)}
+                    className="flex w-full items-center justify-between rounded-xl border border-emerald-400/25 bg-emerald-500/10 px-3.5 py-2.5 text-left text-xs font-semibold text-emerald-100 transition hover:border-emerald-300/55 hover:bg-emerald-500/20 hover:text-white"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <DownloadCloud className="h-4 w-4 shrink-0 text-emerald-300" />
+                      <span>Offline Starlight Vault</span>
+                    </span>
+                    <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-200">
+                      {offlineCachedCount} Saved
+                    </span>
+                  </button>
+                )}
+
+                {onToggleHarmonicTrial && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onToggleHarmonicTrial(!harmonicTrialEnabled)
+                    }
+                    className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-left text-xs font-semibold transition ${
+                      harmonicTrialEnabled
+                        ? 'border-emerald-400/55 bg-emerald-500/20 text-emerald-100'
+                        : 'border-purple-400/20 bg-[#140e35]/85 text-purple-100 hover:border-emerald-400/40 hover:bg-purple-500/20'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Activity className="h-4 w-4 shrink-0 text-emerald-300" />
+                      <span>Trial: Harmonic DJ BPM/Key</span>
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        harmonicTrialEnabled
+                          ? 'bg-emerald-400/30 text-emerald-100'
+                          : 'bg-purple-500/25 text-purple-200'
+                      }`}
+                    >
+                      {harmonicTrialEnabled ? 'Active' : 'Trial Off'}
+                    </span>
+                  </button>
+                )}
+
                 {/* 3b. Patch Notes / Changelog */}
                 <button
                   type="button"
@@ -743,7 +833,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     <span>Patch Notes & Changelog</span>
                   </span>
                   <span className="rounded-full bg-fuchsia-500/20 px-2 py-0.5 text-[10px] font-bold text-fuchsia-200">
-                    v2.1
+                    v2.2
                   </span>
                 </button>
 

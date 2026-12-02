@@ -2,6 +2,8 @@ import {
   AuthSession,
   BackendStorageStats,
   CommunityPost,
+  ConstellationRoomState,
+  ConstellationRoomSummary,
   CreateCommunityPostInput,
   CreateMusicRequestInput,
   CreatePatchNoteInput,
@@ -13,6 +15,7 @@ import {
   PatchNoteEntry,
   Playlist,
   PublicUserProfile,
+  SaveConstellationRoomInput,
   Track,
   UpdatePlaylistInput,
   UpdateProfilePictureInput,
@@ -772,5 +775,114 @@ export class ApiBackend implements MusicBackend {
       }
     );
     return res.hub;
+  }
+
+  async listPublicConstellationRooms(): Promise<ConstellationRoomSummary[]> {
+    const res = await this.request<{ rooms: ConstellationRoomSummary[] }>('/rooms');
+    return res.rooms || [];
+  }
+
+  async saveConstellationRoom(
+    input: SaveConstellationRoomInput
+  ): Promise<ConstellationRoomState> {
+    const res = await this.request<{ room: ConstellationRoomState }>('/rooms', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return res.room;
+  }
+
+  async heartbeatConstellationRoom(input: {
+    slug: string;
+    clientId: string;
+    accessCode?: string | null;
+    guestName?: string | null;
+    tunedIn?: boolean;
+    leaving?: boolean;
+  }): Promise<ConstellationRoomState> {
+    const res = await this.request<{ room: ConstellationRoomState }>(
+      `/rooms/${encodeURIComponent(input.slug)}/heartbeat`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    );
+    return res.room;
+  }
+
+  async updateConstellationRoomPlayback(input: {
+    slug: string;
+    clientId: string;
+    accessCode?: string | null;
+    devPasscode?: string;
+    queueTrackIds?: string[];
+    startedAtMs?: number;
+    isPaused?: boolean;
+    pausedOffsetSec?: number;
+    allowGuestDj?: boolean;
+  }): Promise<ConstellationRoomState> {
+    const headers: Record<string, string> = {};
+    if (input.devPasscode) headers['X-Dev-Passcode'] = input.devPasscode;
+    const res = await this.request<{ room: ConstellationRoomState }>(
+      `/rooms/${encodeURIComponent(input.slug)}/playback`,
+      {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify(input),
+      }
+    );
+    return res.room;
+  }
+
+  async postConstellationRoomChat(input: {
+    slug: string;
+    clientId: string;
+    accessCode?: string | null;
+    guestName?: string | null;
+    body: string;
+  }): Promise<ConstellationRoomState> {
+    const res = await this.request<{ room: ConstellationRoomState }>(
+      `/rooms/${encodeURIComponent(input.slug)}/chat`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    );
+    return res.room;
+  }
+
+  async sendConstellationRoomReaction(input: {
+    slug: string;
+    clientId: string;
+    accessCode?: string | null;
+    emoji: string;
+    username?: string | null;
+  }): Promise<ConstellationRoomState> {
+    const res = await this.request<{ room: ConstellationRoomState }>(
+      `/rooms/${encodeURIComponent(input.slug)}/reaction`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
+    );
+    return res.room;
+  }
+
+  async dissolveConstellationRoom(input: {
+    slug: string;
+    clientId: string;
+    devPasscode?: string;
+  }): Promise<void> {
+    const headers: Record<string, string> = {};
+    if (input.devPasscode) headers['X-Dev-Passcode'] = input.devPasscode;
+    await this.request(
+      `/rooms/${encodeURIComponent(input.slug)}?clientId=${encodeURIComponent(
+        input.clientId
+      )}`,
+      {
+        method: 'DELETE',
+        headers,
+      }
+    );
   }
 }
