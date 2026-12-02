@@ -1,5 +1,12 @@
 import React from 'react';
-import { Radio, Sliders, Sparkles, Upload, UserPlus } from 'lucide-react';
+import {
+  Compass,
+  Radio,
+  Sliders,
+  Sparkles,
+  Upload,
+  UserPlus,
+} from 'lucide-react';
 import { User } from '../types';
 
 interface HeroBannerProps {
@@ -7,6 +14,7 @@ interface HeroBannerProps {
   trackCount: number;
   playlistCount: number;
   totalLikes: number;
+  onExploreFeed: () => void;
   onOpenUpload: () => void;
   onOpenAuth: () => void;
   onTuneInGlobalStream: () => void;
@@ -18,6 +26,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   trackCount,
   playlistCount,
   totalLikes,
+  onExploreFeed,
   onOpenUpload,
   onOpenAuth,
   onTuneInGlobalStream,
@@ -48,13 +57,22 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
           </p>
 
           <div className="flex flex-wrap items-center gap-2.5 pt-1 sm:gap-3">
+            <button
+              type="button"
+              onClick={onExploreFeed}
+              className="galaxy-btn-primary inline-flex items-center gap-2 rounded-2xl px-4 py-2.5 text-xs font-semibold text-white sm:px-5 sm:text-sm"
+            >
+              <Compass className="h-4 w-4" />
+              <span>Explore Music Feed</span>
+            </button>
+
             {trackCount > 0 && (
               <button
                 type="button"
                 onClick={onTuneInGlobalStream}
-                className="galaxy-btn-primary inline-flex items-center gap-2 rounded-2xl px-4 py-2.5 text-xs font-semibold text-white sm:px-5 sm:text-sm"
+                className="inline-flex items-center gap-2 rounded-2xl border border-sky-400/50 bg-sky-500/20 px-4 py-2.5 text-xs font-semibold text-sky-100 transition hover:border-sky-300 hover:bg-sky-500/30 sm:px-5 sm:text-sm"
               >
-                <Radio className="h-4 w-4" />
+                <Radio className="h-4 w-4 text-sky-300" />
                 <span>Tune In: Live Galaxy Stream</span>
               </button>
             )}

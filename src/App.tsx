@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Filter,
   Hash,
+  Layers,
   LayoutGrid,
   ListPlus,
   Music,
@@ -13,7 +14,6 @@ import {
   Shuffle,
   Sparkles,
   Star,
-  Tag,
   Upload,
   X,
   Zap,
@@ -52,6 +52,7 @@ import {
   FilesPerRowOption,
   loadClientFavourites,
   loadFilesPerRow,
+  normalizeEditorUsernames,
   saveClientFavourites,
   saveFilesPerRow,
 } from './utils/clientFavourites';
@@ -61,7 +62,7 @@ import {
 } from './utils/genreTaxonomy';
 import { StarfieldCanvas } from './components/StarfieldCanvas';
 import { ActiveTab, Navbar } from './components/Navbar';
-import { HeroBanner } from './components/HeroBanner';
+import { MainPage } from './components/MainPage';
 import { TrackCard } from './components/TrackCard';
 import { AuthModal } from './components/AuthModal';
 import { BatchUploadOptions, UploadModal } from './components/UploadModal';
@@ -69,9 +70,9 @@ import { EditTrackModal } from './components/EditTrackModal';
 import { EditPermissionsModal } from './components/EditPermissionsModal';
 import { BulkPlaylistModal } from './components/BulkPlaylistModal';
 import {
-  BulkSubGenreModal,
-  BulkSubGenreMode,
-} from './components/BulkSubGenreModal';
+  BulkEditTracksChanges,
+  BulkEditTracksModal,
+} from './components/BulkEditTracksModal';
 import { PlaylistView } from './components/PlaylistView';
 import { CommunityPage } from './components/CommunityPage';
 import { MusicRequestsPage } from './components/MusicRequestsPage';
@@ -132,7 +133,7 @@ export const App: React.FC = () => {
     Math.floor(Math.random() * 1_000_000_000)
   );
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>('discover');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('home');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedGenre, setSelectedGenre] = useState<string>('All');
   const [selectedSubGenres, setSelectedSubGenres] = useState<string[]>([]);
@@ -141,11 +142,11 @@ export const App: React.FC = () => {
   const [uploaderFilter, setUploaderFilter] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<SortOption>('randomized');
 
-  // Multi-select state for batch adding tracks to playlists or sub-genre tags
+  // Multi-select state for batch adding tracks to playlists or mass-editing metadata/permissions
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedTrackIds, setSelectedTrackIds] = useState<Set<string>>(new Set());
   const [bulkPlaylistModalOpen, setBulkPlaylistModalOpen] = useState(false);
-  const [bulkSubGenreModalOpen, setBulkSubGenreModalOpen] = useState(false);
+  const [bulkEditModalOpen, setBulkEditModalOpen] = useState(false);
 
   // Modals & Edit state
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -1055,50 +1056,144 @@ export const App: React.FC = () => {
     pushToast('Music request removed.');
   };
 
-  // Bulk Sub-Genre Tagging handler (for selected editable tracks)
-  const handleApplyBulkSubGenres = async (
-    editableTracks: Track[],
-    mode: BulkSubGenreMode,
-    tags: string[]
+  // Mass Edit handler (Main Genre, Sub-Genre Tags, Composer Name, and Edit Permissions)
+  const handleApplyBulkEdit = async (
+    changes: BulkEditTracksChanges,
+    onProgress: (done: number, total: number) => void
   ) => {
-    if (!backend || editableTracks.length === 0) return;
+    if (!backend || selectedTracksList.length === 0) return;
+
+    const removeSubGenreLower = new Set(
+      changes.subGenres.map((t) => t.toLowerCase())
+    );
+    const removeEditorsLower = new Set(
+      changes.editors.map((u) => u.toLowerCase())
+    );
+
+    const tasks = selectedTracksList.filter((track) => {
+      const canEditMeta = canUserEditTrack(track, currentUser, isDevMode).canEdit;
+      const canEditPerms =
+        isDevMode || Boolean(currentUser && currentUser.id === track.uploaderId);
+      const wantsMeta =
+        changes.updateGenre ||
+        changes.updateSubGenres ||
+        changes.updateComposer;
+      const wantsPerms = changes.updatePermissions;
+      return (wantsMeta && canEditMeta) || (wantsPerms && canEditPerms);
+    });
+
+    if (tasks.length === 0) return;
 
     const updatedMap = new Map<string, Track>();
-    const removeLower = new Set(tags.map((t) => t.toLowerCase()));
+    let completed = 0;
+    onProgress(0, tasks.length);
 
-    for (const track of editableTracks) {
-      let nextSubGenres: string[];
-      const current = track.subGenres || [];
-      if (mode === 'add') {
-        nextSubGenres = normalizeSubGenres([...current, ...tags]);
-      } else if (mode === 'remove') {
-        nextSubGenres = current.filter((sg) => !removeLower.has(sg.toLowerCase()));
-      } else {
-        nextSubGenres = normalizeSubGenres(tags);
-      }
+    const BATCH_CONCURRENCY = 4;
+    for (let i = 0; i < tasks.length; i += BATCH_CONCURRENCY) {
+      const chunk = tasks.slice(i, i + BATCH_CONCURRENCY);
+      const results = await Promise.all(
+        chunk.map(async (track) => {
+          const canEditMeta = canUserEditTrack(
+            track,
+            currentUser,
+            isDevMode
+          ).canEdit;
+          const isOwner = Boolean(
+            currentUser && currentUser.id === track.uploaderId
+          );
+          const canEditPerms = isOwner || isDevMode;
 
-      const directAccess = canUserEditTrack(track, currentUser, false);
-      const useDevAuth = !directAccess.canEdit && isDevMode && Boolean(devPasscode);
+          const nextGenre =
+            canEditMeta && changes.updateGenre
+              ? changes.genre || track.genre
+              : track.genre;
 
-      const updated = await backend.updateTrack(
-        track.id,
-        {
-          title: track.title,
-          artist: track.artist,
-          genre: track.genre,
-          subGenres: nextSubGenres,
-          description: track.description,
-        },
-        useDevAuth && devPasscode ? { devPasscode } : undefined
+          const nextArtist =
+            canEditMeta && changes.updateComposer
+              ? changes.composer || track.artist
+              : track.artist;
+
+          let nextSubGenres = track.subGenres || [];
+          if (canEditMeta && changes.updateSubGenres) {
+            if (changes.subGenreMode === 'add') {
+              nextSubGenres = normalizeSubGenres([
+                ...nextSubGenres,
+                ...changes.subGenres,
+              ]);
+            } else if (changes.subGenreMode === 'remove') {
+              nextSubGenres = nextSubGenres.filter(
+                (sg) => !removeSubGenreLower.has(sg.toLowerCase())
+              );
+            } else {
+              nextSubGenres = normalizeSubGenres(changes.subGenres);
+            }
+          }
+
+          let nextAllowedEditors: string[] | undefined = undefined;
+          let nextAllowAnyone: boolean | undefined = undefined;
+
+          if (canEditPerms && changes.updatePermissions) {
+            if (changes.openEditMode === 'enable') {
+              nextAllowAnyone = true;
+            } else if (changes.openEditMode === 'disable') {
+              nextAllowAnyone = false;
+            }
+
+            if (changes.editorsMode === 'add') {
+              nextAllowedEditors = normalizeEditorUsernames([
+                ...(track.allowedEditors || []),
+                ...changes.editors,
+              ]);
+            } else if (changes.editorsMode === 'remove') {
+              nextAllowedEditors = (track.allowedEditors || []).filter(
+                (u) => !removeEditorsLower.has(u.toLowerCase())
+              );
+            } else if (changes.editorsMode === 'replace') {
+              nextAllowedEditors = normalizeEditorUsernames(changes.editors);
+            }
+          }
+
+          const directMeta = canUserEditTrack(track, currentUser, false).canEdit;
+          const needsDevPasscode =
+            Boolean(devPasscode) &&
+            isDevMode &&
+            (!directMeta ||
+              (changes.updatePermissions && !isOwner));
+
+          const updated = await backend.updateTrack(
+            track.id,
+            {
+              title: track.title,
+              artist: nextArtist,
+              genre: nextGenre,
+              subGenres: nextSubGenres,
+              description: track.description,
+              ...(nextAllowedEditors !== undefined
+                ? { allowedEditors: nextAllowedEditors }
+                : {}),
+              ...(nextAllowAnyone !== undefined
+                ? { allowAnyoneToEdit: nextAllowAnyone }
+                : {}),
+            },
+            needsDevPasscode && devPasscode ? { devPasscode } : undefined
+          );
+
+          completed += 1;
+          onProgress(completed, tasks.length);
+          return updated;
+        })
       );
-      updatedMap.set(track.id, updated);
+
+      for (const updated of results) {
+        updatedMap.set(updated.id, updated);
+      }
     }
 
     setTracks((prev) => prev.map((t) => updatedMap.get(t.id) || t));
     setSelectedTrackIds(new Set());
     setSelectionMode(false);
     pushToast(
-      `Updated sub-genre tags on ${updatedMap.size} ${
+      `Mass-updated ${updatedMap.size} ${
         updatedMap.size === 1 ? 'song' : 'songs'
       }!`
     );
@@ -1398,12 +1493,29 @@ export const App: React.FC = () => {
         />
 
         <main className="mx-auto max-w-[1440px] space-y-6 px-3 py-5 sm:space-y-7 sm:px-6 sm:py-8">
-          {activeTab === 'discover' && (
-            <HeroBanner
+          {loading ? (
+            <div className="flex flex-col items-center justify-center py-24 text-center">
+              <Sparkles className="h-9 w-9 animate-spin text-purple-300" />
+              <p className="mt-3 text-sm text-purple-200/80">
+                Charting the musical cosmos...
+              </p>
+            </div>
+          ) : activeTab === 'home' ? (
+            <MainPage
               currentUser={currentUser}
-              trackCount={tracks.length}
-              playlistCount={playlists.length}
+              tracks={tracks}
+              playlists={playlists}
+              posts={posts}
+              requests={requests}
               totalLikes={totalLikes}
+              clockOffsetMs={clockOffsetMs}
+              streamMode={streamMode}
+              isPlaying={isPlaying}
+              currentTrackId={currentTrackId}
+              onNavigateTab={(tab) => {
+                setActiveTab(tab);
+                setUploaderFilter(null);
+              }}
               onOpenUpload={() => {
                 if (!currentUser) {
                   setAuthModalOpen(true);
@@ -1417,20 +1529,20 @@ export const App: React.FC = () => {
                 setActiveTab('streams');
                 handleTuneInGlobalStream();
               }}
+              onStopStream={() => {
+                setIsPlaying(false);
+                setStreamMode('none');
+              }}
               onOpenPersonalStream={() => {
                 setActiveTab('streams');
                 launchPersonalStream(false);
               }}
+              onPlayToggleTrack={handlePlayToggleTrack}
+              onJumpToGenreInFeed={(g) => {
+                setSelectedGenre(g);
+                setActiveTab('discover');
+              }}
             />
-          )}
-
-          {loading ? (
-            <div className="flex flex-col items-center justify-center py-24 text-center">
-              <Sparkles className="h-9 w-9 animate-spin text-purple-300" />
-              <p className="mt-3 text-sm text-purple-200/80">
-                Charting the musical cosmos...
-              </p>
-            </div>
           ) : activeTab === 'streams' ? (
             <GalaxyStreamsView
               tracks={tracks}
@@ -1785,7 +1897,7 @@ export const App: React.FC = () => {
                         {subGenreOverview.tags.length === 0 && (
                           <span className="text-[11px] text-purple-300/65">
                             No sub-genre tags added yet — edit a song or use{' '}
-                            <strong className="text-sky-200">Select Multiple → Tag Sub-Genres</strong>{' '}
+                            <strong className="text-sky-200">Select Multiple → Mass Edit</strong>{' '}
                             to organise!
                           </span>
                         )}
@@ -2056,16 +2168,17 @@ export const App: React.FC = () => {
                 type="button"
                 onClick={() => {
                   if (!currentUser && !isDevMode) {
-                    pushToast('Sign in or unlock Developer Mode to edit sub-genre tags!');
+                    pushToast('Sign in or unlock Developer Mode to mass-edit tracks!');
                     setAuthModalOpen(true);
                     return;
                   }
-                  setBulkSubGenreModalOpen(true);
+                  setBulkEditModalOpen(true);
                 }}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/45 bg-sky-500/20 px-3 py-2 text-xs font-bold text-sky-100 hover:bg-sky-500/30 sm:px-3.5 sm:text-sm"
+                title="Mass change Main Genre, Sub-Genre Tags, Composer Name, or Edit Permissions"
               >
-                <Tag className="h-4 w-4 text-sky-300" />
-                <span>Tag Sub-Genres</span>
+                <Layers className="h-4 w-4 text-sky-300" />
+                <span>Mass Edit</span>
               </button>
 
               <button
@@ -2170,14 +2283,14 @@ export const App: React.FC = () => {
         onCreatePlaylistWithTracks={handleBulkCreatePlaylistWithTracks}
       />
 
-      <BulkSubGenreModal
-        isOpen={bulkSubGenreModalOpen}
+      <BulkEditTracksModal
+        isOpen={bulkEditModalOpen}
         selectedTracks={selectedTracksList}
         allTracks={tracks}
         currentUser={currentUser}
         isDevMode={isDevMode}
-        onClose={() => setBulkSubGenreModalOpen(false)}
-        onApplyBulkSubGenres={handleApplyBulkSubGenres}
+        onClose={() => setBulkEditModalOpen(false)}
+        onApplyBulkEdit={handleApplyBulkEdit}
       />
 
       <DevModeModal

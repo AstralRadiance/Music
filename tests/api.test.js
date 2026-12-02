@@ -666,6 +666,61 @@ test('Astral Radiance Music API — accounts, uploads, cover art, edit permissio
   const { track: retaggedTrack } = await subGenrePatchRes.json();
   assert.deepEqual(retaggedTrack.subGenres, ['Battle Theme', 'Boss Theme', 'Synth']);
 
+  // 10f. Multi-select mass edit across multiple tracks (Main Genre, Composer, Sub-Genres, Edit Permissions)
+  const massTargets = [shrunkTrack, retaggedTrack];
+  const massUpdatedTracks = await Promise.all(
+    massTargets.map(async (t) => {
+      const res = await fetch(`${baseUrl}/api/tracks/${t.id}`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${charlie2.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          title: t.title,
+          artist: 'Toby Fox',
+          genre: 'Deltarune OST',
+          subGenres: Array.from(new Set([...(t.subGenres || []), 'Chapter 2'])),
+          description: t.description,
+          allowedEditors: ['@bob_nebula'],
+          allowAnyoneToEdit: false,
+        }),
+      });
+      assert.equal(res.status, 200);
+      const json = await res.json();
+      return json.track;
+    })
+  );
+
+  for (const ut of massUpdatedTracks) {
+    assert.equal(ut.genre, 'Deltarune OST');
+    assert.equal(ut.artist, 'Toby Fox');
+    assert.ok(ut.subGenres.includes('Chapter 2'));
+    assert.deepEqual(ut.allowedEditors, ['bob_nebula']);
+    assert.equal(ut.allowAnyoneToEdit, false);
+  }
+
+  // Verify mass-granted collaborator (@bob) can now edit the mass-updated track's metadata
+  const bobEditAfterMassRes = await fetch(
+    `${baseUrl}/api/tracks/${massUpdatedTracks[0].id}`,
+    {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${bob.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        title: massUpdatedTracks[0].title,
+        artist: 'Toby Fox & Bob',
+        genre: 'Deltarune OST',
+        subGenres: massUpdatedTracks[0].subGenres,
+      }),
+    }
+  );
+  assert.equal(bobEditAfterMassRes.status, 200);
+  const { track: bobEditedTrack } = await bobEditAfterMassRes.json();
+  assert.equal(bobEditedTrack.artist, 'Toby Fox & Bob');
+
   // 11. MP3 compression playability & audible-signal regression tests across all presets/rates
   const { Mp3Encoder } = await import('@breezystack/lamejs');
   const {
