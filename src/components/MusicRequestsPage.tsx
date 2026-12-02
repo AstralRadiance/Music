@@ -21,11 +21,13 @@ import {
   User,
 } from '../types';
 import { formatRelativeDate } from '../utils/galaxyArt';
+import { UserAvatar } from './UserAvatar';
 
 interface MusicRequestsPageProps {
   requests: MusicRequest[];
   tracks: Track[];
   currentUser: User | null;
+  userAvatars?: Record<string, string>;
   isDevMode: boolean;
   currentTrackId: string | null;
   isPlaying: boolean;
@@ -60,6 +62,7 @@ export const MusicRequestsPage: React.FC<MusicRequestsPageProps> = ({
   requests,
   tracks,
   currentUser,
+  userAvatars = {},
   isDevMode,
   currentTrackId,
   isPlaying,
@@ -438,12 +441,21 @@ export const MusicRequestsPage: React.FC<MusicRequestsPageProps> = ({
                 {/* Footer Attribution + Actions */}
                 <div className="space-y-2.5 border-t border-purple-400/15 pt-3">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-purple-300/70">
-                    <span>
-                      Requested by{' '}
-                      <strong className="text-purple-100">
-                        @{req.requesterUsername}
-                      </strong>{' '}
-                      · {formatRelativeDate(req.createdAt)}
+                    <span className="inline-flex items-center gap-1.5">
+                      <UserAvatar
+                        username={req.requesterUsername}
+                        avatarUrl={
+                          userAvatars[req.requesterUsername.toLowerCase()] || null
+                        }
+                        sizeClass="h-5 w-5 text-[9px]"
+                      />
+                      <span>
+                        Requested by{' '}
+                        <strong className="text-purple-100">
+                          @{req.requesterUsername}
+                        </strong>{' '}
+                        · {formatRelativeDate(req.createdAt)}
+                      </span>
                     </span>
                     {req.status === 'added' && req.fulfilledByUsername && (
                       <span className="text-emerald-300/90">

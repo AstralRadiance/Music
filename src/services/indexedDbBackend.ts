@@ -15,6 +15,7 @@ import {
   SemiPlaylist,
   Track,
   UpdatePlaylistInput,
+  UpdateProfilePictureInput,
   UpdateTrackInput,
   UploadTrackInput,
   User,
@@ -26,6 +27,7 @@ import {
   hashUserPassword,
   verifyDeveloperPasscode,
 } from '../config/security';
+import { compressCoverImageFile } from '../utils/audioCompressor';
 import { createCosmicWavBlob, STARTER_COSMIC_SPECS } from '../utils/cosmicAudio';
 import {
   normalizeEditorUsernames,
@@ -43,6 +45,8 @@ interface StoredUser extends User {
   usernameLower: string;
   passwordSalt: string;
   passwordHash: string;
+  avatarBlob?: Blob | null;
+  avatarDataUrl?: string | null;
 }
 
 interface StoredTrack {
@@ -120,6 +124,33 @@ export class IndexedDbBackend implements MusicBackend {
   private dbPromise: Promise<IDBDatabase> | null = null;
   private objectUrlCache = new Map<string, { audioUrl: string; coverUrl?: string }>();
   private playlistCoverCache = new Map<string, string>();
+  private userAvatarCache = new Map<string, string>();
+
+  private resolveStoredUserAvatar(u: StoredUser): string | undefined {
+    if (u.avatarBlob) {
+      const existing = this.userAvatarCache.get(u.id);
+      if (existing) return existing;
+      const url = URL.createObjectURL(u.avatarBlob);
+      this.userAvatarCache.set(u.id, url);
+      return url;
+    }
+    const existing = this.userAvatarCache.get(u.id);
+    if (existing) {
+      URL.revokeObjectURL(existing);
+      this.userAvatarCache.delete(u.id);
+    }
+    return u.avatarDataUrl || undefined;
+  }
+
+  private serializeStoredUser(u: StoredUser): User {
+    const avatarUrl = this.resolveStoredUserAvatar(u);
+    return {
+      id: u.id,
+      username: u.username,
+      ...(avatarUrl ? { avatarUrl } : {}),
+      createdAt: u.createdAt,
+    };
+  }
 
   private openDb(): Promise<IDBDatabase> {
     if (this.dbPromise) return this.dbPromise;
@@ -336,11 +367,7 @@ export class IndexedDbBackend implements MusicBackend {
       }
       return {
         token: parsed.token,
-        user: {
-          id: exists.id,
-          username: exists.username,
-          createdAt: exists.createdAt,
-        },
+        user: this.serializeStoredUser(exists),
       };
     } catch {
       localStorage.removeItem(SESSION_KEY);
@@ -420,11 +447,7 @@ export class IndexedDbBackend implements MusicBackend {
 
     const session: AuthSession = {
       token: generateRandomHex(24),
-      user: {
-        id: existing.id,
-        username: existing.username,
-        createdAt: existing.createdAt,
-      },
+      user: this.serializeStoredUser(existing),
     };
     localStorage.setItem(SESSION_KEY, JSON.stringify(session));
     return session;
@@ -432,6 +455,79 @@ export class IndexedDbBackend implements MusicBackend {
 
   async logout(): Promise<void> {
     localStorage.removeItem(SESSION_KEY);
+  }
+
+  async updateProfilePicture(input: UpdateProfilePictureInput): Promise<User> {
+    const session = await this.getCurrentSession();
+    if (!session) {
+      throw new Error('Please sign in to change your profile picture.');
+    }
+
+    let nextAvatarBlob: Blob | null = null;
+    let nextAvatarDataUrl: string | null = null;
+
+    if (!input.removeAvatar) {
+      if (input.avatarFile) {
+        nextAvatarBlob = await compressCoverImageFile(input.avatarFile, 256);
+      } else if (input.avatarDataUrl && input.avatarDataUrl.startsWith('data:image/')) {
+        nextAvatarDataUrl = input.avatarDataUrl;
+      } else {
+        throw new Error('Please select an image or cosmic avatar preset.');
+      }
+    }
+
+    const db = await this.openDb();
+    const updatedStored = await new Promise<StoredUser>((resolve, reject) => {
+      const tx = db.transaction('users', 'readwrite');
+      const store = tx.objectStore('users');
+      const req = store.get(session.user.id);
+      req.onsuccess = () => {
+        const existing = req.result as StoredUser | undefined;
+        if (!existing) {
+          reject(new Error('Account not found.'));
+          return;
+        }
+        const prevUrl = this.userAvatarCache.get(existing.id);
+        if (prevUrl) {
+          URL.revokeObjectURL(prevUrl);
+          this.userAvatarCache.delete(existing.id);
+        }
+        const next: StoredUser = {
+          ...existing,
+          avatarBlob: nextAvatarBlob,
+          avatarDataUrl: nextAvatarDataUrl,
+        };
+        store.put(next);
+        tx.oncomplete = () => resolve(next);
+      };
+      req.onerror = () => reject(req.error);
+      tx.onerror = () => reject(tx.error);
+    });
+
+    const user = this.serializeStoredUser(updatedStored);
+    localStorage.setItem(
+      SESSION_KEY,
+      JSON.stringify({ token: session.token, user })
+    );
+    return user;
+  }
+
+  async listUserAvatars(): Promise<Record<string, string>> {
+    const db = await this.openDb();
+    const rawUsers = await new Promise<StoredUser[]>((resolve, reject) => {
+      const tx = db.transaction('users', 'readonly');
+      const req = tx.objectStore('users').getAll();
+      req.onsuccess = () => resolve((req.result || []) as StoredUser[]);
+      req.onerror = () => reject(req.error);
+    });
+    const out: Record<string, string> = {};
+    for (const u of rawUsers) {
+      const url = this.resolveStoredUserAvatar(u);
+      if (url && u.usernameLower) {
+        out[u.usernameLower] = url;
+      }
+    }
+    return out;
   }
 
   private hydrateTrack(rec: StoredTrack, currentUserId: string | null): Track {
@@ -1604,11 +1700,7 @@ export class IndexedDbBackend implements MusicBackend {
     });
 
     return rawUsers
-      .map((u) => ({
-        id: u.id,
-        username: u.username,
-        createdAt: u.createdAt,
-      }))
+      .map((u) => this.serializeStoredUser(u))
       .sort(
         (a, b) =>
           new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()

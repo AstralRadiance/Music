@@ -21,9 +21,9 @@ import {
   formatFileSize,
   formatRelativeDate,
   generateGalaxyCoverSvg,
-  getUserConstellationColor,
 } from '../utils/galaxyArt';
 import { canUserEditTrack } from '../utils/clientFavourites';
+import { UserAvatar } from './UserAvatar';
 
 interface TrackCardProps {
   track: Track;
@@ -55,6 +55,7 @@ interface TrackCardProps {
   onFilterByGenre?: (genre: string) => void;
   onFilterBySubGenre?: (subGenre: string) => void;
   activeSubGenres?: string[];
+  uploaderAvatarUrl?: string | null;
   onRequireAuth: () => void;
 }
 
@@ -83,6 +84,7 @@ export const TrackCard: React.FC<TrackCardProps> = ({
   onFilterByGenre,
   onFilterBySubGenre,
   activeSubGenres = [],
+  uploaderAvatarUrl = null,
   onRequireAuth,
 }) => {
   const [playlistMenuOpen, setPlaylistMenuOpen] = useState(false);
@@ -99,7 +101,6 @@ export const TrackCard: React.FC<TrackCardProps> = ({
   const coverSrc =
     track.coverUrl ||
     generateGalaxyCoverSvg(`${track.id}:${track.title}:${track.uploaderUsername}`);
-  const uploaderColors = getUserConstellationColor(track.uploaderUsername);
   const extBadge = (track.fileName.split('.').pop() || 'AUDIO').toUpperCase().slice(0, 5);
 
   useEffect(() => {
@@ -396,14 +397,11 @@ export const TrackCard: React.FC<TrackCardProps> = ({
       <div className="mt-3 space-y-2 border-t border-purple-400/15 pt-2.5">
         <div className="flex items-center justify-between gap-1.5 text-[11px]">
           <div className="flex min-w-0 items-center gap-1.5">
-            <span
-              className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[9px] font-bold text-white"
-              style={{
-                background: `linear-gradient(135deg, ${uploaderColors.from}, ${uploaderColors.to})`,
-              }}
-            >
-              {track.uploaderUsername.slice(0, 1).toUpperCase()}
-            </span>
+            <UserAvatar
+              username={track.uploaderUsername}
+              avatarUrl={uploaderAvatarUrl}
+              sizeClass="h-5 w-5 text-[9px]"
+            />
             <button
               type="button"
               onClick={() => onFilterByUploader(track.uploaderUsername)}

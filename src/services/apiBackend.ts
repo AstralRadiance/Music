@@ -13,12 +13,14 @@ import {
   Playlist,
   Track,
   UpdatePlaylistInput,
+  UpdateProfilePictureInput,
   UpdateTrackInput,
   UploadTrackInput,
   User,
   VoteValue,
 } from '../types';
 import { BUILT_IN_PATCH_NOTES } from '../data/patchNotesHistory';
+import { compressCoverImageFile } from '../utils/audioCompressor';
 
 const API_SESSION_KEY = 'astral_server_session_v1';
 
@@ -93,6 +95,49 @@ export class ApiBackend implements MusicBackend {
   async logout(): Promise<void> {
     await this.request('/auth/logout', { method: 'POST' }).catch(() => {});
     localStorage.removeItem(API_SESSION_KEY);
+  }
+
+  async updateProfilePicture(input: UpdateProfilePictureInput): Promise<User> {
+    let res: { user: User };
+    if (input.avatarFile) {
+      const compactAvatar = await compressCoverImageFile(input.avatarFile, 256);
+      const fd = new FormData();
+      fd.append('avatar', compactAvatar);
+      res = await this.request<{ user: User }>('/auth/avatar', {
+        method: 'PUT',
+        body: fd,
+      });
+    } else {
+      res = await this.request<{ user: User }>('/auth/avatar', {
+        method: 'PUT',
+        body: JSON.stringify({
+          avatarDataUrl: input.avatarDataUrl || null,
+          removeAvatar: Boolean(input.removeAvatar),
+        }),
+      });
+    }
+
+    try {
+      const raw = localStorage.getItem(API_SESSION_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as AuthSession;
+        localStorage.setItem(
+          API_SESSION_KEY,
+          JSON.stringify({ ...parsed, user: res.user })
+        );
+      }
+    } catch {
+      // ignore
+    }
+
+    return res.user;
+  }
+
+  async listUserAvatars(): Promise<Record<string, string>> {
+    const res = await this.request<{ avatars: Record<string, string> }>(
+      '/users/avatars'
+    );
+    return res.avatars || {};
   }
 
   async listTracks(): Promise<Track[]> {

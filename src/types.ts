@@ -5,7 +5,14 @@ export type StorageMode = 'supabase' | 'server' | 'local';
 export interface User {
   id: string;
   username: string;
+  avatarUrl?: string;
   createdAt: string;
+}
+
+export interface UpdateProfilePictureInput {
+  avatarFile?: File | null;
+  avatarDataUrl?: string | null;
+  removeAvatar?: boolean;
 }
 
 export interface AuthSession {
@@ -228,6 +235,8 @@ export interface MusicBackend {
   register(username: string, password: string): Promise<AuthSession>;
   login(username: string, password: string): Promise<AuthSession>;
   logout(): Promise<void>;
+  updateProfilePicture(input: UpdateProfilePictureInput): Promise<User>;
+  listUserAvatars(): Promise<Record<string, string>>;
 
   listTracks(): Promise<Track[]>;
   uploadTrack(input: UploadTrackInput): Promise<Track>;

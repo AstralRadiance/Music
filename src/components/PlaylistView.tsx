@@ -36,6 +36,7 @@ import {
   User,
 } from '../types';
 import { formatDuration, generateGalaxyCoverSvg } from '../utils/galaxyArt';
+import { UserAvatar } from './UserAvatar';
 import {
   canUserEditPlaylist,
   getPlaylistUngroupedTrackIds,
@@ -47,6 +48,7 @@ interface PlaylistViewProps {
   playlists: Playlist[];
   tracks: Track[];
   currentUser: User | null;
+  userAvatars?: Record<string, string>;
   isDevMode: boolean;
   currentTrackId: string | null;
   isPlaying: boolean;
@@ -73,6 +75,7 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
   playlists,
   tracks,
   currentUser,
+  userAvatars = {},
   isDevMode,
   currentTrackId,
   isPlaying,
@@ -819,9 +822,18 @@ export const PlaylistView: React.FC<PlaylistViewProps> = ({
                         <Lock className="h-3 w-3 shrink-0 text-purple-300/70" />
                       )}
                     </div>
-                    <p className="truncate text-xs text-purple-200/70">
-                      by @{pl.ownerUsername} · {validCount}{' '}
-                      {validCount === 1 ? 'track' : 'tracks'}
+                    <p className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-purple-200/70">
+                      <UserAvatar
+                        username={pl.ownerUsername}
+                        avatarUrl={
+                          userAvatars[pl.ownerUsername.toLowerCase()] || null
+                        }
+                        sizeClass="h-4 w-4 text-[8px]"
+                      />
+                      <span className="truncate">
+                        by @{pl.ownerUsername} · {validCount}{' '}
+                        {validCount === 1 ? 'track' : 'tracks'}
+                      </span>
                     </p>
                     {semiCount > 0 && (
                       <p className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-medium text-sky-300">

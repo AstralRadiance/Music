@@ -23,13 +23,14 @@ import {
   formatDuration,
   formatRelativeDate,
   generateGalaxyCoverSvg,
-  getUserConstellationColor,
 } from '../utils/galaxyArt';
+import { UserAvatar } from './UserAvatar';
 
 interface CommunityPageProps {
   posts: CommunityPost[];
   tracks: Track[];
   currentUser: User | null;
+  userAvatars?: Record<string, string>;
   isDevMode: boolean;
   currentTrackId: string | null;
   isPlaying: boolean;
@@ -59,6 +60,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
   posts,
   tracks,
   currentUser,
+  userAvatars = {},
   isDevMode,
   currentTrackId,
   isPlaying,
@@ -318,8 +320,9 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
       ) : (
         <div className="space-y-4">
           {filteredPosts.map((post) => {
-            const authorColors = getUserConstellationColor(post.authorUsername);
             const isAuthor = Boolean(currentUser && currentUser.id === post.authorId);
+            const authorAvatarUrl =
+              userAvatars[post.authorUsername.toLowerCase()] || null;
             const attachedTrack = post.attachedTrackId
               ? trackMap.get(post.attachedTrackId) || null
               : null;
@@ -332,14 +335,11 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
                 {/* Post Header */}
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="flex items-center gap-3">
-                    <span
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white shadow"
-                      style={{
-                        background: `linear-gradient(135deg, ${authorColors.from}, ${authorColors.to})`,
-                      }}
-                    >
-                      {post.authorUsername.slice(0, 1).toUpperCase()}
-                    </span>
+                    <UserAvatar
+                      username={post.authorUsername}
+                      avatarUrl={authorAvatarUrl}
+                      sizeClass="h-9 w-9 text-xs"
+                    />
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs font-bold text-purple-100">
@@ -477,21 +477,30 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
                         const isCommentAuthor = Boolean(
                           currentUser && currentUser.id === cmt.authorId
                         );
+                        const cmtAvatarUrl =
+                          userAvatars[cmt.authorUsername.toLowerCase()] || null;
                         return (
                           <div
                             key={cmt.id}
                             className="flex items-start justify-between gap-2 rounded-xl bg-[#130d35]/70 px-3 py-2 text-xs"
                           >
-                            <div className="min-w-0">
-                              <span className="font-bold text-sky-200">
-                                @{cmt.authorUsername}
-                              </span>{' '}
-                              <span className="text-[10px] text-purple-300/55">
-                                · {formatRelativeDate(cmt.createdAt)}
-                              </span>
-                              <p className="mt-0.5 break-words text-purple-100/90">
-                                {cmt.body}
-                              </p>
+                            <div className="flex min-w-0 items-start gap-2">
+                              <UserAvatar
+                                username={cmt.authorUsername}
+                                avatarUrl={cmtAvatarUrl}
+                                sizeClass="mt-0.5 h-5 w-5 text-[9px]"
+                              />
+                              <div className="min-w-0">
+                                <span className="font-bold text-sky-200">
+                                  @{cmt.authorUsername}
+                                </span>{' '}
+                                <span className="text-[10px] text-purple-300/55">
+                                  · {formatRelativeDate(cmt.createdAt)}
+                                </span>
+                                <p className="mt-0.5 break-words text-purple-100/90">
+                                  {cmt.body}
+                                </p>
+                              </div>
                             </div>
                             {(isCommentAuthor || isDevMode) && (
                               <button

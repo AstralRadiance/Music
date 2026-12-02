@@ -12,8 +12,13 @@ create table if not exists public.app_users (
   username_lower text not null unique,
   password_salt text not null,
   password_hash text not null,
+  avatar_url text,
+  avatar_storage_path text,
   created_at timestamptz not null default now()
 );
+
+alter table public.app_users add column if not exists avatar_url text;
+alter table public.app_users add column if not exists avatar_storage_path text;
 
 create table if not exists public.app_sessions (
   token text primary key,
@@ -182,7 +187,12 @@ begin
 
   return jsonb_build_object(
     'token', v_token,
-    'user', jsonb_build_object('id', v_user.id, 'username', v_user.username, 'createdAt', v_user.created_at)
+    'user', jsonb_strip_nulls(jsonb_build_object(
+      'id', v_user.id::text,
+      'username', v_user.username,
+      'avatarUrl', v_user.avatar_url,
+      'createdAt', v_user.created_at
+    ))
   );
 end;
 $$;
@@ -209,7 +219,12 @@ begin
 
   return jsonb_build_object(
     'token', v_token,
-    'user', jsonb_build_object('id', v_user.id, 'username', v_user.username, 'createdAt', v_user.created_at)
+    'user', jsonb_strip_nulls(jsonb_build_object(
+      'id', v_user.id::text,
+      'username', v_user.username,
+      'avatarUrl', v_user.avatar_url,
+      'createdAt', v_user.created_at
+    ))
   );
 end;
 $$;
@@ -230,9 +245,87 @@ begin
 
   if not found then return null; end if;
 
-  return jsonb_build_object('id', v_user.id, 'username', v_user.username, 'createdAt', v_user.created_at);
+  return jsonb_strip_nulls(jsonb_build_object(
+    'id', v_user.id::text,
+    'username', v_user.username,
+    'avatarUrl', v_user.avatar_url,
+    'createdAt', v_user.created_at
+  ));
 end;
 $$;
+
+create or replace function public.update_user_avatar(
+  p_token text default null,
+  p_avatar_url text default null,
+  p_avatar_storage_path text default null,
+  p_remove_avatar boolean default false
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_user public.app_users;
+  v_old_storage_path text;
+begin
+  if p_token is null or btrim(p_token) = '' then
+    raise exception 'Please sign in to change your profile picture';
+  end if;
+
+  select u.* into v_user
+  from public.app_sessions s
+  join public.app_users u on u.id = s.user_id
+  where s.token = p_token;
+
+  if not found then
+    raise exception 'Please sign in to change your profile picture';
+  end if;
+
+  v_old_storage_path := v_user.avatar_storage_path;
+
+  if coalesce(p_remove_avatar, false) then
+    update public.app_users
+    set avatar_url = null,
+        avatar_storage_path = null
+    where id = v_user.id
+    returning * into v_user;
+  else
+    update public.app_users
+    set avatar_url = nullif(btrim(coalesce(p_avatar_url, '')), ''),
+        avatar_storage_path = nullif(btrim(coalesce(p_avatar_storage_path, '')), '')
+    where id = v_user.id
+    returning * into v_user;
+  end if;
+
+  return jsonb_build_object(
+    'user', jsonb_strip_nulls(jsonb_build_object(
+      'id', v_user.id::text,
+      'username', v_user.username,
+      'avatarUrl', v_user.avatar_url,
+      'createdAt', v_user.created_at
+    )),
+    'oldStoragePath', v_old_storage_path
+  );
+end;
+$$;
+
+create or replace function public.list_public_user_avatars()
+returns jsonb
+language sql
+security definer
+set search_path = public
+as $$
+  select coalesce(
+    jsonb_object_agg(u.username_lower, u.avatar_url),
+    '{}'::jsonb
+  )
+  from public.app_users u
+  where u.avatar_url is not null and btrim(u.avatar_url) <> '';
+$$;
+
+grant execute on function public.update_user_avatar(text, text, text, boolean) to anon, authenticated;
+grant execute on function public.list_public_user_avatars() to anon, authenticated;
 
 create or replace function public.logout_app_session(p_token text)
 returns void
@@ -1072,11 +1165,12 @@ begin
 
   select coalesce(
     jsonb_agg(
-      jsonb_build_object(
+      jsonb_strip_nulls(jsonb_build_object(
         'id', u.id::text,
         'username', u.username,
+        'avatarUrl', u.avatar_url,
         'createdAt', u.created_at
-      )
+      ))
       order by u.created_at desc
     ),
     '[]'::jsonb
@@ -1182,6 +1276,8 @@ begin
   select coalesce(jsonb_agg(p), '[]'::jsonb)
   into v_storage_paths
   from (
+    select avatar_storage_path as p from public.app_users where id = p_user_id and avatar_storage_path is not null
+    union
     select audio_storage_path as p from public.tracks where uploader_id = p_user_id and audio_storage_path is not null
     union
     select cover_storage_path as p from public.tracks where uploader_id = p_user_id and cover_storage_path is not null

@@ -341,7 +341,7 @@ export const MainPage: React.FC<MainPageProps> = ({
                     Patch Notes & Release Log
                   </span>
                   <span className="rounded-full border border-fuchsia-400/35 bg-fuchsia-500/15 px-2 py-0.5 text-[10px] font-bold text-fuchsia-200">
-                    v1.9 Live
+                    v2.0 Live
                   </span>
                 </div>
                 <p className="mt-0.5 text-[11px] text-purple-200/75">
