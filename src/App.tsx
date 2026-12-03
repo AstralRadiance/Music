@@ -664,8 +664,8 @@ export const App: React.FC = () => {
       }
       pushToast(
         enabled
-          ? 'Trial 5 Active: Auto-BPM, Camelot Key & Harmonic DJ Flow enabled (client-side only)!'
-          : 'Trial 5 paused.'
+          ? 'Auto-BPM, Camelot Key & Harmonic DJ Flow enabled!'
+          : 'Auto-BPM & Key paused.'
       );
     },
     [pushToast]

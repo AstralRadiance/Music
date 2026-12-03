@@ -42,7 +42,7 @@ export const SanctuaryThemeModal: React.FC<SanctuaryThemeModalProps> = ({
                 Sanctuary Themes &amp; Starfield Pulse
               </h2>
               <p className="text-[11px] text-purple-200/75 sm:text-xs">
-                6 cosmic palettes including Firefly (HSR) · Saved locally (0 cloud bytes)
+                6 signature palettes · HSR, Wicked &amp; Scarlet/Violet · Saved locally (0 cloud bytes)
               </p>
             </div>
           </div>
@@ -87,7 +87,10 @@ export const SanctuaryThemeModal: React.FC<SanctuaryThemeModalProps> = ({
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             {SANCTUARY_THEMES.map((theme) => {
               const selected = theme.id === activeThemeId;
-              const isFirefly = theme.id === 'firefly-starlight';
+              const badgeClass =
+                theme.badge === 'WICKED'
+                  ? 'border-pink-400/45 bg-emerald-500/20 text-pink-200'
+                  : 'border-amber-300/45 bg-amber-400/15 text-amber-200';
               return (
                 <button
                   key={theme.id}
@@ -109,12 +112,14 @@ export const SanctuaryThemeModal: React.FC<SanctuaryThemeModalProps> = ({
                       </div>
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="truncate text-xs font-bold text-white sm:text-sm">
+                          <span className="text-xs font-bold text-white sm:text-sm">
                             {theme.name}
                           </span>
-                          {isFirefly && (
-                            <span className="rounded-full border border-teal-300/45 bg-teal-400/15 px-1.5 py-0.2 text-[9px] font-bold uppercase tracking-wide text-amber-200">
-                              HSR
+                          {theme.badge && (
+                            <span
+                              className={`rounded-full border px-1.5 py-0.2 text-[9px] font-bold uppercase tracking-wide ${badgeClass}`}
+                            >
+                              {theme.badge}
                             </span>
                           )}
                         </div>
