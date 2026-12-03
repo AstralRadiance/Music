@@ -228,6 +228,70 @@ export class SupabaseBackend implements MusicBackend {
     localStorage.removeItem(SUPABASE_SESSION_KEY);
   }
 
+  async setAccountDeveloperMode(
+    enable: boolean,
+    devPasscode?: string
+  ): Promise<User> {
+    const saved = this.getStoredSession();
+    if (!saved) {
+      throw new Error('Please sign in to an account before unlocking Developer Mode.');
+    }
+    const { data, error } = await this.client.rpc('set_account_developer_mode', {
+      p_token: saved.token,
+      p_dev_passcode: devPasscode || null,
+      p_enable: Boolean(enable),
+    });
+    if (error) throw new Error(error.message);
+
+    const updatedUser = data as User;
+    localStorage.setItem(
+      SUPABASE_SESSION_KEY,
+      JSON.stringify({ token: saved.token, user: updatedUser })
+    );
+    return updatedUser;
+  }
+
+  async changePassword(
+    currentPassword: string,
+    newPassword: string
+  ): Promise<void> {
+    const saved = this.getStoredSession();
+    if (!saved) {
+      throw new Error('Please sign in to change your password.');
+    }
+    const { error } = await this.client.rpc('change_app_user_password', {
+      p_token: saved.token,
+      p_current_password: currentPassword,
+      p_new_password: newPassword,
+    });
+    if (error) throw new Error(error.message);
+  }
+
+  async deleteOwnAccount(): Promise<void> {
+    const saved = this.getStoredSession();
+    if (!saved) {
+      throw new Error('Please sign in to delete your account.');
+    }
+    const { data, error } = await this.client.rpc('delete_own_account', {
+      p_token: saved.token,
+    });
+    if (error) throw new Error(error.message);
+
+    const payload = (data || {}) as {
+      deletedUserId?: string;
+      storagePaths?: string[];
+    };
+
+    if (Array.isArray(payload.storagePaths) && payload.storagePaths.length > 0) {
+      await this.client.storage
+        .from(BUCKET_NAME)
+        .remove(payload.storagePaths)
+        .catch(() => {});
+    }
+
+    localStorage.removeItem(SUPABASE_SESSION_KEY);
+  }
+
   async updateProfilePicture(input: UpdateProfilePictureInput): Promise<User> {
     const saved = this.getStoredSession();
     if (!saved) {
@@ -1098,18 +1162,22 @@ export class SupabaseBackend implements MusicBackend {
     if (error) throw new Error(error.message);
   }
 
-  async listRegisteredUsers(devPasscode: string): Promise<User[]> {
+  async listRegisteredUsers(devPasscode?: string): Promise<User[]> {
+    const session = this.getStoredSession();
     const { data, error } = await this.client.rpc('list_registered_users_as_dev', {
-      p_dev_passcode: devPasscode,
+      p_dev_passcode: devPasscode || null,
+      p_token: session?.token ?? null,
     });
     if (error) throw new Error(error.message);
     return Array.isArray(data) ? (data as User[]) : [];
   }
 
-  async deleteRegisteredUser(userId: string, devPasscode: string): Promise<void> {
+  async deleteRegisteredUser(userId: string, devPasscode?: string): Promise<void> {
+    const session = this.getStoredSession();
     const { data, error } = await this.client.rpc('delete_registered_user_as_dev', {
       p_user_id: userId,
-      p_dev_passcode: devPasscode,
+      p_dev_passcode: devPasscode || null,
+      p_token: session?.token ?? null,
     });
     if (error) throw new Error(error.message);
 
@@ -1131,9 +1199,11 @@ export class SupabaseBackend implements MusicBackend {
     }
   }
 
-  async getStorageStats(devPasscode: string): Promise<BackendStorageStats> {
+  async getStorageStats(devPasscode?: string): Promise<BackendStorageStats> {
+    const session = this.getStoredSession();
     const { data, error } = await this.client.rpc('get_backend_storage_stats_as_dev', {
-      p_dev_passcode: devPasscode,
+      p_dev_passcode: devPasscode || null,
+      p_token: session?.token ?? null,
     });
     if (error) throw new Error(error.message);
     return data as BackendStorageStats;
@@ -1191,11 +1261,11 @@ export class SupabaseBackend implements MusicBackend {
 
   async createPatchNote(
     input: CreatePatchNoteInput,
-    devPasscode: string
+    devPasscode?: string
   ): Promise<PatchNoteEntry> {
     const session = this.getStoredSession();
     const { data, error } = await this.client.rpc('create_patch_note_as_dev', {
-      p_dev_passcode: devPasscode,
+      p_dev_passcode: devPasscode || null,
       p_version: input.version.trim(),
       p_title: input.title.trim(),
       p_summary: input.summary.trim(),
@@ -1203,15 +1273,18 @@ export class SupabaseBackend implements MusicBackend {
       p_changes: input.changes,
       p_author_username:
         input.authorUsername?.trim() || session?.user.username || 'Developer',
+      p_token: session?.token ?? null,
     });
     if (error) throw new Error(error.message);
     return this.mapPatchNoteRow(data as Record<string, unknown>);
   }
 
-  async deletePatchNote(noteId: string, devPasscode: string): Promise<void> {
+  async deletePatchNote(noteId: string, devPasscode?: string): Promise<void> {
+    const session = this.getStoredSession();
     const { error } = await this.client.rpc('delete_patch_note_as_dev', {
       p_note_id: noteId,
-      p_dev_passcode: devPasscode,
+      p_dev_passcode: devPasscode || null,
+      p_token: session?.token ?? null,
     });
     if (error) throw new Error(error.message);
   }
@@ -1251,16 +1324,17 @@ export class SupabaseBackend implements MusicBackend {
   async setGlobalStreamQueue(
     queueTrackIds: string[],
     startedAtMs: number,
-    devPasscode: string,
+    devPasscode?: string,
     updatedBy?: string
   ): Promise<GlobalStreamQueueState> {
     const session = this.getStoredSession();
     const cleanIds = queueTrackIds.map((id) => id.trim()).filter(Boolean).slice(0, 200);
     const { data, error } = await this.client.rpc('set_global_stream_queue_as_dev', {
-      p_dev_passcode: devPasscode,
+      p_dev_passcode: devPasscode || null,
       p_queue_track_ids: cleanIds,
       p_started_at_ms: cleanIds.length > 0 ? Math.max(0, Math.round(startedAtMs)) : 0,
       p_updated_by: updatedBy?.trim() || session?.user.username || 'Developer',
+      p_token: session?.token ?? null,
     });
     if (error) throw new Error(error.message);
     return this.mapGlobalStreamRow((data as Record<string, unknown>) || null);

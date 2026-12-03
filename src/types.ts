@@ -9,6 +9,7 @@ export interface User {
   bio?: string;
   pinnedTrackId?: string;
   favouriteTrackIds?: string[];
+  isDeveloper?: boolean;
   createdAt: string;
 }
 
@@ -327,6 +328,9 @@ export interface MusicBackend {
   register(username: string, password: string): Promise<AuthSession>;
   login(username: string, password: string): Promise<AuthSession>;
   logout(): Promise<void>;
+  setAccountDeveloperMode(enable: boolean, devPasscode?: string): Promise<User>;
+  changePassword(currentPassword: string, newPassword: string): Promise<void>;
+  deleteOwnAccount(): Promise<void>;
   updateProfilePicture(input: UpdateProfilePictureInput): Promise<User>;
   updateUserProfile(input: UpdateUserProfileInput): Promise<User>;
   syncUserFavourites(favouriteTrackIds: string[]): Promise<string[]>;
@@ -392,22 +396,22 @@ export interface MusicBackend {
     options?: { devPasscode?: string }
   ): Promise<void>;
 
-  listRegisteredUsers(devPasscode: string): Promise<User[]>;
-  deleteRegisteredUser(userId: string, devPasscode: string): Promise<void>;
-  getStorageStats(devPasscode: string): Promise<BackendStorageStats>;
+  listRegisteredUsers(devPasscode?: string): Promise<User[]>;
+  deleteRegisteredUser(userId: string, devPasscode?: string): Promise<void>;
+  getStorageStats(devPasscode?: string): Promise<BackendStorageStats>;
 
   listPatchNotes(): Promise<PatchNoteEntry[]>;
   createPatchNote(
     input: CreatePatchNoteInput,
-    devPasscode: string
+    devPasscode?: string
   ): Promise<PatchNoteEntry>;
-  deletePatchNote(noteId: string, devPasscode: string): Promise<void>;
+  deletePatchNote(noteId: string, devPasscode?: string): Promise<void>;
 
   getGlobalStreamQueue(): Promise<GlobalStreamQueueState>;
   setGlobalStreamQueue(
     queueTrackIds: string[],
     startedAtMs: number,
-    devPasscode: string,
+    devPasscode?: string,
     updatedBy?: string
   ): Promise<GlobalStreamQueueState>;
   getGlobalStreamHub(): Promise<GlobalStreamHubState>;

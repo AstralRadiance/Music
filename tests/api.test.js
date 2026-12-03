@@ -1844,4 +1844,298 @@ test('Astral Radiance Music API — accounts, uploads, cover art, edit permissio
       !queueDrawerSrc.includes('Trial ON'),
     'QueueDrawer Auto-BPM & Key toggle must not include Trial label'
   );
+
+  // ================= DEV PANEL USER BIOS, ACCOUNT-LINKED DEV MODE, PASSWORD CHANGE & 5-STEP SELF-DELETE =================
+  {
+    const regDev = await fetch(`${baseUrl}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'dev_account_sync', password: 'initial-dev-pw' }),
+  });
+  assert.equal(regDev.status, 201);
+  const devSessionDevice1 = await regDev.json();
+  assert.equal(devSessionDevice1.user.isDeveloper, false);
+
+  const regOther = await fetch(`${baseUrl}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'stargazer_bio_tester', password: 'old-password-123' }),
+  });
+  assert.equal(regOther.status, 201);
+  const otherSession1 = await regOther.json();
+
+  // Set a bio on stargazer_bio_tester
+  const bioRes = await fetch(`${baseUrl}/api/auth/profile`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${otherSession1.token}`,
+    },
+    body: JSON.stringify({
+      bio: 'Ambient space-pop composer & midnight stargazer across Orion.',
+    }),
+  });
+  assert.equal(bioRes.status, 200);
+
+  // 2. Account-dependent Developer Mode: unauthenticated & wrong passcode fail; right passcode persists on account
+  const unauthDevMode = await fetch(`${baseUrl}/api/auth/dev-mode`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enable: true, devPasscode: unitTestDevSecret }),
+  });
+  assert.equal(unauthDevMode.status, 401);
+
+  const wrongDevMode = await fetch(`${baseUrl}/api/auth/dev-mode`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${devSessionDevice1.token}`,
+    },
+    body: JSON.stringify({ enable: true, devPasscode: 'wrong-passcode' }),
+  });
+  assert.equal(wrongDevMode.status, 403);
+
+  const enableDevMode = await fetch(`${baseUrl}/api/auth/dev-mode`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${devSessionDevice1.token}`,
+    },
+    body: JSON.stringify({ enable: true, devPasscode: unitTestDevSecret }),
+  });
+  assert.equal(enableDevMode.status, 200);
+  const enabledData = await enableDevMode.json();
+  assert.equal(enabledData.user.isDeveloper, true);
+
+  // Simulate logging into the SAME account on a brand-new second device (no X-Dev-Passcode anywhere!)
+  const loginDevice2 = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'dev_account_sync', password: 'initial-dev-pw' }),
+  });
+  assert.equal(loginDevice2.status, 200);
+  const devSessionDevice2 = await loginDevice2.json();
+  assert.equal(
+    devSessionDevice2.user.isDeveloper,
+    true,
+    'Logging into the account on a second device must automatically restore isDeveloper=true'
+  );
+
+  // Verify GET /api/auth/me also preserves isDeveloper=true
+  const meDevice2 = await fetch(`${baseUrl}/api/auth/me`, {
+    headers: { Authorization: `Bearer ${devSessionDevice2.token}` },
+  });
+  assert.equal(meDevice2.status, 200);
+  const meDevice2Data = await meDevice2.json();
+  assert.equal(meDevice2Data.user.isDeveloper, true);
+
+  // Verify Device 2 can inspect all registered users AND see existing user bios WITHOUT X-Dev-Passcode header!
+  const devUsersFromDevice2 = await fetch(`${baseUrl}/api/dev/users`, {
+    headers: { Authorization: `Bearer ${devSessionDevice2.token}` },
+  });
+  assert.equal(devUsersFromDevice2.status, 200);
+  const devUsersPayload = await devUsersFromDevice2.json();
+  const bioTesterInDevPanel = devUsersPayload.users.find(
+    (u) => u.username === 'stargazer_bio_tester'
+  );
+  assert.ok(bioTesterInDevPanel, 'Registered user must appear in Dev Panel');
+  assert.equal(
+    bioTesterInDevPanel.bio,
+    'Ambient space-pop composer & midnight stargazer across Orion.',
+    'Dev Panel user list must include existing user bios'
+  );
+
+  // Verify Device 2 can also read storage stats & manage Global Stream queue WITHOUT X-Dev-Passcode
+  const devStorageFromDevice2 = await fetch(`${baseUrl}/api/dev/storage`, {
+    headers: { Authorization: `Bearer ${devSessionDevice2.token}` },
+  });
+  assert.equal(devStorageFromDevice2.status, 200);
+
+  // Verify a non-developer account CANNOT access dev endpoints with its Bearer token
+  const nonDevAttempt = await fetch(`${baseUrl}/api/dev/users`, {
+    headers: { Authorization: `Bearer ${otherSession1.token}` },
+  });
+  assert.equal(nonDevAttempt.status, 403);
+
+  // Verify removing Dev Mode from the account revokes cross-device Dev access immediately
+  const disableDevMode = await fetch(`${baseUrl}/api/auth/dev-mode`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${devSessionDevice2.token}`,
+    },
+    body: JSON.stringify({ enable: false }),
+  });
+  assert.equal(disableDevMode.status, 200);
+  const disabledData = await disableDevMode.json();
+  assert.equal(disabledData.user.isDeveloper, false);
+
+  const afterRevokeAttempt = await fetch(`${baseUrl}/api/dev/users`, {
+    headers: { Authorization: `Bearer ${devSessionDevice1.token}` },
+  });
+  assert.equal(afterRevokeAttempt.status, 403);
+
+  // 3. Password change: create a second session on stargazer_bio_tester, verify wrong current password fails, then update password
+  const otherLoginSecondDevice = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      username: 'stargazer_bio_tester',
+      password: 'old-password-123',
+    }),
+  });
+  assert.equal(otherLoginSecondDevice.status, 200);
+  const otherSession2 = await otherLoginSecondDevice.json();
+
+  const badCurrentPw = await fetch(`${baseUrl}/api/auth/password`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${otherSession1.token}`,
+    },
+    body: JSON.stringify({
+      currentPassword: 'wrong-old-password',
+      newPassword: 'brand-new-cosmic-password!',
+    }),
+  });
+  assert.equal(badCurrentPw.status, 403);
+
+  const emptyNewPw = await fetch(`${baseUrl}/api/auth/password`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${otherSession1.token}`,
+    },
+    body: JSON.stringify({
+      currentPassword: 'old-password-123',
+      newPassword: '',
+    }),
+  });
+  assert.equal(emptyNewPw.status, 400);
+
+  const okPwChange = await fetch(`${baseUrl}/api/auth/password`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${otherSession1.token}`,
+    },
+    body: JSON.stringify({
+      currentPassword: 'old-password-123',
+      newPassword: 'brand-new-cosmic-password!',
+    }),
+  });
+  assert.equal(okPwChange.status, 200);
+
+  // Old password no longer logs in; new password logs in; active session stays valid while other sessions are revoked
+  const loginWithOldPw = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      username: 'stargazer_bio_tester',
+      password: 'old-password-123',
+    }),
+  });
+  assert.equal(loginWithOldPw.status, 401);
+
+  const activeSessionStillValid = await fetch(`${baseUrl}/api/auth/me`, {
+    headers: { Authorization: `Bearer ${otherSession1.token}` },
+  });
+  assert.equal(activeSessionStillValid.status, 200);
+
+  const otherOldSessionRevoked = await fetch(`${baseUrl}/api/auth/me`, {
+    headers: { Authorization: `Bearer ${otherSession2.token}` },
+  });
+  const otherOldMe = await otherOldSessionRevoked.json();
+  assert.equal(otherOldMe.user, null);
+
+  const loginWithNewPw = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      username: 'stargazer_bio_tester',
+      password: 'brand-new-cosmic-password!',
+    }),
+  });
+  assert.equal(loginWithNewPw.status, 200);
+  const refreshedOtherSession = await loginWithNewPw.json();
+
+  // 4. Manual self-service account deletion + UI verification of 5 separate confirmations at bottom of own bio
+  const postCreate = await fetch(`${baseUrl}/api/posts`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${refreshedOtherSession.token}`,
+    },
+    body: JSON.stringify({
+      title: 'Ephemeral Cosmic Note',
+      body: 'Testing cascade purge on manual self-delete!',
+      category: 'General',
+    }),
+  });
+  assert.equal(postCreate.status, 201);
+  const createdPost = (await postCreate.json()).post;
+
+  const unauthSelfDelete = await fetch(`${baseUrl}/api/auth/account`, {
+    method: 'DELETE',
+  });
+  assert.equal(unauthSelfDelete.status, 401);
+
+  const selfDeleteRes = await fetch(`${baseUrl}/api/auth/account`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${refreshedOtherSession.token}` },
+  });
+  assert.equal(selfDeleteRes.status, 200);
+  const selfDeleteBody = await selfDeleteRes.json();
+  assert.equal(selfDeleteBody.deletedUsername, 'stargazer_bio_tester');
+
+  const loginAfterDelete = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      username: 'stargazer_bio_tester',
+      password: 'brand-new-cosmic-password!',
+    }),
+  });
+  assert.equal(loginAfterDelete.status, 401);
+
+  const postsAfterDelete = await (await fetch(`${baseUrl}/api/posts`)).json();
+  assert.ok(
+    !postsAfterDelete.posts.some((p) => p.id === createdPost.id),
+    'Self-deleting an account must also purge its authored posts'
+  );
+
+  // Verify DevModeModal renders User Bio inspection block and StargazerProfileModal has 5 separate confirmations at bottom of own bio
+  const devModalSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/DevModeModal.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    devModalSrc.includes('User Bio') && devModalSrc.includes('resolveUserBio'),
+    'DevModeModal must render existing user bios in the Registered Users tab'
+  );
+
+  const profileModalSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/StargazerProfileModal.tsx'),
+    'utf8'
+  );
+  for (const label of [
+    'Confirmation 1 of 5',
+    'Confirmation 2 of 5',
+    'Confirmation 3 of 5',
+    'Confirmation 4 of 5',
+    'Final Confirmation (5 of 5)',
+  ]) {
+    assert.ok(
+      profileModalSrc.includes(label),
+      `StargazerProfileModal must include separate confirmation prompt "${label}"`
+    );
+  }
+  const uploadsSectionIdx = profileModalSrc.indexOf('<span>Uploaded Songs (');
+  const manualDeleteIdx = profileModalSrc.indexOf('<span>Manual Account Deletion</span>');
+  assert.ok(
+    uploadsSectionIdx > -1 && manualDeleteIdx > uploadsSectionIdx,
+    'Manual Account Deletion must appear at the bottom of your own bio below Uploaded Songs & Playlists'
+  );
+  }
 });
+

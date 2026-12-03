@@ -1,12 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Award,
   Calendar,
   Check,
   ChevronLeft,
   ChevronRight,
   Edit3,
+  Eye,
+  EyeOff,
   Heart,
+  KeyRound,
   ListMusic,
   Music2,
   Pause,
@@ -15,7 +19,9 @@ import {
   Save,
   Search,
   Share2,
+  ShieldCheck,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import type {
@@ -54,12 +60,60 @@ interface StargazerProfileModalProps {
   onPlayTrack: (track: Track) => void;
   onSelectPlaylist: (playlistId: string) => void;
   onUpdateOwnProfile: (input: UpdateUserProfileInput) => Promise<void>;
+  onChangePassword?: (
+    currentPassword: string,
+    newPassword: string
+  ) => Promise<void>;
+  onDeleteOwnAccount?: () => Promise<void>;
   onOpenAvatarSettings?: () => void;
   onClose: () => void;
 }
 
 const UPLOADS_PER_PAGE = 6;
 type ProfileUploadSort = 'newest' | 'likes' | 'alphabetical';
+
+const ACCOUNT_DELETION_PROMPTS: ReadonlyArray<{
+  step: number;
+  title: string;
+  body: (username: string) => string;
+  confirmLabel: string;
+}> = [
+  {
+    step: 1,
+    title: 'Confirmation 1 of 5',
+    body: (u) =>
+      `Are you sure you want to delete your account (@${u})?`,
+    confirmLabel: "Yes, I'm Sure (1/5)",
+  },
+  {
+    step: 2,
+    title: 'Confirmation 2 of 5',
+    body: () =>
+      'Are you really sure? Every music track and cover image you uploaded will be permanently deleted.',
+    confirmLabel: "Yes, I'm Really Sure (2/5)",
+  },
+  {
+    step: 3,
+    title: 'Confirmation 3 of 5',
+    body: () =>
+      'Are you still sure? All of your playlists, community posts, comments, and music requests will also be erased.',
+    confirmLabel: 'Yes, Still Sure (3/5)',
+  },
+  {
+    step: 4,
+    title: 'Confirmation 4 of 5',
+    body: (u) =>
+      `Almost final check: are you sure? Your bio, badges, synced favourites, and any Developer Mode access saved to @${u} cannot be recovered.`,
+    confirmLabel: 'Yes, Proceed to Final Check (4/5)',
+  },
+  {
+    step: 5,
+    title: 'Final Confirmation (5 of 5)',
+    body: (u) =>
+      `Last chance! Are you 100% certain you want to permanently delete @${u} right now? This cannot be undone.`,
+    confirmLabel: 'Permanently Delete My Account (5/5)',
+  },
+];
 
 export const StargazerProfileModal: React.FC<StargazerProfileModalProps> = ({
   open,
@@ -76,6 +130,8 @@ export const StargazerProfileModal: React.FC<StargazerProfileModalProps> = ({
   onPlayTrack,
   onSelectPlaylist,
   onUpdateOwnProfile,
+  onChangePassword,
+  onDeleteOwnAccount,
   onOpenAvatarSettings,
   onClose,
 }) => {
@@ -268,7 +324,96 @@ export const StargazerProfileModal: React.FC<StargazerProfileModalProps> = ({
     return Array.from(pages).sort((a, b) => a - b);
   }, [totalUploadPages, safeUploadsPage]);
 
+  // Change Password state (for own profile)
+  const [passwordPanelOpen, setPasswordPanelOpen] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [showPasswords, setShowPasswords] = useState(false);
+  const [changingPassword, setChangingPassword] = useState(false);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [passwordSuccess, setPasswordSuccess] = useState<string | null>(null);
+
+  // 5-Step Manual Account Deletion state (at the bottom of own bio)
+  const [deleteConfirmStep, setDeleteConfirmStep] = useState<number>(0);
+  const [deletingOwnAccount, setDeletingOwnAccount] = useState(false);
+  const [deleteOwnError, setDeleteOwnError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPasswordPanelOpen(false);
+    setCurrentPassword('');
+    setNewPassword('');
+    setConfirmNewPassword('');
+    setShowPasswords(false);
+    setPasswordError(null);
+    setPasswordSuccess(null);
+    setDeleteConfirmStep(0);
+    setDeletingOwnAccount(false);
+    setDeleteOwnError(null);
+  }, [open, lowerUsername]);
+
   if (!open || !cleanUsername) return null;
+
+  const handlePasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onChangePassword) return;
+    setPasswordError(null);
+    setPasswordSuccess(null);
+
+    if (!currentPassword) {
+      setPasswordError('Please enter your current password.');
+      return;
+    }
+    if (!newPassword) {
+      setPasswordError('Please enter a new password.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPasswordError('New password and confirmation do not match.');
+      return;
+    }
+    if (newPassword === currentPassword) {
+      setPasswordError('Please choose a new password different from your current one.');
+      return;
+    }
+
+    setChangingPassword(true);
+    try {
+      await onChangePassword(currentPassword, newPassword);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setPasswordSuccess('Your password has been updated!');
+    } catch (err) {
+      setPasswordError(
+        err instanceof Error ? err.message : 'Could not change password.'
+      );
+    } finally {
+      setChangingPassword(false);
+    }
+  };
+
+  const handleAdvanceDeleteConfirmation = async () => {
+    if (!onDeleteOwnAccount) return;
+    setDeleteOwnError(null);
+
+    if (deleteConfirmStep < 5) {
+      setDeleteConfirmStep((prev) => prev + 1);
+      return;
+    }
+
+    setDeletingOwnAccount(true);
+    try {
+      await onDeleteOwnAccount();
+      setDeleteConfirmStep(0);
+      onClose();
+    } catch (err) {
+      setDeleteOwnError(
+        err instanceof Error ? err.message : 'Could not delete account.'
+      );
+      setDeletingOwnAccount(false);
+    }
+  };
 
   const handleCopyProfileLink = async () => {
     const url = buildDeepLinkUrl({ username: displayUsername });
@@ -401,6 +546,25 @@ export const StargazerProfileModal: React.FC<StargazerProfileModalProps> = ({
                 >
                   <Edit3 className="h-3.5 w-3.5" />
                   <span>Edit Bio</span>
+                </button>
+              )}
+
+              {isOwnProfile && onChangePassword && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPasswordPanelOpen((v) => !v);
+                    setPasswordError(null);
+                    setPasswordSuccess(null);
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-bold transition ${
+                    passwordPanelOpen
+                      ? 'border-amber-400/55 bg-amber-500/25 text-amber-100'
+                      : 'border-purple-400/35 bg-[#120b30]/80 text-purple-100 hover:border-amber-400/45 hover:text-white'
+                  }`}
+                >
+                  <KeyRound className="h-3.5 w-3.5 text-amber-300" />
+                  <span className="hidden sm:inline">Password</span>
                 </button>
               )}
 
@@ -863,6 +1027,277 @@ export const StargazerProfileModal: React.FC<StargazerProfileModalProps> = ({
               </div>
             )}
           </div>
+
+          {/* Own Account Security (Change Password) & Bottom-of-Bio 5-Step Manual Account Deletion */}
+          {isOwnProfile && (onChangePassword || onDeleteOwnAccount) && (
+            <div className="space-y-3 border-t border-purple-400/20 pt-4">
+              {currentUser?.isDeveloper && (
+                <div className="flex items-center justify-between gap-2 rounded-2xl border border-sky-400/30 bg-sky-500/10 px-3.5 py-2.5 text-xs text-sky-100">
+                  <span className="inline-flex items-center gap-2 font-semibold">
+                    <ShieldCheck className="h-4 w-4 shrink-0 text-sky-300" />
+                    <span>
+                      Developer Mode is saved to <strong>@{displayUsername}</strong> across all devices
+                    </span>
+                  </span>
+                </div>
+              )}
+
+              {/* Change Password Section */}
+              {onChangePassword && (
+                <div className="rounded-2xl border border-purple-400/20 bg-[#100a2a]/75 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <KeyRound className="h-4 w-4 text-amber-300" />
+                      <div>
+                        <h3 className="font-heading text-xs font-bold text-white sm:text-sm">
+                          Account Password
+                        </h3>
+                        <p className="text-[11px] text-purple-300/75">
+                          Update the password used to sign into @{displayUsername} on any device.
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPasswordPanelOpen((v) => !v);
+                        setPasswordError(null);
+                        setPasswordSuccess(null);
+                      }}
+                      className="rounded-xl border border-sky-400/35 bg-sky-500/15 px-3 py-1.5 text-xs font-bold text-sky-100 hover:bg-sky-500/25"
+                    >
+                      {passwordPanelOpen ? 'Close' : 'Change Password'}
+                    </button>
+                  </div>
+
+                  {passwordSuccess && !passwordPanelOpen && (
+                    <div className="mt-2.5 rounded-xl border border-emerald-400/35 bg-emerald-950/50 px-3 py-2 text-xs font-semibold text-emerald-200">
+                      {passwordSuccess}
+                    </div>
+                  )}
+
+                  {passwordPanelOpen && (
+                    <form
+                      onSubmit={handlePasswordSubmit}
+                      className="mt-3 space-y-2.5 border-t border-purple-400/15 pt-3"
+                    >
+                      <div className="grid gap-2.5 sm:grid-cols-3">
+                        <div>
+                          <label className="mb-1 block text-[11px] font-semibold text-purple-100">
+                            Current Password
+                          </label>
+                          <input
+                            type={showPasswords ? 'text' : 'password'}
+                            required
+                            autoComplete="current-password"
+                            value={currentPassword}
+                            onChange={(e) => setCurrentPassword(e.target.value)}
+                            placeholder="Current password"
+                            className="galaxy-input w-full rounded-xl px-3 py-2 text-base text-white sm:text-xs"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="mb-1 block text-[11px] font-semibold text-purple-100">
+                            New Password
+                          </label>
+                          <input
+                            type={showPasswords ? 'text' : 'password'}
+                            required
+                            autoComplete="new-password"
+                            value={newPassword}
+                            onChange={(e) => setNewPassword(e.target.value)}
+                            placeholder="New password"
+                            className="galaxy-input w-full rounded-xl px-3 py-2 text-base text-white sm:text-xs"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="mb-1 block text-[11px] font-semibold text-purple-100">
+                            Confirm New Password
+                          </label>
+                          <input
+                            type={showPasswords ? 'text' : 'password'}
+                            required
+                            autoComplete="new-password"
+                            value={confirmNewPassword}
+                            onChange={(e) => setConfirmNewPassword(e.target.value)}
+                            placeholder="Confirm new password"
+                            className="galaxy-input w-full rounded-xl px-3 py-2 text-base text-white sm:text-xs"
+                          />
+                        </div>
+                      </div>
+
+                      {passwordError && (
+                        <div className="rounded-xl border border-rose-400/40 bg-rose-950/60 px-3 py-2 text-xs font-semibold text-rose-200">
+                          {passwordError}
+                        </div>
+                      )}
+
+                      {passwordSuccess && (
+                        <div className="rounded-xl border border-emerald-400/40 bg-emerald-950/60 px-3 py-2 text-xs font-semibold text-emerald-200">
+                          {passwordSuccess}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setShowPasswords((v) => !v)}
+                          className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-purple-300/85 hover:text-white"
+                        >
+                          {showPasswords ? (
+                            <>
+                              <EyeOff className="h-3.5 w-3.5" />
+                              <span>Hide passwords</span>
+                            </>
+                          ) : (
+                            <>
+                              <Eye className="h-3.5 w-3.5" />
+                              <span>Show passwords</span>
+                            </>
+                          )}
+                        </button>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPasswordPanelOpen(false);
+                              setPasswordError(null);
+                            }}
+                            className="rounded-xl border border-purple-400/25 px-3 py-1.5 text-xs font-semibold text-purple-200 hover:text-white"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={changingPassword}
+                            className="galaxy-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-bold text-white disabled:opacity-50"
+                          >
+                            <Save className="h-3.5 w-3.5" />
+                            <span>
+                              {changingPassword ? 'Updating...' : 'Save New Password'}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    </form>
+                  )}
+                </div>
+              )}
+
+              {/* Bottom-of-Bio Manual Account Deletion (5 Separate Confirmations) */}
+              {onDeleteOwnAccount && (
+                <div className="rounded-2xl border border-rose-500/30 bg-rose-950/25 p-3.5">
+                  {deleteConfirmStep === 0 ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2.5">
+                      <div className="min-w-0">
+                        <h3 className="font-heading inline-flex items-center gap-1.5 text-xs font-bold text-rose-200 sm:text-sm">
+                          <Trash2 className="h-3.5 w-3.5 text-rose-300" />
+                          <span>Manual Account Deletion</span>
+                        </h3>
+                        <p className="text-[11px] text-rose-200/75">
+                          Permanently delete @{displayUsername} and all uploaded songs, playlists, and posts (requires 5 separate confirmations).
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDeleteOwnError(null);
+                          setDeleteConfirmStep(1);
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-rose-400/45 bg-rose-500/20 px-3 py-1.5 text-xs font-bold text-rose-100 hover:bg-rose-500/35"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Delete My Account</span>
+                      </button>
+                    </div>
+                  ) : (
+                    (() => {
+                      const promptInfo =
+                        ACCOUNT_DELETION_PROMPTS[
+                          Math.min(
+                            ACCOUNT_DELETION_PROMPTS.length - 1,
+                            Math.max(0, deleteConfirmStep - 1)
+                          )
+                        ];
+                      return (
+                        <div className="space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-rose-200">
+                              <AlertTriangle className="h-4 w-4 text-amber-300" />
+                              <span>{promptInfo.title}</span>
+                            </span>
+
+                            <div
+                              className="flex items-center gap-1"
+                              aria-label={`Confirmation step ${deleteConfirmStep} of 5`}
+                            >
+                              {[1, 2, 3, 4, 5].map((n) => (
+                                <span
+                                  key={n}
+                                  className={`h-2 w-5 rounded-full transition ${
+                                    n <= deleteConfirmStep
+                                      ? 'bg-rose-400 shadow-[0_0_8px_rgba(251,113,133,0.75)]'
+                                      : 'bg-rose-950/80 ring-1 ring-rose-400/25'
+                                  }`}
+                                />
+                              ))}
+                            </div>
+                          </div>
+
+                          <p className="text-xs font-medium leading-relaxed text-rose-100">
+                            {promptInfo.body(displayUsername)}
+                          </p>
+
+                          {deleteOwnError && (
+                            <div className="rounded-xl border border-rose-400/50 bg-rose-950/80 px-3 py-2 text-xs font-semibold text-rose-200">
+                              {deleteOwnError}
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              disabled={deletingOwnAccount}
+                              onClick={() => {
+                                setDeleteConfirmStep(0);
+                                setDeleteOwnError(null);
+                              }}
+                              className="rounded-xl border border-purple-300/30 bg-[#120b2e] px-3.5 py-1.5 text-xs font-semibold text-purple-100 hover:bg-purple-500/20 disabled:opacity-50"
+                            >
+                              Cancel &amp; Keep Account
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={deletingOwnAccount}
+                              onClick={handleAdvanceDeleteConfirmation}
+                              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-bold text-white transition disabled:opacity-50 ${
+                                deleteConfirmStep === 5
+                                  ? 'bg-gradient-to-r from-rose-600 to-red-600 shadow-lg shadow-rose-900/50 hover:from-rose-500 hover:to-red-500'
+                                  : 'border border-rose-400/55 bg-rose-600/80 hover:bg-rose-500'
+                              }`}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>
+                                {deletingOwnAccount
+                                  ? 'Deleting Account...'
+                                  : promptInfo.confirmLabel}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>
