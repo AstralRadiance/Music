@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   CheckSquare,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Filter,
@@ -13,6 +14,7 @@ import {
   Play,
   Search,
   Shuffle,
+  SlidersHorizontal,
   Sparkles,
   Star,
   Upload,
@@ -296,6 +298,33 @@ export const App: React.FC = () => {
   const [harmonicTempoFilter, setHarmonicTempoFilter] = useState<
     'All' | 'downtempo' | 'midtempo' | 'uptempo'
   >('All');
+
+  // Compact Feed Display Popover & Collapsible Filters Drawer (v2.3)
+  const [feedDisplayMenuOpen, setFeedDisplayMenuOpen] = useState(false);
+  const [feedFiltersExpanded, setFeedFiltersExpanded] = useState(false);
+  const [artistFilterQuery, setArtistFilterQuery] = useState('');
+  const feedDisplayMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!feedDisplayMenuOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (
+        feedDisplayMenuRef.current &&
+        !feedDisplayMenuRef.current.contains(e.target as Node)
+      ) {
+        setFeedDisplayMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFeedDisplayMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDocDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [feedDisplayMenuOpen]);
 
   // Ephemeral Constellation Listening Rooms (2h auto-expiring, <25 KB peak)
   const [constellationRooms, setConstellationRooms] = useState<
@@ -3158,567 +3187,641 @@ export const App: React.FC = () => {
             />
           ) : (
             <section className="space-y-4">
-              {/* Prominent Home Feed Search Bar */}
-              <div className="galaxy-glass flex flex-col gap-3 rounded-2xl p-3.5 sm:flex-row sm:items-center sm:p-4">
-                <div className="relative flex-1">
-                  <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-sky-300" />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder={`Search across all ${tracks.length} music files by song title, artist, genre, #sub-genre, or @uploader...`}
-                    aria-label="Search all music files"
-                    className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824]/90 py-2.5 pl-10 pr-9 text-sm text-white placeholder-purple-300/50 focus:border-sky-400 focus:outline-none"
-                  />
-                  {searchQuery && (
-                    <button
-                      type="button"
-                      onClick={() => setSearchQuery('')}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-purple-300/70 hover:text-white"
-                      aria-label="Clear search query"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  )}
-                </div>
+              {/* ================= UNIFIED MUSIC FEED COMMAND DECK (v2.3) ================= */}
+              {(() => {
+                const activeExtraFilterCount =
+                  (selectedArtist !== 'All' ? 1 : 0) +
+                  selectedSubGenres.length +
+                  (onlyUntaggedSubGenres ? 1 : 0) +
+                  (harmonicTrialEnabled && harmonicTempoFilter !== 'All'
+                    ? 1
+                    : 0) +
+                  (harmonicTrialEnabled && harmonicEnergyFilter !== 'All'
+                    ? 1
+                    : 0);
+                const hasAnyActiveFilter =
+                  Boolean(searchQuery.trim()) ||
+                  Boolean(uploaderFilter) ||
+                  onlyFavouritesFilter ||
+                  selectedGenre !== 'All' ||
+                  activeExtraFilterCount > 0;
+                const showOrganiserDrawer =
+                  feedFiltersExpanded ||
+                  activeExtraFilterCount > 0 ||
+                  (selectedGenre !== 'All' &&
+                    subGenreOverview.tags.length > 0);
+                const filteredArtistPills = artistFilterQuery.trim()
+                  ? artistsOverview.list
+                      .filter((a) =>
+                        a.label
+                          .toLowerCase()
+                          .includes(artistFilterQuery.trim().toLowerCase())
+                      )
+                      .slice(0, 12)
+                  : artistsOverview.list.slice(0, 10);
 
-                <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
-                  {/* Reshuffle Randomized Home Feed */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSortBy('randomized');
-                      setHomeRandomSeed(Math.floor(Math.random() * 1_000_000_000));
-                    }}
-                    className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-xl border border-sky-400/40 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-100 transition hover:bg-sky-500/25"
-                    title="Randomize the music shown on the feed"
-                  >
-                    <Shuffle className="h-3.5 w-3.5 shrink-0 text-sky-300" />
-                    <span className="truncate">Reshuffle Feed</span>
-                  </button>
+                return (
+                  <div className="galaxy-glass space-y-3 rounded-2xl p-3.5 sm:p-4">
+                    {/* Row 1: Feed Title, Active Filter Chips & Compact Action Bar */}
+                    <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="font-heading text-lg font-bold text-white sm:text-xl">
+                          {activeTab === 'my-uploads'
+                            ? `My Uploads (@${currentUser?.username})`
+                            : onlyFavouritesFilter
+                            ? 'Browser Favourites'
+                            : sortBy === 'randomized'
+                            ? 'Cosmic Music Feed'
+                            : 'Cosmic Music Feed'}
+                        </h2>
 
-                  {/* Client Favourites Filter Toggle */}
-                  <button
-                    type="button"
-                    onClick={() => setOnlyFavouritesFilter((p) => !p)}
-                    className={`inline-flex min-h-9 items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
-                      onlyFavouritesFilter
-                        ? 'border-amber-400/65 bg-amber-500/25 text-amber-100 shadow-sm shadow-amber-500/20'
-                        : 'border-purple-400/25 bg-[#120d31]/85 text-purple-100 hover:border-amber-300/45'
-                    }`}
-                    title="Filter by your client-saved browser Favourites"
-                  >
-                    <Star
-                      className={`h-3.5 w-3.5 shrink-0 ${
-                        onlyFavouritesFilter
-                          ? 'fill-amber-300 text-amber-300'
-                          : 'text-amber-300'
-                      }`}
-                    />
-                    <span className="truncate">
-                      Favourites ({favouriteCountInCatalog})
-                    </span>
-                  </button>
-
-                  {favouriteCountInCatalog > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const favTracks = tracks.filter((t) =>
-                          favouriteTrackIds.has(t.id)
-                        );
-                        if (favTracks.length === 0) return;
-                        setStreamMode('none');
-                        setQueueIds(favTracks.map((t) => t.id));
-                        setCurrentTrackId(favTracks[0].id);
-                        setIsPlaying(true);
-                        pushToast(
-                          `Playing ${favTracks.length} browser Favourite${
-                            favTracks.length === 1 ? '' : 's'
-                          }!`
-                        );
-                      }}
-                      className="col-span-2 inline-flex min-h-9 items-center justify-center gap-1 rounded-xl border border-amber-300/35 bg-amber-500/15 px-2.5 py-2 text-xs font-semibold text-amber-100 hover:bg-amber-500/25 sm:col-span-1"
-                      title="Play all your Favourites"
-                    >
-                      <Play className="h-3.5 w-3.5 fill-current text-amber-300" />
-                      <span>Play Favs</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Feed Controls Bar: Title + Files-Per-Row Setting + Multi-Select + Sort */}
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="font-heading text-xl font-bold text-white sm:text-2xl">
-                    {activeTab === 'my-uploads'
-                      ? `My Uploaded Music (@${currentUser?.username})`
-                      : onlyFavouritesFilter
-                      ? 'Your Browser Favourites'
-                      : sortBy === 'randomized'
-                      ? 'Randomized Cosmic Music Feed'
-                      : 'Cosmic Music Feed'}
-                  </h2>
-
-                  {uploaderFilter && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/40 bg-sky-500/20 px-3 py-1 text-xs font-semibold text-sky-100">
-                      Uploaded by @{uploaderFilter}
-                      <button
-                        type="button"
-                        onClick={() => setUploaderFilter(null)}
-                        className="hover:text-white"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </span>
-                  )}
-
-                  {selectedArtist !== 'All' && (
-                    <span className="inline-flex items-center gap-1.5 rounded-full border border-fuchsia-400/45 bg-fuchsia-500/20 px-3 py-1 text-xs font-semibold text-fuchsia-100">
-                      Artist: {selectedArtist}
-                      <button
-                        type="button"
-                        onClick={() => setSelectedArtist('All')}
-                        className="hover:text-white"
-                        aria-label="Clear artist filter"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:justify-end">
-                  {/* Configurable Files Per Row Setting (Desktop/Tablet sm+: 1–6 per row) */}
-                  <div
-                    className="hidden items-center gap-1 rounded-xl border border-purple-400/25 bg-[#120d31]/85 px-2 py-1 sm:flex"
-                    title="Choose how many music files to display per row"
-                  >
-                    <LayoutGrid className="h-3.5 w-3.5 text-sky-300" />
-                    <span className="text-[11px] font-medium text-purple-200/85">
-                      Per Row:
-                    </span>
-                    {([1, 2, 3, 4, 5, 6] as FilesPerRowOption[]).map((cols) => (
-                      <button
-                        key={cols}
-                        type="button"
-                        onClick={() => handleChangeFilesPerRow(cols)}
-                        aria-label={`${cols} files per row`}
-                        className={`h-6 min-w-6 rounded-lg px-1.5 text-[11px] font-bold transition ${
-                          filesPerRow === cols
-                            ? 'bg-gradient-to-r from-purple-600 to-sky-600 text-white shadow'
-                            : 'text-purple-300/75 hover:bg-purple-500/20 hover:text-white'
-                        }`}
-                      >
-                        {cols}
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* Multi-Select Mode Controls */}
-                  {visibleTracks.length > 0 && (
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectionMode((prev) => {
-                            if (prev) setSelectedTrackIds(new Set());
-                            return !prev;
-                          });
-                        }}
-                        className={`inline-flex min-h-9 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
-                          selectionMode || selectedTrackIds.size > 0
-                            ? 'border-sky-400/60 bg-sky-500/25 text-sky-100'
-                            : 'border-purple-400/25 bg-[#120d31]/85 text-purple-100 hover:border-sky-400/45'
-                        }`}
-                      >
-                        <CheckSquare className="h-3.5 w-3.5 text-sky-300" />
-                        <span>
-                          {selectionMode ? 'Done Selecting' : 'Select Multiple'}
-                        </span>
-                      </button>
-
-                      {(selectionMode || selectedTrackIds.size > 0) && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setSelectedTrackIds(
-                              new Set(paginatedTracks.map((t) => t.id))
-                            )
-                          }
-                          className="min-h-9 rounded-xl border border-purple-400/25 bg-[#120d31]/85 px-2.5 py-1.5 text-xs font-medium text-sky-200 hover:border-sky-400/50"
-                        >
-                          Select Page ({paginatedTracks.length})
-                        </button>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Sort Order Selector */}
-                  <div className="flex items-center gap-1.5">
-                    <Filter className="h-4 w-4 text-purple-300/70" />
-                    <select
-                      value={sortBy}
-                      onChange={(e) => setSortBy(e.target.value as SortOption)}
-                      aria-label="Sort tracks"
-                      className="min-h-9 rounded-xl border border-purple-400/25 bg-[#120d31]/85 px-3 py-1.5 text-xs font-medium text-purple-100 focus:border-sky-400 focus:outline-none"
-                    >
-                      <option value="randomized">Randomized (Home Default)</option>
-                      <option value="newest">Newest First</option>
-                      <option value="most-liked">Most Liked</option>
-                      <option value="alphabetical">Title (A–Z)</option>
-                    </select>
-                  </div>
-                </div>
-              </div>
-
-              {/* Genre, Artist & Contextual Sub-Genre Organiser Bar */}
-              {(genres.list.length > 1 ||
-                artistsOverview.list.length > 0 ||
-                selectedArtist !== 'All' ||
-                (selectedGenre !== 'All' &&
-                  (subGenreOverview.tags.length > 0 ||
-                    selectedSubGenres.length > 0 ||
-                    onlyUntaggedSubGenres ||
-                    subGenreOverview.untaggedCount > 0))) && (
-                <div className="galaxy-card space-y-2.5 rounded-2xl p-3 sm:p-3.5">
-                  {/* Primary Genre Filter Row */}
-                  {genres.list.length > 1 && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="mr-1 shrink-0 text-[11px] font-bold uppercase tracking-wider text-purple-300/75">
-                        Genre:
-                      </span>
-                      {genres.list.map((g) => {
-                        const count =
-                          g === 'All'
-                            ? tracks.length
-                            : genres.counts.get(g) || 0;
-                        return (
-                          <button
-                            key={g}
-                            type="button"
-                            onClick={() => handleSelectGenre(g)}
-                            className={`shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition ${
-                              selectedGenre === g
-                                ? 'border-sky-400/60 bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white shadow-sm'
-                                : 'border-purple-400/20 bg-[#120d31]/65 text-purple-200/75 hover:border-purple-300/40 hover:text-white'
-                            }`}
-                          >
-                            <span>{g}</span>
-                            <span className="ml-1 text-[10px] opacity-70">
-                              ({count})
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {/* Artist / Composer Filter Row */}
-                  {(artistsOverview.list.length > 0 ||
-                    selectedArtist !== 'All') && (
-                    <div
-                      className={`flex flex-wrap items-center justify-between gap-2 ${
-                        genres.list.length > 1
-                          ? 'border-t border-purple-400/15 pt-2.5'
-                          : ''
-                      }`}
-                    >
-                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                        <span className="mr-1 inline-flex shrink-0 items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-fuchsia-300/85">
-                          <UserIcon className="h-3 w-3" />
-                          <span>Artist:</span>
+                        <span className="rounded-full border border-purple-400/25 bg-[#120d31]/85 px-2.5 py-0.5 text-[11px] font-semibold text-sky-200">
+                          {visibleTracks.length === tracks.length
+                            ? `${tracks.length} songs`
+                            : `${visibleTracks.length} / ${tracks.length}`}
                         </span>
 
-                        <button
-                          type="button"
-                          onClick={() => setSelectedArtist('All')}
-                          className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
-                            selectedArtist === 'All'
-                              ? 'border-fuchsia-400/65 bg-fuchsia-500/25 text-fuchsia-100 shadow-sm'
-                              : 'border-purple-400/20 bg-[#120d31]/65 text-purple-200/75 hover:border-fuchsia-300/40 hover:text-white'
-                          }`}
-                        >
-                          <span>All Artists</span>
-                          <span className="ml-1 text-[10px] opacity-70">
-                            ({artistsOverview.totalInScope})
-                          </span>
-                        </button>
-
-                        {artistsOverview.list.slice(0, 14).map(({ label, count }) => {
-                          const active =
-                            selectedArtist.toLowerCase() ===
-                            label.toLowerCase();
-                          return (
+                        {uploaderFilter && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-sky-400/40 bg-sky-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-sky-100">
+                            @{uploaderFilter}
                             <button
-                              key={label}
                               type="button"
-                              onClick={() => handleSelectArtist(label)}
-                              className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
-                                active
-                                  ? 'border-fuchsia-400/70 bg-gradient-to-r from-fuchsia-600/80 to-indigo-600/80 text-white shadow-sm'
-                                  : 'border-purple-400/20 bg-[#0d0926]/80 text-purple-100/85 hover:border-fuchsia-300/45 hover:text-white'
-                              }`}
+                              onClick={() => setUploaderFilter(null)}
+                              className="hover:text-white"
+                              aria-label="Clear uploader filter"
                             >
-                              <span>{label}</span>
-                              <span className="text-[10px] opacity-70">
-                                ({count})
-                              </span>
+                              <X className="h-3 w-3" />
                             </button>
-                          );
-                        })}
-                      </div>
-
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        {artistsOverview.list.length > 6 && (
-                          <select
-                            value={
-                              selectedArtist === 'All'
-                                ? 'All'
-                                : artistsOverview.list.find(
-                                    (a) =>
-                                      a.label.toLowerCase() ===
-                                      selectedArtist.toLowerCase()
-                                  )?.label || selectedArtist
-                            }
-                            onChange={(e) =>
-                              setSelectedArtist(e.target.value || 'All')
-                            }
-                            aria-label="Filter by artist"
-                            className="rounded-lg border border-purple-400/25 bg-[#120d31]/90 px-2.5 py-1 text-[11px] font-medium text-purple-100 focus:border-fuchsia-400 focus:outline-none"
-                          >
-                            <option value="All">
-                              All Artists ({artistsOverview.list.length})
-                            </option>
-                            {artistsOverview.list.map(({ label, count }) => (
-                              <option key={label} value={label}>
-                                {label} ({count})
-                              </option>
-                            ))}
-                          </select>
+                          </span>
                         )}
 
                         {selectedArtist !== 'All' && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-400/45 bg-fuchsia-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-fuchsia-100">
+                            {selectedArtist}
+                            <button
+                              type="button"
+                              onClick={() => setSelectedArtist('All')}
+                              className="hover:text-white"
+                              aria-label="Clear artist filter"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </span>
+                        )}
+
+                        {hasAnyActiveFilter && (
                           <button
                             type="button"
-                            onClick={() => setSelectedArtist('All')}
-                            className="inline-flex items-center gap-1 rounded-lg border border-purple-400/25 bg-[#120d31] px-2 py-0.5 text-[10px] font-semibold text-purple-200 hover:border-rose-400/40 hover:text-rose-200"
+                            onClick={() => {
+                              setSearchQuery('');
+                              setUploaderFilter(null);
+                              setOnlyFavouritesFilter(false);
+                              handleSelectGenre('All');
+                              setSelectedArtist('All');
+                              setSelectedSubGenres([]);
+                              setOnlyUntaggedSubGenres(false);
+                              setHarmonicTempoFilter('All');
+                              setHarmonicEnergyFilter('All');
+                            }}
+                            className="inline-flex items-center gap-1 rounded-full border border-rose-400/30 bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/25 hover:text-white"
                           >
                             <X className="h-3 w-3" />
-                            <span>Clear Artist</span>
+                            <span>Reset</span>
                           </button>
                         )}
                       </div>
-                    </div>
-                  )}
 
-                  {/* Sub-Genre Tags Organiser Row — Hidden when viewing All music (selectedGenre === 'All') */}
-                  {selectedGenre !== 'All' &&
-                    (subGenreOverview.tags.length > 0 ||
-                      selectedSubGenres.length > 0 ||
-                      onlyUntaggedSubGenres ||
-                      subGenreOverview.untaggedCount > 0) && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-purple-400/15 pt-2.5">
-                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                          <span className="mr-1 inline-flex shrink-0 items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-sky-300/85">
-                            <Hash className="h-3 w-3" />
-                            <span>Sub-Genres:</span>
-                          </span>
+                      {/* Compact Action Pills */}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSortBy('randomized');
+                            setHomeRandomSeed(
+                              Math.floor(Math.random() * 1_000_000_000)
+                            );
+                          }}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-sky-400/35 bg-sky-500/15 px-2.5 text-xs font-semibold text-sky-100 transition hover:bg-sky-500/25"
+                          title="Randomize the music shown on the feed"
+                        >
+                          <Shuffle className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                          <span>Shuffle</span>
+                        </button>
 
-                          {subGenreOverview.tags.length === 0 && (
-                            <span className="text-[11px] text-purple-300/65">
-                              No sub-genre tags added yet — edit a song or use{' '}
-                              <strong className="text-sky-200">
-                                Select Multiple → Mass Edit
-                              </strong>{' '}
-                              to organise!
+                        <div className="inline-flex items-center rounded-xl border border-purple-400/25 bg-[#120d31]/85">
+                          <button
+                            type="button"
+                            onClick={() => setOnlyFavouritesFilter((p) => !p)}
+                            className={`inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold transition ${
+                              onlyFavouritesFilter
+                                ? 'bg-amber-500/25 text-amber-100'
+                                : 'text-purple-100 hover:text-amber-100'
+                            }`}
+                            title="Filter by your saved Favourites"
+                          >
+                            <Star
+                              className={`h-3.5 w-3.5 shrink-0 ${
+                                onlyFavouritesFilter
+                                  ? 'fill-amber-300 text-amber-300'
+                                  : 'text-amber-300'
+                              }`}
+                            />
+                            <span>Favs ({favouriteCountInCatalog})</span>
+                          </button>
+                          {favouriteCountInCatalog > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const favTracks = tracks.filter((t) =>
+                                  favouriteTrackIds.has(t.id)
+                                );
+                                if (favTracks.length === 0) return;
+                                setStreamMode('none');
+                                setQueueIds(favTracks.map((t) => t.id));
+                                setCurrentTrackId(favTracks[0].id);
+                                setIsPlaying(true);
+                                pushToast(
+                                  `Playing ${favTracks.length} Favourite${
+                                    favTracks.length === 1 ? '' : 's'
+                                  }!`
+                                );
+                              }}
+                              className="inline-flex h-8 items-center border-l border-purple-400/20 px-2 text-amber-300 hover:text-amber-100"
+                              title="Play all your Favourites"
+                              aria-label="Play all Favourites"
+                            >
+                              <Play className="h-3 w-3 fill-current" />
+                            </button>
+                          )}
+                        </div>
+
+                        {visibleTracks.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectionMode((prev) => {
+                                if (prev) setSelectedTrackIds(new Set());
+                                return !prev;
+                              });
+                            }}
+                            className={`inline-flex h-8 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold transition ${
+                              selectionMode || selectedTrackIds.size > 0
+                                ? 'border-sky-400/60 bg-sky-500/25 text-sky-100'
+                                : 'border-purple-400/25 bg-[#120d31]/85 text-purple-100 hover:border-sky-400/45'
+                            }`}
+                          >
+                            <CheckSquare className="h-3.5 w-3.5 text-sky-300" />
+                            <span>
+                              {selectionMode ? 'Done' : 'Select'}
+                            </span>
+                          </button>
+                        )}
+
+                        {(selectionMode || selectedTrackIds.size > 0) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSelectedTrackIds(
+                                new Set(paginatedTracks.map((t) => t.id))
+                              )
+                            }
+                            className="inline-flex h-8 items-center rounded-xl border border-purple-400/25 bg-[#120d31]/85 px-2.5 text-xs font-medium text-sky-200 hover:border-sky-400/50"
+                          >
+                            Page ({paginatedTracks.length})
+                          </button>
+                        )}
+
+                        {/* Compact Filters Drawer Toggle */}
+                        <button
+                          type="button"
+                          onClick={() => setFeedFiltersExpanded((v) => !v)}
+                          aria-expanded={showOrganiserDrawer}
+                          className={`inline-flex h-8 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold transition ${
+                            showOrganiserDrawer || activeExtraFilterCount > 0
+                              ? 'border-fuchsia-400/55 bg-fuchsia-500/20 text-fuchsia-100'
+                              : 'border-purple-400/25 bg-[#120d31]/85 text-purple-100 hover:border-purple-300/45'
+                          }`}
+                          title="Filter by Artist, #Sub-Genre, or Harmonic BPM/Energy"
+                        >
+                          <Filter className="h-3.5 w-3.5 text-fuchsia-300" />
+                          <span>Filters</span>
+                          {activeExtraFilterCount > 0 && (
+                            <span className="rounded-full bg-fuchsia-400/30 px-1.5 text-[10px] font-bold text-white">
+                              {activeExtraFilterCount}
                             </span>
                           )}
+                        </button>
 
-                          {subGenreOverview.tags.map(({ label, count }) => {
-                            const active = selectedSubGenres.some(
-                              (s) => s.toLowerCase() === label.toLowerCase()
-                            );
+                        {/* Compact Display & Sort Popover (replaces 3 scattered selects/bars) */}
+                        <div ref={feedDisplayMenuRef} className="relative">
+                          <button
+                            type="button"
+                            onClick={() => setFeedDisplayMenuOpen((v) => !v)}
+                            aria-expanded={feedDisplayMenuOpen}
+                            className={`inline-flex h-8 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold transition ${
+                              feedDisplayMenuOpen
+                                ? 'border-sky-400/60 bg-sky-500/20 text-white'
+                                : 'border-purple-400/25 bg-[#120d31]/85 text-purple-100 hover:border-sky-400/45'
+                            }`}
+                            title="Sort order, columns per row & page size"
+                          >
+                            <SlidersHorizontal className="h-3.5 w-3.5 text-sky-300" />
+                            <span>View</span>
+                            <ChevronDown
+                              className={`h-3 w-3 text-sky-300 transition-transform ${
+                                feedDisplayMenuOpen ? 'rotate-180' : ''
+                              }`}
+                            />
+                          </button>
+
+                          {feedDisplayMenuOpen && (
+                            <div className="galaxy-glass absolute right-0 top-full z-40 mt-1.5 w-64 space-y-2.5 rounded-2xl border border-sky-400/40 bg-[#0d0828]/98 p-3 shadow-2xl backdrop-blur-2xl">
+                              <div>
+                                <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-purple-300/80">
+                                  Sort Order
+                                </p>
+                                <div className="grid grid-cols-2 gap-1">
+                                  {(
+                                    [
+                                      ['randomized', 'Random'],
+                                      ['newest', 'Newest'],
+                                      ['most-liked', 'Most Liked'],
+                                      ['alphabetical', 'Title A–Z'],
+                                    ] as const
+                                  ).map(([val, label]) => (
+                                    <button
+                                      key={val}
+                                      type="button"
+                                      onClick={() =>
+                                        setSortBy(val as SortOption)
+                                      }
+                                      className={`rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition ${
+                                        sortBy === val
+                                          ? 'border-sky-400/65 bg-sky-500/25 text-white'
+                                          : 'border-purple-400/20 bg-[#140e36] text-purple-200 hover:text-white'
+                                      }`}
+                                    >
+                                      {label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+
+                              <div className="hidden sm:block">
+                                <p className="mb-1.5 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-purple-300/80">
+                                  <LayoutGrid className="h-3 w-3 text-sky-300" />
+                                  <span>Cards Per Row</span>
+                                </p>
+                                <div className="grid grid-cols-6 gap-1">
+                                  {(
+                                    [1, 2, 3, 4, 5, 6] as FilesPerRowOption[]
+                                  ).map((cols) => (
+                                    <button
+                                      key={cols}
+                                      type="button"
+                                      onClick={() =>
+                                        handleChangeFilesPerRow(cols)
+                                      }
+                                      className={`h-7 rounded-lg border text-xs font-bold transition ${
+                                        filesPerRow === cols
+                                          ? 'border-sky-400/65 bg-gradient-to-r from-purple-600 to-sky-600 text-white'
+                                          : 'border-purple-400/20 bg-[#140e36] text-purple-200 hover:text-white'
+                                      }`}
+                                    >
+                                      {cols}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+
+                              <div>
+                                <p className="mb-1.5 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-purple-300/80">
+                                  <Zap className="h-3 w-3 text-amber-300" />
+                                  <span>Songs Per Page</span>
+                                </p>
+                                <div className="grid grid-cols-3 gap-1">
+                                  {[16, 24, 48].map((sz) => (
+                                    <button
+                                      key={sz}
+                                      type="button"
+                                      onClick={() => setPageSize(sz)}
+                                      className={`rounded-lg border py-1 text-[11px] font-bold transition ${
+                                        pageSize === sz
+                                          ? 'border-sky-400/65 bg-sky-500/25 text-white'
+                                          : 'border-purple-400/20 bg-[#140e36] text-purple-200 hover:text-white'
+                                      }`}
+                                    >
+                                      {sz}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Row 2: Search Input + Single-Line Scrollable Genre Strip */}
+                    <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center">
+                      <div className="relative lg:w-80 xl:w-96">
+                        <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-sky-300" />
+                        <input
+                          type="text"
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          placeholder={`Search ${tracks.length} songs, artists, #tags, @user...`}
+                          aria-label="Search all music files"
+                          className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824]/90 py-2 pl-9 pr-8 text-base text-white placeholder-purple-300/50 focus:border-sky-400 focus:outline-none sm:text-xs"
+                        />
+                        {searchQuery && (
+                          <button
+                            type="button"
+                            onClick={() => setSearchQuery('')}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-purple-300/70 hover:text-white"
+                            aria-label="Clear search query"
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+
+                      {genres.list.length > 1 && (
+                        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5 lg:flex-wrap lg:overflow-visible">
+                          {genres.list.map((g) => {
+                            const count =
+                              g === 'All'
+                                ? tracks.length
+                                : genres.counts.get(g) || 0;
                             return (
                               <button
-                                key={label}
+                                key={g}
                                 type="button"
-                                onClick={() => handleToggleSubGenreFilter(label)}
-                                className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
-                                  active
-                                    ? 'border-sky-400/70 bg-sky-500/25 text-sky-100 shadow-sm'
-                                    : 'border-sky-400/20 bg-[#0d0926]/80 text-sky-200/80 hover:border-sky-300/50 hover:text-white'
+                                onClick={() => handleSelectGenre(g)}
+                                className={`shrink-0 rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+                                  selectedGenre === g
+                                    ? 'border-sky-400/60 bg-gradient-to-r from-purple-600/85 to-indigo-600/85 text-white shadow-sm'
+                                    : 'border-purple-400/20 bg-[#120d31]/65 text-purple-200/75 hover:border-purple-300/40 hover:text-white'
                                 }`}
                               >
-                                <span className="text-sky-300">#</span>
-                                <span>{label}</span>
-                                <span className="text-[10px] opacity-70">
+                                <span>{g}</span>
+                                <span className="ml-1 text-[10px] opacity-70">
                                   ({count})
                                 </span>
                               </button>
                             );
                           })}
+                        </div>
+                      )}
+                    </div>
 
-                          {subGenreOverview.untaggedCount > 0 &&
-                            subGenreOverview.tags.length > 0 && (
+                    {/* Collapsible Artist, #Sub-Genre & Trial 5 Organiser Drawer */}
+                    {showOrganiserDrawer && (
+                      <div className="space-y-2.5 border-t border-purple-400/15 pt-2.5">
+                        {/* Artist Filter Row (Compact Pills + Optional Inline Filter — No Giant <select>!) */}
+                        {(artistsOverview.list.length > 0 ||
+                          selectedArtist !== 'All') && (
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                              <span className="mr-0.5 inline-flex shrink-0 items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-fuchsia-300/85">
+                                <UserIcon className="h-3 w-3" />
+                                <span>Artist:</span>
+                              </span>
+
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setOnlyUntaggedSubGenres((prev) => {
-                                    const next = !prev;
-                                    if (next) setSelectedSubGenres([]);
-                                    return next;
-                                  });
-                                }}
-                                title="Show songs that don't have any sub-genre tags yet"
-                                className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
-                                  onlyUntaggedSubGenres
-                                    ? 'border-amber-400/65 bg-amber-500/25 text-amber-100'
-                                    : 'border-purple-400/20 bg-[#0d0926]/55 text-purple-300/70 hover:border-amber-300/40 hover:text-amber-100'
+                                onClick={() => setSelectedArtist('All')}
+                                className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                                  selectedArtist === 'All'
+                                    ? 'border-fuchsia-400/65 bg-fuchsia-500/25 text-fuchsia-100'
+                                    : 'border-purple-400/20 bg-[#120d31]/65 text-purple-200/75 hover:text-white'
                                 }`}
                               >
-                                <span>
-                                  Untagged ({subGenreOverview.untaggedCount})
-                                </span>
+                                All ({artistsOverview.totalInScope})
                               </button>
-                            )}
-                        </div>
 
-                        {(selectedSubGenres.length > 0 ||
-                          onlyUntaggedSubGenres) && (
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            {selectedSubGenres.length > 1 && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setSubGenreMatchMode((m) =>
-                                    m === 'any' ? 'all' : 'any'
-                                  )
-                                }
-                                className="rounded-lg border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 text-[10px] font-bold text-sky-200 hover:bg-sky-500/25"
-                                title="Switch between matching ANY selected sub-genre or ALL selected sub-genres"
-                              >
-                                {subGenreMatchMode === 'any'
-                                  ? 'Match: Any Tag'
-                                  : 'Match: All Tags'}
-                              </button>
+                              {filteredArtistPills.map(({ label, count }) => {
+                                const active =
+                                  selectedArtist.toLowerCase() ===
+                                  label.toLowerCase();
+                                return (
+                                  <button
+                                    key={label}
+                                    type="button"
+                                    onClick={() => handleSelectArtist(label)}
+                                    className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
+                                      active
+                                        ? 'border-fuchsia-400/70 bg-gradient-to-r from-fuchsia-600/80 to-indigo-600/80 text-white shadow-sm'
+                                        : 'border-purple-400/20 bg-[#0d0926]/80 text-purple-100/85 hover:border-fuchsia-300/45 hover:text-white'
+                                    }`}
+                                  >
+                                    <span>{label}</span>
+                                    <span className="text-[10px] opacity-70">
+                                      ({count})
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            {artistsOverview.list.length > 10 && (
+                              <div className="relative w-full sm:w-44">
+                                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3 w-3 -translate-y-1/2 text-purple-300/60" />
+                                <input
+                                  type="text"
+                                  value={artistFilterQuery}
+                                  onChange={(e) =>
+                                    setArtistFilterQuery(e.target.value)
+                                  }
+                                  placeholder={`Find across ${artistsOverview.list.length} artists...`}
+                                  className="w-full rounded-lg border border-purple-400/25 bg-[#0c0824] py-1 pl-7 pr-6 text-base text-white placeholder-purple-300/45 focus:border-fuchsia-400 focus:outline-none sm:text-[11px]"
+                                />
+                                {artistFilterQuery && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setArtistFilterQuery('')}
+                                    className="absolute right-2 top-1/2 -translate-y-1/2 text-purple-300/70 hover:text-white"
+                                  >
+                                    <X className="h-3 w-3" />
+                                  </button>
+                                )}
+                              </div>
                             )}
+                          </div>
+                        )}
+
+                        {/* Contextual #Sub-Genre Tags Row */}
+                        {selectedGenre !== 'All' &&
+                          (subGenreOverview.tags.length > 0 ||
+                            selectedSubGenres.length > 0 ||
+                            onlyUntaggedSubGenres ||
+                            subGenreOverview.untaggedCount > 0) && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-purple-400/10 pt-2">
+                              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                                <span className="mr-0.5 inline-flex shrink-0 items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-sky-300/85">
+                                  <Hash className="h-3 w-3" />
+                                  <span>Sub-Genres:</span>
+                                </span>
+
+                                {subGenreOverview.tags.map(({ label, count }) => {
+                                  const active = selectedSubGenres.some(
+                                    (s) =>
+                                      s.toLowerCase() === label.toLowerCase()
+                                  );
+                                  return (
+                                    <button
+                                      key={label}
+                                      type="button"
+                                      onClick={() =>
+                                        handleToggleSubGenreFilter(label)
+                                      }
+                                      className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                                        active
+                                          ? 'border-sky-400/70 bg-sky-500/25 text-sky-100'
+                                          : 'border-sky-400/20 bg-[#0d0926]/80 text-sky-200/80 hover:border-sky-300/50 hover:text-white'
+                                      }`}
+                                    >
+                                      <span className="text-sky-300">#</span>
+                                      <span>{label}</span>
+                                      <span className="text-[10px] opacity-70">
+                                        ({count})
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+
+                                {subGenreOverview.untaggedCount > 0 &&
+                                  subGenreOverview.tags.length > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOnlyUntaggedSubGenres((prev) => {
+                                          const next = !prev;
+                                          if (next) setSelectedSubGenres([]);
+                                          return next;
+                                        });
+                                      }}
+                                      className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
+                                        onlyUntaggedSubGenres
+                                          ? 'border-amber-400/65 bg-amber-500/25 text-amber-100'
+                                          : 'border-purple-400/20 bg-[#0d0926]/55 text-purple-300/70 hover:text-amber-100'
+                                      }`}
+                                    >
+                                      Untagged ({subGenreOverview.untaggedCount})
+                                    </button>
+                                  )}
+                              </div>
+
+                              {(selectedSubGenres.length > 0 ||
+                                onlyUntaggedSubGenres) && (
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  {selectedSubGenres.length > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setSubGenreMatchMode((m) =>
+                                          m === 'any' ? 'all' : 'any'
+                                        )
+                                      }
+                                      className="rounded-lg border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 text-[10px] font-bold text-sky-200"
+                                    >
+                                      {subGenreMatchMode === 'any'
+                                        ? 'Match: Any'
+                                        : 'Match: All'}
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedSubGenres([]);
+                                      setOnlyUntaggedSubGenres(false);
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-purple-400/25 bg-[#120d31] px-2 py-0.5 text-[10px] font-semibold text-purple-200 hover:text-rose-200"
+                                  >
+                                    <X className="h-3 w-3" />
+                                    <span>Clear</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                        {/* Trial 5: Compact Harmonic DJ Pill Row */}
+                        {harmonicTrialEnabled && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-emerald-400/20 pt-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/40 bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-200">
+                                <Activity className="h-3 w-3 text-emerald-300" />
+                                <span>BPM / Energy</span>
+                              </span>
+
+                              {(
+                                [
+                                  ['All', 'Any BPM'],
+                                  ['downtempo', '<100'],
+                                  ['midtempo', '100–128'],
+                                  ['uptempo', '129+'],
+                                ] as const
+                              ).map(([val, label]) => (
+                                <button
+                                  key={val}
+                                  type="button"
+                                  onClick={() => setHarmonicTempoFilter(val)}
+                                  className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold transition ${
+                                    harmonicTempoFilter === val
+                                      ? 'border-emerald-400/65 bg-emerald-500/25 text-emerald-100'
+                                      : 'border-purple-400/20 bg-[#0d0926]/80 text-purple-200/80 hover:text-white'
+                                  }`}
+                                >
+                                  {label}
+                                </button>
+                              ))}
+
+                              <span className="mx-0.5 text-purple-400/40">·</span>
+
+                              {(
+                                [
+                                  ['All', 'Any Energy'],
+                                  ['chill', 'Chill'],
+                                  ['groove', 'Groove'],
+                                  ['high', 'High'],
+                                ] as const
+                              ).map(([val, label]) => (
+                                <button
+                                  key={val}
+                                  type="button"
+                                  onClick={() =>
+                                    setHarmonicEnergyFilter(
+                                      val as 'All' | TrackEnergyLevel
+                                    )
+                                  }
+                                  className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold transition ${
+                                    harmonicEnergyFilter === val
+                                      ? 'border-emerald-400/65 bg-emerald-500/25 text-emerald-100'
+                                      : 'border-purple-400/20 bg-[#0d0926]/80 text-purple-200/80 hover:text-white'
+                                  }`}
+                                >
+                                  {label}
+                                </button>
+                              ))}
+                            </div>
+
                             <button
                               type="button"
-                              onClick={() => {
-                                setSelectedSubGenres([]);
-                                setOnlyUntaggedSubGenres(false);
-                              }}
-                              className="inline-flex items-center gap-1 rounded-lg border border-purple-400/25 bg-[#120d31] px-2 py-0.5 text-[10px] font-semibold text-purple-200 hover:border-rose-400/40 hover:text-rose-200"
+                              onClick={handleApplyHarmonicMixOrder}
+                              className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/45 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-100 hover:bg-emerald-500/30"
+                              title="Order upcoming queue by Camelot wheel & smooth BPM step"
                             >
-                              <X className="h-3 w-3" />
-                              <span>Clear Tags</span>
+                              <Sparkles className="h-3 w-3 text-emerald-300" />
+                              <span>Harmonic Mix Queue</span>
                             </button>
                           </div>
                         )}
                       </div>
                     )}
-                </div>
-              )}
-
-              {/* Trial 5: Harmonic DJ Tempo & Energy Filter Bar */}
-              {harmonicTrialEnabled && (
-                <div className="galaxy-card flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border-emerald-400/30 bg-emerald-950/20 p-3">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/40 bg-emerald-500/20 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-200">
-                      <Activity className="h-3 w-3 text-emerald-300" />
-                      <span>Trial 5 · Harmonic DJ</span>
-                    </span>
-
-                    <select
-                      value={harmonicTempoFilter}
-                      onChange={(e) =>
-                        setHarmonicTempoFilter(
-                          e.target.value as
-                            | 'All'
-                            | 'downtempo'
-                            | 'midtempo'
-                            | 'uptempo'
-                        )
-                      }
-                      aria-label="Filter by BPM range"
-                      className="rounded-lg border border-emerald-400/30 bg-[#0c0824]/90 px-2.5 py-1 text-[11px] font-semibold text-emerald-100 focus:outline-none"
-                    >
-                      <option value="All">All Tempos (BPM)</option>
-                      <option value="downtempo">Downtempo (&lt; 100 BPM)</option>
-                      <option value="midtempo">Midtempo (100–128 BPM)</option>
-                      <option value="uptempo">Uptempo (129+ BPM)</option>
-                    </select>
-
-                    <select
-                      value={harmonicEnergyFilter}
-                      onChange={(e) =>
-                        setHarmonicEnergyFilter(
-                          e.target.value as 'All' | TrackEnergyLevel
-                        )
-                      }
-                      aria-label="Filter by Harmonic Energy"
-                      className="rounded-lg border border-emerald-400/30 bg-[#0c0824]/90 px-2.5 py-1 text-[11px] font-semibold text-emerald-100 focus:outline-none"
-                    >
-                      <option value="All">All Energies</option>
-                      <option value="chill">Chill</option>
-                      <option value="groove">Groove</option>
-                      <option value="high">High-Voltage</option>
-                    </select>
                   </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={handleApplyHarmonicMixOrder}
-                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/45 bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-100 hover:bg-emerald-500/30"
-                      title="Order upcoming queue by Camelot wheel & smooth BPM step"
-                    >
-                      <Sparkles className="h-3 w-3 text-emerald-300" />
-                      <span>Harmonic Mix Queue</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleToggleHarmonicTrial(false)}
-                      className="rounded-lg border border-purple-400/25 bg-[#120d31] px-2 py-1 text-[10px] font-semibold text-purple-200 hover:text-white"
-                    >
-                      Turn Off Trial
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Large-Catalog Precaution Banner (activates automatically when catalog exceeds page window) */}
-              {visibleTracks.length > pageSize && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-400/30 bg-indigo-950/40 px-3.5 py-2.5 text-xs text-purple-100">
-                  <span className="inline-flex items-center gap-2">
-                    <Zap className="h-4 w-4 shrink-0 text-sky-300" />
-                    <span>
-                      <strong>Large-Catalog Smoothness Active:</strong> Showing{' '}
-                      <strong>
-                        {(safePage - 1) * pageSize + 1}–
-                        {Math.min(safePage * pageSize, visibleTracks.length)}
-                      </strong>{' '}
-                      of <strong>{visibleTracks.length}</strong> tracks (search & filters scan all {tracks.length} files instantly).
-                    </span>
-                  </span>
-
-                  <div className="flex items-center gap-2">
-                    <span className="text-[11px] text-purple-300/80">Page size:</span>
-                    <select
-                      value={pageSize}
-                      onChange={(e) => setPageSize(Number(e.target.value))}
-                      aria-label="Tracks per page"
-                      className="rounded-lg border border-purple-400/25 bg-[#0c0824] px-2 py-1 text-xs text-white focus:outline-none"
-                    >
-                      <option value={16}>16 / page</option>
-                      <option value={24}>24 / page</option>
-                      <option value={48}>48 / page</option>
-                    </select>
-                  </div>
-                </div>
-              )}
+                );
+              })()}
 
               {/* Configurable N-Per-Row Track Grid (Default: 4 per row with 100%-card-width titles) */}
               {paginatedTracks.length === 0 ? (
@@ -3824,30 +3927,75 @@ export const App: React.FC = () => {
 
               {/* Pagination Footer Controls */}
               {totalPages > 1 && (
-                <div className="flex flex-wrap items-center justify-center gap-2 pt-3">
-                  <button
-                    type="button"
-                    disabled={safePage <= 1}
-                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                    className="inline-flex items-center gap-1 rounded-xl border border-purple-400/25 bg-[#120d31]/85 px-3.5 py-2 text-xs font-semibold text-purple-100 hover:border-sky-400/50 disabled:opacity-40"
-                  >
-                    <ChevronLeft className="h-4 w-4" />
-                    <span>Previous</span>
-                  </button>
-
-                  <span className="rounded-xl border border-purple-400/20 bg-[#0c0824]/80 px-4 py-2 text-xs font-semibold text-sky-200">
-                    Page {safePage} of {totalPages}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-purple-400/20 bg-[#0c0824]/75 px-3.5 py-2.5">
+                  <span className="text-xs text-purple-200/80">
+                    Showing{' '}
+                    <strong className="text-white">
+                      {(safePage - 1) * pageSize + 1}–
+                      {Math.min(safePage * pageSize, visibleTracks.length)}
+                    </strong>{' '}
+                    of{' '}
+                    <strong className="text-white">
+                      {visibleTracks.length}
+                    </strong>
                   </span>
 
-                  <button
-                    type="button"
-                    disabled={safePage >= totalPages}
-                    onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                    className="inline-flex items-center gap-1 rounded-xl border border-purple-400/25 bg-[#120d31]/85 px-3.5 py-2 text-xs font-semibold text-purple-100 hover:border-sky-400/50 disabled:opacity-40"
-                  >
-                    <span>Next</span>
-                    <ChevronRight className="h-4 w-4" />
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={safePage <= 1}
+                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                      className="inline-flex h-8 items-center gap-1 rounded-xl border border-purple-400/25 bg-[#120d31]/85 px-2.5 text-xs font-semibold text-purple-100 hover:border-sky-400/50 disabled:opacity-40"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                      <span>Prev</span>
+                    </button>
+
+                    {Array.from({ length: totalPages }, (_, i) => i + 1)
+                      .filter(
+                        (num) =>
+                          totalPages <= 5 ||
+                          num === 1 ||
+                          num === totalPages ||
+                          Math.abs(num - safePage) <= 1
+                      )
+                      .map((num, i, arr) => {
+                        const prev = arr[i - 1];
+                        const showEllipsis = prev && num - prev > 1;
+                        return (
+                          <React.Fragment key={num}>
+                            {showEllipsis && (
+                              <span className="px-1 text-xs text-purple-300/60">
+                                …
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setCurrentPage(num)}
+                              className={`h-8 min-w-8 rounded-xl border px-2.5 text-xs font-bold transition ${
+                                safePage === num
+                                  ? 'border-sky-400/65 bg-gradient-to-r from-purple-600 to-sky-600 text-white shadow'
+                                  : 'border-purple-400/20 bg-[#120d31]/85 text-purple-200 hover:border-purple-300/45 hover:text-white'
+                              }`}
+                            >
+                              {num}
+                            </button>
+                          </React.Fragment>
+                        );
+                      })}
+
+                    <button
+                      type="button"
+                      disabled={safePage >= totalPages}
+                      onClick={() =>
+                        setCurrentPage((p) => Math.min(totalPages, p + 1))
+                      }
+                      className="inline-flex h-8 items-center gap-1 rounded-xl border border-purple-400/25 bg-[#120d31]/85 px-2.5 text-xs font-semibold text-purple-100 hover:border-sky-400/50 disabled:opacity-40"
+                    >
+                      <span>Next</span>
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
               )}
             </section>
@@ -3858,21 +4006,21 @@ export const App: React.FC = () => {
       {/* Floating Multi-Select Constellation Bar */}
       {selectedTrackIds.size > 0 && (
         <div
-          className={`fixed left-1/2 z-40 w-[calc(100%-1.25rem)] max-w-2xl -translate-x-1/2 transition-all ${
-            currentTrack ? 'bottom-32 sm:bottom-24' : 'bottom-24 sm:bottom-20'
+          className={`fixed left-1/2 z-40 w-[calc(100%-1.25rem)] max-w-xl -translate-x-1/2 transition-all ${
+            currentTrack ? 'bottom-[6.75rem] sm:bottom-24' : 'bottom-20 sm:bottom-20'
           }`}
         >
-          <div className="galaxy-glass flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border-sky-400/45 px-3.5 py-2.5 shadow-2xl sm:px-4 sm:py-3">
+          <div className="galaxy-glass flex flex-wrap items-center justify-between gap-2 rounded-2xl border-sky-400/45 px-3 py-2 shadow-2xl sm:px-4 sm:py-2.5">
             <div className="flex items-center gap-2">
-              <span className="flex h-7 min-w-7 items-center justify-center rounded-xl bg-gradient-to-br from-purple-500 to-sky-400 px-2 text-xs font-bold text-white">
+              <span className="flex h-6 min-w-6 items-center justify-center rounded-lg bg-gradient-to-br from-purple-500 to-sky-400 px-1.5 text-xs font-bold text-white">
                 {selectedTrackIds.size}
               </span>
-              <span className="text-xs font-semibold text-white sm:text-sm">
-                {selectedTrackIds.size === 1 ? 'Track selected' : 'Tracks selected'}
+              <span className="text-xs font-semibold text-white">
+                selected
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => {
@@ -3883,10 +4031,10 @@ export const App: React.FC = () => {
                   }
                   setBulkPlaylistModalOpen(true);
                 }}
-                className="galaxy-btn-primary inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold text-white sm:px-3.5 sm:text-sm"
+                className="galaxy-btn-primary inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-bold text-white sm:px-3"
               >
-                <ListPlus className="h-4 w-4" />
-                <span>Add to Playlist</span>
+                <ListPlus className="h-3.5 w-3.5" />
+                <span>+ Playlist</span>
               </button>
 
               <button
@@ -3899,11 +4047,11 @@ export const App: React.FC = () => {
                   }
                   setBulkEditModalOpen(true);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/45 bg-sky-500/20 px-3 py-2 text-xs font-bold text-sky-100 hover:bg-sky-500/30 sm:px-3.5 sm:text-sm"
+                className="inline-flex items-center gap-1 rounded-xl border border-sky-400/45 bg-sky-500/20 px-2.5 py-1.5 text-xs font-bold text-sky-100 hover:bg-sky-500/30 sm:px-3"
                 title="Mass change Main Genre, Sub-Genre Tags, Composer Name, or Edit Permissions"
               >
-                <Layers className="h-4 w-4 text-sky-300" />
-                <span>Mass Edit</span>
+                <Layers className="h-3.5 w-3.5 text-sky-300" />
+                <span>Edit</span>
               </button>
 
               <button

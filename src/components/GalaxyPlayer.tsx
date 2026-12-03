@@ -1440,6 +1440,7 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
                         <button
                           type="button"
                           onClick={() => {
+                            setMobileControlsExpanded(false);
                             setQueueOpen(false);
                             setFxOpen((v) => !v);
                           }}
@@ -1456,6 +1457,7 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
                         <button
                           type="button"
                           onClick={() => {
+                            setMobileControlsExpanded(false);
                             setFxOpen(false);
                             setQueueOpen((v) => !v);
                           }}
@@ -1471,11 +1473,17 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
 
                         <button
                           type="button"
-                          onClick={() => setObservatoryOpen(true)}
+                          onClick={() => {
+                            setMobileControlsExpanded(false);
+                            setObservatoryOpen(true);
+                          }}
                           className="flex h-8 items-center justify-center gap-1 rounded-xl border border-purple-400/25 bg-[#17113b] text-[11px] font-semibold text-sky-200"
                         >
                           <Maximize2 className="h-3.5 w-3.5" />
-                          <span>{hasLyrics ? 'Lyrics' : 'Visual'}</span>
+                          <span>Visual</span>
+                          {hasLyrics && (
+                            <span className="h-1.5 w-1.5 rounded-full bg-sky-300" />
+                          )}
                         </button>
 
                         <button
@@ -1887,10 +1895,13 @@ export const GalaxyPlayer: React.FC<GalaxyPlayerProps> = ({
                           ? 'border-indigo-400/50 bg-indigo-500/20 text-indigo-100 hover:bg-indigo-500/30'
                           : 'border-purple-400/20 bg-[#120d31]/80 text-purple-200 hover:border-purple-300/40 hover:text-white'
                       }`}
-                      title="Full-Screen Observatory Visualizer, Lyrics & Sleep Timer"
+                      title="Full-Screen Observatory Visualizer, Sleep Timer & Optional Lyrics"
                     >
                       <Maximize2 className="h-3.5 w-3.5 text-sky-300" />
-                      {hasLyrics && <span className="hidden xl:inline">Lyrics</span>}
+                      <span className="hidden xl:inline">Visual</span>
+                      {hasLyrics && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-sky-300" />
+                      )}
                     </button>
 
                     <button

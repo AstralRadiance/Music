@@ -25,7 +25,7 @@ import {
   User,
   VoteValue,
 } from '../types';
-import { BUILT_IN_PATCH_NOTES } from '../data/patchNotesHistory';
+import { mergeAndSortPatchNotes } from '../data/patchNotesHistory';
 import { compressCoverImageFile } from '../utils/audioCompressor';
 
 const API_SESSION_KEY = 'astral_server_session_v1';
@@ -621,7 +621,7 @@ export class ApiBackend implements MusicBackend {
   async listPatchNotes(): Promise<PatchNoteEntry[]> {
     const res = await this.request<{ patchNotes: PatchNoteEntry[] }>('/patch-notes');
     const custom = Array.isArray(res.patchNotes) ? res.patchNotes : [];
-    return [...custom, ...BUILT_IN_PATCH_NOTES];
+    return mergeAndSortPatchNotes(custom);
   }
 
   async createPatchNote(

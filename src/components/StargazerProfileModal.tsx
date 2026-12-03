@@ -3,16 +3,19 @@ import {
   Award,
   Calendar,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Edit3,
   Heart,
   ListMusic,
   Music2,
+  Pause,
   Pin,
   Play,
   Save,
+  Search,
   Share2,
   Sparkles,
-  Star,
   X,
 } from 'lucide-react';
 import type {
@@ -26,6 +29,7 @@ import type {
 } from '../types';
 import { formatDuration, generateGalaxyCoverSvg } from '../utils/galaxyArt';
 import { UserAvatar } from './UserAvatar';
+import { CompactTrackPicker } from './CompactTrackPicker';
 import {
   ALL_COSMIC_BADGES,
   computeStargazerStatsAndBadges,
@@ -53,6 +57,9 @@ interface StargazerProfileModalProps {
   onOpenAvatarSettings?: () => void;
   onClose: () => void;
 }
+
+const UPLOADS_PER_PAGE = 6;
+type ProfileUploadSort = 'newest' | 'likes' | 'alphabetical';
 
 export const StargazerProfileModal: React.FC<StargazerProfileModalProps> = ({
   open,
@@ -97,7 +104,8 @@ export const StargazerProfileModal: React.FC<StargazerProfileModalProps> = ({
     return null;
   }, [publicProfiles, lowerUsername, isOwnProfile, currentUser]);
 
-  const displayUsername = profileRecord?.username || cleanUsername || 'Stargazer';
+  const displayUsername =
+    profileRecord?.username || cleanUsername || 'Stargazer';
   const avatarSrc =
     (isOwnProfile && currentUser?.avatarUrl) ||
     profileRecord?.avatarUrl ||
@@ -112,10 +120,22 @@ export const StargazerProfileModal: React.FC<StargazerProfileModalProps> = ({
     [tracks, lowerUsername]
   );
 
+  // Order tracks for Pin Anthem picker with user's own uploads first
+  const pinCandidateTracks = useMemo(() => {
+    const own = tracks.filter(
+      (t) => t.uploaderUsername.trim().toLowerCase() === lowerUsername
+    );
+    const others = tracks.filter(
+      (t) => t.uploaderUsername.trim().toLowerCase() !== lowerUsername
+    );
+    return [...own, ...others];
+  }, [tracks, lowerUsername]);
+
   const publicPlaylists = useMemo(
     () =>
       playlists.filter(
-        (p) => p.isPublic && p.ownerUsername.trim().toLowerCase() === lowerUsername
+        (p) =>
+          p.isPublic && p.ownerUsername.trim().toLowerCase() === lowerUsername
       ),
     [playlists, lowerUsername]
   );
@@ -166,12 +186,30 @@ export const StargazerProfileModal: React.FC<StargazerProfileModalProps> = ({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [copiedProfileLink, setCopiedProfileLink] = useState(false);
 
+  // Organized Profile View State + Uploaded Songs Pagination
+  const [activeSection, setActiveSection] = useState<'uploads' | 'playlists'>(
+    'uploads'
+  );
+  const [showAllBadges, setShowAllBadges] = useState(false);
+  const [uploadsPage, setUploadsPage] = useState(1);
+  const [uploadQuery, setUploadQuery] = useState('');
+  const [uploadSort, setUploadSort] = useState<ProfileUploadSort>('newest');
+
   useEffect(() => {
     setEditing(false);
     setDraftBio(effectiveBio);
     setDraftPinnedId(effectivePinnedId || '');
     setSaveError(null);
+    setActiveSection('uploads');
+    setUploadsPage(1);
+    setUploadQuery('');
+    setUploadSort('newest');
+    setShowAllBadges(false);
   }, [open, lowerUsername, effectiveBio, effectivePinnedId]);
+
+  useEffect(() => {
+    setUploadsPage(1);
+  }, [uploadQuery, uploadSort]);
 
   useEffect(() => {
     if (!open) return;
@@ -181,6 +219,54 @@ export const StargazerProfileModal: React.FC<StargazerProfileModalProps> = ({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
+
+  const filteredUploadedTracks = useMemo(() => {
+    const q = uploadQuery.trim().toLowerCase();
+    const list = uploadedTracks.filter((t) => {
+      if (!q) return true;
+      return (
+        t.title.toLowerCase().includes(q) ||
+        t.artist.toLowerCase().includes(q) ||
+        t.genre.toLowerCase().includes(q)
+      );
+    });
+    return [...list].sort((a, b) => {
+      if (uploadSort === 'likes') {
+        return (
+          b.likes - a.likes ||
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
+      }
+      if (uploadSort === 'alphabetical') {
+        return a.title.localeCompare(b.title);
+      }
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    });
+  }, [uploadedTracks, uploadQuery, uploadSort]);
+
+  const totalUploadPages = Math.max(
+    1,
+    Math.ceil(filteredUploadedTracks.length / UPLOADS_PER_PAGE)
+  );
+  const safeUploadsPage = Math.min(uploadsPage, totalUploadPages);
+  const paginatedUploads = useMemo(() => {
+    const start = (safeUploadsPage - 1) * UPLOADS_PER_PAGE;
+    return filteredUploadedTracks.slice(start, start + UPLOADS_PER_PAGE);
+  }, [filteredUploadedTracks, safeUploadsPage]);
+
+  const visiblePageNumbers = useMemo(() => {
+    if (totalUploadPages <= 5) {
+      return Array.from({ length: totalUploadPages }, (_, i) => i + 1);
+    }
+    const pages = new Set<number>([
+      1,
+      totalUploadPages,
+      safeUploadsPage,
+      Math.max(1, safeUploadsPage - 1),
+      Math.min(totalUploadPages, safeUploadsPage + 1),
+    ]);
+    return Array.from(pages).sort((a, b) => a - b);
+  }, [totalUploadPages, safeUploadsPage]);
 
   if (!open || !cleanUsername) return null;
 
@@ -214,26 +300,29 @@ export const StargazerProfileModal: React.FC<StargazerProfileModalProps> = ({
   };
 
   const earnedBadgeIds = new Set(statsAndBadges.badges.map((b) => b.id));
+  const badgesToDisplay = showAllBadges
+    ? ALL_COSMIC_BADGES
+    : ALL_COSMIC_BADGES.filter((b) => earnedBadgeIds.has(b.id));
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-md sm:p-6"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-2.5 backdrop-blur-md sm:p-6"
       onClick={onClose}
     >
       <div
-        className="galaxy-glass relative flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-purple-400/35 shadow-[0_0_70px_rgba(88,28,135,0.65)]"
+        className="galaxy-glass relative flex max-h-[90dvh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-purple-400/35 shadow-[0_0_70px_rgba(88,28,135,0.65)]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Cosmic Header Banner */}
-        <div className="relative border-b border-purple-400/20 bg-gradient-to-r from-purple-900/55 via-indigo-900/45 to-sky-900/45 px-5 py-5 sm:px-7">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="flex items-center gap-4">
-              <div className="relative">
+        <div className="relative border-b border-purple-400/20 bg-gradient-to-r from-purple-900/55 via-indigo-900/45 to-sky-900/45 px-4 py-4 sm:px-6 sm:py-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex min-w-0 flex-1 items-center gap-3.5">
+              <div className="relative shrink-0">
                 <UserAvatar
                   username={displayUsername}
                   avatarUrl={avatarSrc}
-                  sizeClass="h-16 w-16 text-2xl sm:h-20 sm:w-20 sm:text-3xl"
-                  className="rounded-2xl ring-2 ring-sky-400/50 shadow-xl"
+                  sizeClass="h-14 w-14 text-xl sm:h-18 sm:w-18 sm:text-2xl"
+                  className="rounded-2xl shadow-xl ring-2 ring-sky-400/50"
                 />
                 {isOwnProfile && onOpenAvatarSettings && (
                   <button
@@ -250,20 +339,20 @@ export const StargazerProfileModal: React.FC<StargazerProfileModalProps> = ({
                 )}
               </div>
 
-              <div>
+              <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="font-heading text-xl font-extrabold text-white sm:text-2xl">
+                  <h2 className="font-heading truncate text-lg font-extrabold text-white sm:text-2xl">
                     @{displayUsername}
                   </h2>
                   {isOwnProfile && (
-                    <span className="rounded-full border border-sky-400/40 bg-sky-500/20 px-2.5 py-0.5 text-[10px] font-bold text-sky-200">
-                      Your Stargazer Profile
+                    <span className="rounded-full border border-sky-400/40 bg-sky-500/20 px-2 py-0.5 text-[10px] font-bold text-sky-200">
+                      You
                     </span>
                   )}
                 </div>
 
                 {profileRecord?.createdAt && (
-                  <p className="mt-0.5 inline-flex items-center gap-1 text-xs text-purple-200/75">
+                  <p className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-purple-200/75">
                     <Calendar className="h-3 w-3 text-purple-300" />
                     Joined{' '}
                     {new Date(profileRecord.createdAt).toLocaleDateString(
@@ -274,7 +363,7 @@ export const StargazerProfileModal: React.FC<StargazerProfileModalProps> = ({
                 )}
 
                 {!editing && (
-                  <p className="mt-2 max-w-xl text-xs leading-relaxed text-purple-100/90 sm:text-sm">
+                  <p className="mt-1.5 max-w-xl text-xs leading-relaxed text-purple-100/90">
                     {effectiveBio ||
                       (isOwnProfile
                         ? 'Add a cosmic bio and pin your Signature Song so fellow stargazers know your sound!'
@@ -284,22 +373,22 @@ export const StargazerProfileModal: React.FC<StargazerProfileModalProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
                 onClick={handleCopyProfileLink}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-purple-300/30 bg-[#120c31]/80 px-3 py-1.5 text-xs font-bold text-sky-200 hover:border-sky-400/50 hover:text-white"
+                className="inline-flex items-center gap-1 rounded-xl border border-purple-300/30 bg-[#120c31]/80 px-2.5 py-1.5 text-xs font-bold text-sky-200 hover:border-sky-400/50 hover:text-white"
                 title="Copy shareable profile link"
               >
                 {copiedProfileLink ? (
                   <>
                     <Check className="h-3.5 w-3.5 text-emerald-300" />
-                    <span className="text-emerald-200">Copied!</span>
+                    <span className="text-emerald-200">Copied</span>
                   </>
                 ) : (
                   <>
                     <Share2 className="h-3.5 w-3.5" />
-                    <span>Share</span>
+                    <span className="hidden sm:inline">Share</span>
                   </>
                 )}
               </button>
@@ -308,10 +397,10 @@ export const StargazerProfileModal: React.FC<StargazerProfileModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setEditing(true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/45 bg-sky-500/20 px-3 py-1.5 text-xs font-bold text-sky-100 hover:bg-sky-500/30"
+                  className="inline-flex items-center gap-1 rounded-xl border border-sky-400/45 bg-sky-500/20 px-2.5 py-1.5 text-xs font-bold text-sky-100 hover:bg-sky-500/30"
                 >
                   <Edit3 className="h-3.5 w-3.5" />
-                  <span>Edit Bio &amp; Pin</span>
+                  <span>Edit Bio</span>
                 </button>
               )}
 
@@ -330,7 +419,7 @@ export const StargazerProfileModal: React.FC<StargazerProfileModalProps> = ({
           {isOwnProfile && editing && (
             <form
               onSubmit={handleSaveProfile}
-              className="mt-4 space-y-3 rounded-2xl border border-sky-400/30 bg-[#0d0826]/90 p-4"
+              className="mt-3.5 space-y-3 rounded-2xl border border-sky-400/30 bg-[#0d0826]/95 p-3.5"
             >
               <div>
                 <label className="mb-1 block text-xs font-bold text-purple-100">
@@ -342,7 +431,7 @@ export const StargazerProfileModal: React.FC<StargazerProfileModalProps> = ({
                   value={draftBio}
                   onChange={(e) => setDraftBio(e.target.value)}
                   placeholder="Share your favourite genres, instruments, or cosmic vibes..."
-                  className="galaxy-input w-full rounded-xl px-3 py-2 text-xs text-white"
+                  className="galaxy-input w-full rounded-xl px-3 py-2 text-base text-white sm:text-xs"
                 />
               </div>
 
@@ -350,27 +439,20 @@ export const StargazerProfileModal: React.FC<StargazerProfileModalProps> = ({
                 <label className="mb-1 block text-xs font-bold text-purple-100">
                   Pinned Signature Song
                 </label>
-                <select
+                <CompactTrackPicker
+                  tracks={pinCandidateTracks}
                   value={draftPinnedId}
-                  onChange={(e) => setDraftPinnedId(e.target.value)}
-                  className="galaxy-input w-full rounded-xl px-3 py-2 text-xs text-white"
-                >
-                  <option value="" className="bg-[#0d0826]">
-                    — None pinned —
-                  </option>
-                  {tracks.map((t) => (
-                    <option key={t.id} value={t.id} className="bg-[#0d0826]">
-                      {t.title} — {t.artist}
-                      {t.uploaderUsername.toLowerCase() === lowerUsername
-                        ? ' (Your Upload)'
-                        : ''}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setDraftPinnedId}
+                  placeholder="Choose a Signature Song to pin..."
+                  emptyOptionLabel="— None pinned —"
+                  ariaLabel="Pinned Signature Song"
+                />
               </div>
 
               {saveError && (
-                <p className="text-xs font-semibold text-rose-300">{saveError}</p>
+                <p className="text-xs font-semibold text-rose-300">
+                  {saveError}
+                </p>
               )}
 
               <div className="flex items-center justify-end gap-2">
@@ -395,172 +477,366 @@ export const StargazerProfileModal: React.FC<StargazerProfileModalProps> = ({
         </div>
 
         {/* Scrollable Profile Content */}
-        <div className="flex-1 space-y-6 overflow-y-auto p-5 sm:p-7">
-          {/* Stats Bar */}
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-            <div className="rounded-2xl border border-purple-400/20 bg-[#120c31]/80 p-3 text-center">
-              <p className="text-lg font-extrabold text-white">
+        <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:space-y-5 sm:p-6">
+          {/* Compact Stats Strip */}
+          <div className="grid grid-cols-4 gap-2">
+            <div className="rounded-2xl border border-purple-400/20 bg-[#120c31]/80 px-2 py-2.5 text-center">
+              <p className="text-base font-extrabold text-white sm:text-lg">
                 {statsAndBadges.uploadedCount}
               </p>
-              <p className="text-[11px] text-purple-300/80">Songs Uploaded</p>
+              <p className="truncate text-[10px] text-purple-300/80 sm:text-[11px]">
+                Uploads
+              </p>
             </div>
-            <div className="rounded-2xl border border-purple-400/20 bg-[#120c31]/80 p-3 text-center">
-              <p className="text-lg font-extrabold text-sky-300">
+            <div className="rounded-2xl border border-purple-400/20 bg-[#120c31]/80 px-2 py-2.5 text-center">
+              <p className="text-base font-extrabold text-sky-300 sm:text-lg">
                 {statsAndBadges.totalTrackLikes}
               </p>
-              <p className="text-[11px] text-purple-300/80">Likes Received</p>
+              <p className="truncate text-[10px] text-purple-300/80 sm:text-[11px]">
+                Likes
+              </p>
             </div>
-            <div className="rounded-2xl border border-purple-400/20 bg-[#120c31]/80 p-3 text-center">
-              <p className="text-lg font-extrabold text-purple-200">
+            <div className="rounded-2xl border border-purple-400/20 bg-[#120c31]/80 px-2 py-2.5 text-center">
+              <p className="text-base font-extrabold text-purple-200 sm:text-lg">
                 {statsAndBadges.publicPlaylistCount}
               </p>
-              <p className="text-[11px] text-purple-300/80">Public Playlists</p>
-            </div>
-            <div className="rounded-2xl border border-purple-400/20 bg-[#120c31]/80 p-3 text-center">
-              <p className="text-lg font-extrabold text-amber-300">
-                {statsAndBadges.badges.length} / {ALL_COSMIC_BADGES.length}
+              <p className="truncate text-[10px] text-purple-300/80 sm:text-[11px]">
+                Playlists
               </p>
-              <p className="text-[11px] text-purple-300/80">Cosmic Badges</p>
+            </div>
+            <div className="rounded-2xl border border-purple-400/20 bg-[#120c31]/80 px-2 py-2.5 text-center">
+              <p className="text-base font-extrabold text-amber-300 sm:text-lg">
+                {statsAndBadges.badges.length}/{ALL_COSMIC_BADGES.length}
+              </p>
+              <p className="truncate text-[10px] text-purple-300/80 sm:text-[11px]">
+                Badges
+              </p>
             </div>
           </div>
 
-          {/* Unlockable Cosmic Badges Showcase */}
-          <div>
-            <div className="mb-2.5 flex items-center justify-between">
-              <h3 className="font-heading inline-flex items-center gap-1.5 text-sm font-bold text-white">
+          {/* Compact Cosmic Badges Bar */}
+          <div className="rounded-2xl border border-purple-400/15 bg-[#100a2a]/65 p-3">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <h3 className="font-heading inline-flex items-center gap-1.5 text-xs font-bold text-white sm:text-sm">
                 <Award className="h-4 w-4 text-amber-300" />
-                Cosmic Badges
+                <span>Cosmic Badges</span>
               </h3>
-              <span className="text-[11px] text-purple-300/75">
-                Hover any badge to view unlock criteria
-              </span>
+              <button
+                type="button"
+                onClick={() => setShowAllBadges((v) => !v)}
+                className="text-[11px] font-semibold text-sky-300 hover:text-white"
+              >
+                {showAllBadges
+                  ? 'Show Unlocked Only'
+                  : `View All (${ALL_COSMIC_BADGES.length})`}
+              </button>
             </div>
 
-            <div className="flex flex-wrap gap-2">
-              {ALL_COSMIC_BADGES.map((badge) => {
-                const unlocked = earnedBadgeIds.has(badge.id);
-                return (
-                  <div
-                    key={badge.id}
-                    title={`${badge.title} — ${badge.description}${
-                      unlocked ? ' (Unlocked!)' : ' (Locked)'
-                    }`}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold transition ${
-                      unlocked
-                        ? badge.bgClass
-                        : 'border-purple-400/15 bg-[#0e0926]/60 text-purple-400/45 opacity-55 grayscale'
-                    }`}
-                  >
-                    <span>{badge.icon}</span>
-                    <span>{badge.title}</span>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Pinned Signature Song */}
-          {pinnedTrack && (
-            <div>
-              <h3 className="font-heading mb-2 inline-flex items-center gap-1.5 text-sm font-bold text-amber-200">
-                <Pin className="h-4 w-4 text-amber-300" />
-                Signature Song
-              </h3>
-              <div className="flex items-center justify-between gap-3 rounded-2xl border border-amber-400/35 bg-gradient-to-r from-amber-500/10 via-purple-600/15 to-sky-500/10 p-3.5">
-                <div className="flex min-w-0 items-center gap-3">
-                  <img
-                    src={
-                      pinnedTrack.coverUrl ||
-                      generateGalaxyCoverSvg(
-                        `${pinnedTrack.id}:${pinnedTrack.title}:${pinnedTrack.uploaderUsername}`
-                      )
-                    }
-                    alt={pinnedTrack.title}
-                    className="h-12 w-12 shrink-0 rounded-xl object-cover"
-                  />
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-bold text-white">
-                      {pinnedTrack.title}
-                    </p>
-                    <p className="truncate text-xs text-purple-200/85">
-                      {pinnedTrack.artist} · {formatDuration(pinnedTrack.duration)}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onPlayTrack(pinnedTrack)}
-                  className="galaxy-btn-primary inline-flex shrink-0 items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white"
-                >
-                  <Play className="h-3.5 w-3.5 fill-current" />
-                  <span>
-                    {currentTrackId === pinnedTrack.id && isPlaying
-                      ? 'Playing'
-                      : 'Play'}
-                  </span>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Uploaded Songs */}
-          <div>
-            <h3 className="font-heading mb-2.5 inline-flex items-center gap-1.5 text-sm font-bold text-white">
-              <Music2 className="h-4 w-4 text-sky-300" />
-              Uploaded Songs ({uploadedTracks.length})
-            </h3>
-            {uploadedTracks.length === 0 ? (
-              <p className="rounded-2xl border border-purple-400/15 bg-[#100a2a]/60 p-4 text-xs text-purple-300/75">
-                @{displayUsername} hasn&apos;t uploaded any tracks yet.
+            {badgesToDisplay.length === 0 ? (
+              <p className="text-[11px] text-purple-300/75">
+                No badges unlocked yet — tap &ldquo;View All&rdquo; to see how to earn them!
               </p>
             ) : (
-              <div className="grid gap-2 sm:grid-cols-2">
-                {uploadedTracks.map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => onPlayTrack(t)}
-                    className={`flex items-center gap-3 rounded-2xl border p-2.5 text-left transition ${
-                      currentTrackId === t.id
-                        ? 'border-sky-400/55 bg-sky-500/15'
-                        : 'border-purple-400/20 bg-[#120c31]/80 hover:border-purple-300/45'
-                    }`}
-                  >
-                    <img
-                      src={
-                        t.coverUrl ||
-                        generateGalaxyCoverSvg(
-                          `${t.id}:${t.title}:${t.uploaderUsername}`
-                        )
-                      }
-                      alt={t.title}
-                      className="h-11 w-11 shrink-0 rounded-xl object-cover"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-xs font-bold text-white">
-                        {t.title}
-                      </p>
-                      <p className="truncate text-[11px] text-purple-300/80">
-                        {t.artist} · {formatDuration(t.duration)}
-                      </p>
+              <div className="flex flex-wrap gap-1.5">
+                {badgesToDisplay.map((badge) => {
+                  const unlocked = earnedBadgeIds.has(badge.id);
+                  return (
+                    <div
+                      key={badge.id}
+                      title={`${badge.title} — ${badge.description}${
+                        unlocked ? ' (Unlocked!)' : ' (Locked)'
+                      }`}
+                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold transition ${
+                        unlocked
+                          ? badge.bgClass
+                          : 'border-purple-400/15 bg-[#0e0926]/60 text-purple-400/45 opacity-55 grayscale'
+                      }`}
+                    >
+                      <span>{badge.icon}</span>
+                      <span>{badge.title}</span>
                     </div>
-                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-200">
-                      <Heart className="h-3 w-3 text-pink-300" />
-                      {t.likes}
-                    </span>
-                  </button>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
 
-          {/* Public Playlists */}
-          {publicPlaylists.length > 0 && (
-            <div>
-              <h3 className="font-heading mb-2.5 inline-flex items-center gap-1.5 text-sm font-bold text-white">
-                <ListMusic className="h-4 w-4 text-purple-300" />
-                Public Playlists ({publicPlaylists.length})
-              </h3>
+          {/* Pinned Signature Song */}
+          {pinnedTrack && (
+            <div className="flex items-center justify-between gap-3 rounded-2xl border border-amber-400/35 bg-gradient-to-r from-amber-500/10 via-purple-600/15 to-sky-500/10 p-3">
+              <div className="flex min-w-0 items-center gap-3">
+                <img
+                  src={
+                    pinnedTrack.coverUrl ||
+                    generateGalaxyCoverSvg(
+                      `${pinnedTrack.id}:${pinnedTrack.title}:${pinnedTrack.uploaderUsername}`
+                    )
+                  }
+                  alt={pinnedTrack.title}
+                  className="h-11 w-11 shrink-0 rounded-xl object-cover"
+                />
+                <div className="min-w-0">
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-amber-200">
+                    <Pin className="h-3 w-3 text-amber-300" />
+                    Signature Song
+                  </span>
+                  <p className="truncate text-xs font-bold text-white sm:text-sm">
+                    {pinnedTrack.title}
+                  </p>
+                  <p className="truncate text-[11px] text-purple-200/85">
+                    {pinnedTrack.artist} · {formatDuration(pinnedTrack.duration)}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onPlayTrack(pinnedTrack)}
+                className="galaxy-btn-primary inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold text-white"
+              >
+                {currentTrackId === pinnedTrack.id && isPlaying ? (
+                  <>
+                    <Pause className="h-3.5 w-3.5 fill-current" />
+                    <span>Playing</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                    <span>Play</span>
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+
+          {/* Segmented Section Tabs: Uploaded Songs (Paginated) vs Public Playlists */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-purple-400/15 pb-2.5">
+              <div className="inline-flex rounded-xl border border-purple-400/25 bg-[#0c0824]/90 p-1">
+                <button
+                  type="button"
+                  onClick={() => setActiveSection('uploads')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                    activeSection === 'uploads'
+                      ? 'bg-gradient-to-r from-purple-600 to-sky-600 text-white shadow'
+                      : 'text-purple-200/75 hover:text-white'
+                  }`}
+                >
+                  <Music2 className="h-3.5 w-3.5" />
+                  <span>Uploaded Songs ({uploadedTracks.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveSection('playlists')}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                    activeSection === 'playlists'
+                      ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow'
+                      : 'text-purple-200/75 hover:text-white'
+                  }`}
+                >
+                  <ListMusic className="h-3.5 w-3.5" />
+                  <span>Playlists ({publicPlaylists.length})</span>
+                </button>
+              </div>
+
+              {activeSection === 'uploads' && uploadedTracks.length > UPLOADS_PER_PAGE && (
+                <div className="flex items-center gap-1 rounded-xl border border-purple-400/20 bg-[#0c0824]/85 p-0.5 text-[11px]">
+                  {(
+                    [
+                      ['newest', 'Newest'],
+                      ['likes', 'Top'],
+                      ['alphabetical', 'A–Z'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setUploadSort(key)}
+                      className={`rounded-lg px-2 py-1 font-semibold transition ${
+                        uploadSort === key
+                          ? 'bg-sky-500/25 text-sky-100'
+                          : 'text-purple-300/75 hover:text-white'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {activeSection === 'uploads' ? (
+              <div className="space-y-3">
+                {/* Inline Search Filter for Larger Upload Catalogs */}
+                {uploadedTracks.length > UPLOADS_PER_PAGE && (
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-purple-300/65" />
+                    <input
+                      type="text"
+                      value={uploadQuery}
+                      onChange={(e) => setUploadQuery(e.target.value)}
+                      placeholder={`Filter @${displayUsername}'s ${uploadedTracks.length} uploaded songs...`}
+                      className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824]/90 py-1.5 pl-8 pr-8 text-base text-white placeholder-purple-300/45 focus:border-sky-400 focus:outline-none sm:text-xs"
+                    />
+                    {uploadQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setUploadQuery('')}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-purple-300/70 hover:text-white"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {uploadedTracks.length === 0 ? (
+                  <p className="rounded-2xl border border-purple-400/15 bg-[#100a2a]/60 p-4 text-xs text-purple-300/75">
+                    @{displayUsername} hasn&apos;t uploaded any tracks yet.
+                  </p>
+                ) : paginatedUploads.length === 0 ? (
+                  <p className="rounded-2xl border border-purple-400/15 bg-[#100a2a]/60 p-4 text-xs text-purple-300/75">
+                    No uploaded songs match &ldquo;{uploadQuery}&rdquo;.
+                  </p>
+                ) : (
+                  <>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {paginatedUploads.map((t) => {
+                        const active = currentTrackId === t.id;
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => onPlayTrack(t)}
+                            className={`flex items-center gap-3 rounded-2xl border p-2.5 text-left transition ${
+                              active
+                                ? 'border-sky-400/55 bg-sky-500/15'
+                                : 'border-purple-400/20 bg-[#120c31]/80 hover:border-purple-300/45'
+                            }`}
+                          >
+                            <div className="relative h-11 w-11 shrink-0 overflow-hidden rounded-xl">
+                              <img
+                                src={
+                                  t.coverUrl ||
+                                  generateGalaxyCoverSvg(
+                                    `${t.id}:${t.title}:${t.uploaderUsername}`
+                                  )
+                                }
+                                alt={t.title}
+                                className="h-full w-full object-cover"
+                              />
+                              <span className="absolute inset-0 flex items-center justify-center bg-black/45 text-white">
+                                {active && isPlaying ? (
+                                  <Pause className="h-3.5 w-3.5 fill-current text-sky-300" />
+                                ) : (
+                                  <Play className="ml-0.5 h-3.5 w-3.5 fill-current" />
+                                )}
+                              </span>
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-xs font-bold text-white">
+                                {t.title}
+                              </p>
+                              <p className="truncate text-[11px] text-purple-300/80">
+                                {t.artist} · {formatDuration(t.duration)}
+                              </p>
+                            </div>
+                            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-sky-200">
+                              <Heart className="h-3 w-3 text-pink-300" />
+                              {t.likes}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Uploaded Songs Pages Bar */}
+                    {totalUploadPages > 1 && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-purple-400/15 bg-[#0c0824]/75 px-3 py-2">
+                        <span className="text-[11px] text-purple-200/80">
+                          Showing{' '}
+                          <strong className="text-white">
+                            {(safeUploadsPage - 1) * UPLOADS_PER_PAGE + 1}–
+                            {Math.min(
+                              safeUploadsPage * UPLOADS_PER_PAGE,
+                              filteredUploadedTracks.length
+                            )}
+                          </strong>{' '}
+                          of{' '}
+                          <strong className="text-white">
+                            {filteredUploadedTracks.length}
+                          </strong>
+                        </span>
+
+                        <div className="flex flex-wrap items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={safeUploadsPage <= 1}
+                            onClick={() =>
+                              setUploadsPage((p) => Math.max(1, p - 1))
+                            }
+                            aria-label="Previous uploads page"
+                            className="inline-flex h-7 items-center gap-0.5 rounded-lg border border-purple-400/25 bg-[#140e36] px-2 text-[11px] font-semibold text-purple-100 hover:border-sky-400/50 disabled:opacity-35"
+                          >
+                            <ChevronLeft className="h-3.5 w-3.5" />
+                            <span>Prev</span>
+                          </button>
+
+                          {visiblePageNumbers.map((pageNum, i) => {
+                            const prevNum = visiblePageNumbers[i - 1];
+                            const showGap = prevNum && pageNum - prevNum > 1;
+                            return (
+                              <React.Fragment key={pageNum}>
+                                {showGap && (
+                                  <span className="px-1 text-[11px] text-purple-300/60">
+                                    …
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setUploadsPage(pageNum)}
+                                  aria-label={`Uploads page ${pageNum}`}
+                                  aria-current={
+                                    safeUploadsPage === pageNum
+                                      ? 'page'
+                                      : undefined
+                                  }
+                                  className={`h-7 min-w-7 rounded-lg border px-2 text-[11px] font-bold transition ${
+                                    safeUploadsPage === pageNum
+                                      ? 'border-sky-400/65 bg-gradient-to-r from-purple-600 to-sky-600 text-white shadow'
+                                      : 'border-purple-400/20 bg-[#120c31] text-purple-200 hover:border-purple-300/45 hover:text-white'
+                                  }`}
+                                >
+                                  {pageNum}
+                                </button>
+                              </React.Fragment>
+                            );
+                          })}
+
+                          <button
+                            type="button"
+                            disabled={safeUploadsPage >= totalUploadPages}
+                            onClick={() =>
+                              setUploadsPage((p) =>
+                                Math.min(totalUploadPages, p + 1)
+                              )
+                            }
+                            aria-label="Next uploads page"
+                            className="inline-flex h-7 items-center gap-0.5 rounded-lg border border-purple-400/25 bg-[#140e36] px-2 text-[11px] font-semibold text-purple-100 hover:border-sky-400/50 disabled:opacity-35"
+                          >
+                            <span>Next</span>
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            ) : publicPlaylists.length === 0 ? (
+              <p className="rounded-2xl border border-purple-400/15 bg-[#100a2a]/60 p-4 text-xs text-purple-300/75">
+                @{displayUsername} hasn&apos;t published any public playlists yet.
+              </p>
+            ) : (
               <div className="grid gap-2 sm:grid-cols-2">
                 {publicPlaylists.map((pl) => (
                   <button
@@ -577,15 +853,16 @@ export const StargazerProfileModal: React.FC<StargazerProfileModalProps> = ({
                         {pl.name}
                       </p>
                       <p className="truncate text-[11px] text-purple-300/75">
-                        {pl.trackIds.length} song{pl.trackIds.length === 1 ? '' : 's'}
+                        {pl.trackIds.length} song
+                        {pl.trackIds.length === 1 ? '' : 's'}
                       </p>
                     </div>
                     <Sparkles className="h-4 w-4 shrink-0 text-sky-300" />
                   </button>
                 ))}
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       </div>
     </div>

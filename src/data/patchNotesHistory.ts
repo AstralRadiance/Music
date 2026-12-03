@@ -2,6 +2,50 @@ import type { PatchNoteEntry } from '../types';
 
 export const BUILT_IN_PATCH_NOTES: PatchNoteEntry[] = [
   {
+    id: 'builtin-v2-3',
+    version: 'v2.3',
+    title:
+      "Interface & Compact Dropdown Overhaul, Firefly Sanctuary Theme, Profile Song Pagination, Observatory Default & Accurate Release Dates",
+    summary:
+      "Streamlines interface layouts and dropdown menus across desktop and mobile so panels stay compact and organized, adds the Firefly · Dream's Edge (Honkai: Star Rail) Sanctuary Theme, adds pagination to Uploaded Songs inside Stargazer Bio profiles, defaults Observatory Mode lyrics to closed on entry, and restores accurate UTC release dates and chronological ordering across all Patch Notes.",
+    highlights: [
+      'Compact Menus & Feed Layout',
+      "Firefly (HSR) Theme",
+      'Bio Uploads Pagination',
+      'Observatory Lyrics Default Off',
+      'Accurate Release Timeline',
+    ],
+    releasedAt: '2026-12-03T00:35:00.000Z',
+    authorUsername: 'Astral Radiance Team',
+    isBuiltIn: true,
+    changes: [
+      {
+        category: 'improvement',
+        text: 'Redesigned interface layouts and dropdown menus across the Navbar (compact 2×2 Explore Bento + grouped Account Studio), Music Feed (unified 2-row Command Deck with collapsible Filters & compact Display menu), and searchable compact Track Pickers in Community, Music Needed, and Stargazer Profiles so dropdowns never sprawl across the screen.',
+      },
+      {
+        category: 'improvement',
+        text: 'Polished mobile ergonomics across phones (360px–430px): added safe viewport scroll caps and auto-collapsing dock popovers for the Celestial FX Rack and Queue Drawer, single-row scrollable Genre pills, mobile scrim dismissal, and 16px touch-safe inputs to prevent unwanted mobile browser zoom.',
+      },
+      {
+        category: 'feature',
+        text: "Added the Firefly · Dream's Edge Sanctuary Theme inspired by Firefly from Honkai: Star Rail (iridescent seafoam-teal wings, combustion jade glow, warm solar amber-gold accents, and silver-pearl starlight — stored locally with 0 cloud storage bytes).",
+      },
+      {
+        category: 'feature',
+        text: 'Added a clean Pages system (pagination, inline search, and sort switcher) to the Uploaded Songs section inside @username Stargazer Bio modals, paired with segmented Uploaded Songs / Public Playlists tabs.',
+      },
+      {
+        category: 'improvement',
+        text: 'Updated Full-Screen Observatory Mode so the Lyrics panel defaults to closed every time you enter Observatory Mode and opens on demand via the Lyrics toggle.',
+      },
+      {
+        category: 'improvement',
+        text: 'Corrected all Patch Notes release timestamps (v1.0–v2.3) to match exact UTC release dates (Nov 30 – Dec 3, 2026) and unified chronological sorting across custom Developer notes and built-in releases.',
+      },
+    ],
+  },
+  {
     id: 'builtin-v2-2',
     version: 'v2.2',
     title:
@@ -15,7 +59,7 @@ export const BUILT_IN_PATCH_NOTES: PatchNoteEntry[] = [
       'Sanctuary Themes & Offline Vault',
       'Trial 5: Harmonic DJ BPM/Key',
     ],
-    releasedAt: '2026-11-30T23:59:00.000Z',
+    releasedAt: '2026-12-02T23:55:20.000Z',
     authorUsername: 'Astral Radiance Team',
     isBuiltIn: true,
     changes: [
@@ -58,7 +102,7 @@ export const BUILT_IN_PATCH_NOTES: PatchNoteEntry[] = [
       'Observatory .LRC & Sleep Timer',
       'Stargazer Profiles & Badges',
     ],
-    releasedAt: '2026-11-30T23:55:00.000Z',
+    releasedAt: '2026-12-02T22:32:52.000Z',
     authorUsername: 'Astral Radiance Team',
     isBuiltIn: true,
     changes: [
@@ -99,7 +143,7 @@ export const BUILT_IN_PATCH_NOTES: PatchNoteEntry[] = [
       'Interactive Photo Framing',
       'Cosmic Avatar Presets',
     ],
-    releasedAt: '2026-11-30T23:30:00.000Z',
+    releasedAt: '2026-12-02T21:13:11.000Z',
     authorUsername: 'Astral Radiance Team',
     isBuiltIn: true,
     changes: [
@@ -130,7 +174,7 @@ export const BUILT_IN_PATCH_NOTES: PatchNoteEntry[] = [
       'Dev Global Queue',
       'Mobile-Only UI',
     ],
-    releasedAt: '2026-11-30T22:30:00.000Z',
+    releasedAt: '2026-12-02T04:22:53.000Z',
     authorUsername: 'Astral Radiance Team',
     isBuiltIn: true,
     changes: [
@@ -163,7 +207,7 @@ export const BUILT_IN_PATCH_NOTES: PatchNoteEntry[] = [
       'Patch Notes Feature',
       'Contextual Sub-Genre Bar',
     ],
-    releasedAt: '2026-11-30T21:00:00.000Z',
+    releasedAt: '2026-12-02T03:38:05.000Z',
     authorUsername: 'Astral Radiance Team',
     isBuiltIn: true,
     changes: [
@@ -192,7 +236,7 @@ export const BUILT_IN_PATCH_NOTES: PatchNoteEntry[] = [
       'Expandable Action Box',
       'Multi-Select Mass Edit',
     ],
-    releasedAt: '2026-11-30T19:45:00.000Z',
+    releasedAt: '2026-12-02T03:17:02.000Z',
     authorUsername: 'Astral Radiance Team',
     isBuiltIn: true,
     changes: [
@@ -221,7 +265,7 @@ export const BUILT_IN_PATCH_NOTES: PatchNoteEntry[] = [
       'Global Stream Exclusions',
       'Personal Stream Tag Toggles',
     ],
-    releasedAt: '2026-11-30T18:30:00.000Z',
+    releasedAt: '2026-12-02T03:02:23.000Z',
     authorUsername: 'Astral Radiance Team',
     isBuiltIn: true,
     changes: [
@@ -251,7 +295,7 @@ export const BUILT_IN_PATCH_NOTES: PatchNoteEntry[] = [
       'Backend Storage Gauge',
       'Edit-Menu Recompression',
     ],
-    releasedAt: '2026-11-30T16:00:00.000Z',
+    releasedAt: '2026-12-01T21:21:16.000Z',
     authorUsername: 'Astral Radiance Team',
     isBuiltIn: true,
     changes: [
@@ -284,7 +328,7 @@ export const BUILT_IN_PATCH_NOTES: PatchNoteEntry[] = [
       'Music Needed Requests',
       'Ordered Semi-Playlists',
     ],
-    releasedAt: '2026-11-30T13:30:00.000Z',
+    releasedAt: '2026-12-01T08:04:33.000Z',
     authorUsername: 'Astral Radiance Team',
     isBuiltIn: true,
     changes: [
@@ -318,7 +362,7 @@ export const BUILT_IN_PATCH_NOTES: PatchNoteEntry[] = [
       'Client ★ Favourites',
       'Large-Catalog Pagination',
     ],
-    releasedAt: '2026-11-30T11:30:00.000Z',
+    releasedAt: '2026-12-01T01:34:06.000Z',
     authorUsername: 'Astral Radiance Team',
     isBuiltIn: true,
     changes: [
@@ -351,7 +395,7 @@ export const BUILT_IN_PATCH_NOTES: PatchNoteEntry[] = [
       'Personal Custom Stream',
       'Server Clock Calibration',
     ],
-    releasedAt: '2026-11-30T10:15:00.000Z',
+    releasedAt: '2026-12-01T00:39:17.000Z',
     authorUsername: 'Astral Radiance Team',
     isBuiltIn: true,
     changes: [
@@ -376,7 +420,7 @@ export const BUILT_IN_PATCH_NOTES: PatchNoteEntry[] = [
       'Pre-Upload Audio Preview',
       'Multi-Select to Playlist',
     ],
-    releasedAt: '2026-11-29T20:00:00.000Z',
+    releasedAt: '2026-12-01T00:16:45.000Z',
     authorUsername: 'Astral Radiance Team',
     isBuiltIn: true,
     changes: [
@@ -406,7 +450,7 @@ export const BUILT_IN_PATCH_NOTES: PatchNoteEntry[] = [
       'Likes & Dislikes',
       'Developer Mode',
     ],
-    releasedAt: '2026-11-28T18:00:00.000Z',
+    releasedAt: '2026-11-30T23:54:25.000Z',
     authorUsername: 'Astral Radiance Team',
     isBuiltIn: true,
     changes: [
@@ -425,3 +469,40 @@ export const BUILT_IN_PATCH_NOTES: PatchNoteEntry[] = [
     ],
   },
 ];
+
+export const LATEST_APP_VERSION = BUILT_IN_PATCH_NOTES[0]?.version || 'v2.3';
+
+/**
+ * Merges custom developer patch notes with built-in release notes in strict
+ * reverse-chronological order (newest `releasedAt` first).
+ */
+export function mergeAndSortPatchNotes(
+  customNotes: PatchNoteEntry[],
+  builtInNotes: PatchNoteEntry[] = BUILT_IN_PATCH_NOTES
+): PatchNoteEntry[] {
+  return [...customNotes, ...builtInNotes].sort((a, b) => {
+    const ta = Date.parse(a.releasedAt);
+    const tb = Date.parse(b.releasedAt);
+    const safeA = Number.isFinite(ta) ? ta : 0;
+    const safeB = Number.isFinite(tb) ? tb : 0;
+    return safeB - safeA;
+  });
+}
+
+/**
+ * Formats a patch note release timestamp consistently in UTC so release dates
+ * and multi-release days always match the official changelog timeline.
+ */
+export function formatPatchNoteDate(isoString: string): string {
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return isoString;
+  const datePart = date.toLocaleDateString('en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  });
+  const hh = String(date.getUTCHours()).padStart(2, '0');
+  const mm = String(date.getUTCMinutes()).padStart(2, '0');
+  return `${datePart} · ${hh}:${mm} UTC`;
+}

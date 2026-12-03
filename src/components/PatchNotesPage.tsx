@@ -1,6 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
+  ChevronLeft,
+  ChevronRight,
   Cloud,
   Copy,
   FileText,
@@ -18,6 +20,10 @@ import {
   PatchNoteChangeItem,
   PatchNoteEntry,
 } from '../types';
+import {
+  formatPatchNoteDate,
+  LATEST_APP_VERSION,
+} from '../data/patchNotesHistory';
 
 interface PatchNotesPageProps {
   patchNotes: PatchNoteEntry[];
@@ -37,8 +43,7 @@ const CATEGORY_META: Record<
 > = {
   feature: {
     label: 'New Feature',
-    badgeClass:
-      'bg-fuchsia-500/15 border-fuchsia-400/40 text-fuchsia-200',
+    badgeClass: 'bg-fuchsia-500/15 border-fuchsia-400/40 text-fuchsia-200',
     icon: Sparkles,
   },
   improvement: {
@@ -48,8 +53,7 @@ const CATEGORY_META: Record<
   },
   cloud: {
     label: 'Cloud & Audio',
-    badgeClass:
-      'bg-indigo-500/15 border-indigo-400/40 text-indigo-200',
+    badgeClass: 'bg-indigo-500/15 border-indigo-400/40 text-indigo-200',
     icon: Cloud,
   },
   developer: {
@@ -58,6 +62,8 @@ const CATEGORY_META: Record<
     icon: Shield,
   },
 };
+
+const NOTES_PER_PAGE = 5;
 
 export const PatchNotesPage: React.FC<PatchNotesPageProps> = ({
   patchNotes,
@@ -70,6 +76,7 @@ export const PatchNotesPage: React.FC<PatchNotesPageProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<
     'all' | PatchNoteCategory
   >('all');
+  const [page, setPage] = useState(1);
   const [copiedAll, setCopiedAll] = useState(false);
 
   // Developer composer state
@@ -84,9 +91,23 @@ export const PatchNotesPage: React.FC<PatchNotesPageProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    setPage(1);
+  }, [searchQuery, categoryFilter]);
+
+  const sortedNotes = useMemo(
+    () =>
+      [...patchNotes].sort((a, b) => {
+        const ta = Date.parse(a.releasedAt);
+        const tb = Date.parse(b.releasedAt);
+        return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
+      }),
+    [patchNotes]
+  );
+
   const filteredNotes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return patchNotes
+    return sortedNotes
       .map((note) => {
         const matchingChanges =
           categoryFilter === 'all'
@@ -121,22 +142,32 @@ export const PatchNotesPage: React.FC<PatchNotesPageProps> = ({
         };
       })
       .filter((n): n is PatchNoteEntry => n !== null);
-  }, [patchNotes, searchQuery, categoryFilter]);
+  }, [sortedNotes, searchQuery, categoryFilter]);
+
+  const totalPages = Math.max(
+    1,
+    Math.ceil(filteredNotes.length / NOTES_PER_PAGE)
+  );
+  const safePage = Math.min(page, totalPages);
+  const paginatedNotes = useMemo(() => {
+    const start = (safePage - 1) * NOTES_PER_PAGE;
+    return filteredNotes.slice(start, start + NOTES_PER_PAGE);
+  }, [filteredNotes, safePage]);
 
   const totalChangesCount = useMemo(
-    () => patchNotes.reduce((sum, n) => sum + n.changes.length, 0),
-    [patchNotes]
+    () => sortedNotes.reduce((sum, n) => sum + n.changes.length, 0),
+    [sortedNotes]
   );
 
-  const latestVersion = patchNotes[0]?.version || 'v1.8';
+  const latestVersion =
+    sortedNotes.find((n) => n.isBuiltIn)?.version ||
+    sortedNotes[0]?.version ||
+    LATEST_APP_VERSION;
 
   const handleCopyMarkdown = async () => {
-    const md = patchNotes
+    const md = sortedNotes
       .map((note) => {
-        const dateLabel = new Date(note.releasedAt).toLocaleDateString(
-          undefined,
-          { year: 'numeric', month: 'short', day: 'numeric' }
-        );
+        const dateLabel = formatPatchNoteDate(note.releasedAt);
         const lines = [
           `## ${note.version} — ${note.title} (${dateLabel})`,
           note.summary ? `${note.summary}` : '',
@@ -171,7 +202,7 @@ export const PatchNotesPage: React.FC<PatchNotesPageProps> = ({
       .filter((c) => c.text.length > 0);
 
     if (!version.trim() || !title.trim()) {
-      setError('Please enter both a version tag (e.g. v1.9) and a title.');
+      setError('Please enter both a version tag (e.g. v2.4) and a title.');
       return;
     }
     if (cleanChanges.length === 0) {
@@ -210,61 +241,61 @@ export const PatchNotesPage: React.FC<PatchNotesPageProps> = ({
   };
 
   return (
-    <section className="space-y-6">
+    <section className="space-y-5">
       {/* Cosmic Patch Notes Header */}
-      <div className="relative overflow-hidden rounded-3xl border border-violet-400/25 bg-gradient-to-br from-indigo-950/80 via-purple-950/65 to-slate-950/90 p-6 sm:p-8 shadow-2xl shadow-purple-950/50">
+      <div className="galaxy-glass relative overflow-hidden rounded-3xl border border-violet-400/25 p-5 shadow-2xl sm:p-7">
         <div className="pointer-events-none absolute -top-24 -right-24 h-64 w-64 rounded-full bg-fuchsia-500/15 blur-3xl" />
         <div className="pointer-events-none absolute -bottom-24 -left-24 h-64 w-64 rounded-full bg-cyan-500/15 blur-3xl" />
 
-        <div className="relative flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
+        <div className="relative flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div>
-            <div className="inline-flex items-center gap-2 rounded-full border border-fuchsia-400/35 bg-fuchsia-500/10 px-3 py-1 text-xs font-medium text-fuchsia-200 mb-3">
-              <FileText className="w-3.5 h-3.5 text-fuchsia-300" />
+            <div className="mb-2.5 inline-flex items-center gap-2 rounded-full border border-fuchsia-400/35 bg-fuchsia-500/10 px-3 py-1 text-xs font-medium text-fuchsia-200">
+              <FileText className="h-3.5 w-3.5 text-fuchsia-300" />
               <span>Cosmic Observatory Changelog</span>
-              <span className="px-2 py-0.5 rounded-full bg-fuchsia-400/25 text-white font-semibold">
+              <span className="rounded-full bg-fuchsia-400/25 px-2 py-0.5 font-semibold text-white">
                 Latest {latestVersion}
               </span>
             </div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+            <h1 className="font-heading text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
               Astral Radiance{' '}
               <span className="bg-gradient-to-r from-fuchsia-300 via-violet-300 to-cyan-300 bg-clip-text text-transparent">
                 Patch Notes
               </span>
             </h1>
-            <p className="mt-1.5 text-sm text-indigo-200/80 max-w-2xl">
-              Every feature, audio upgrade, cloud synchronization milestone, and
-              cosmic UI refinement added to Astral Radiance from launch to today.
+            <p className="mt-1 max-w-2xl text-xs text-indigo-200/80 sm:text-sm">
+              Complete UTC release timeline from launch (Nov 30, 2026) through{' '}
+              {latestVersion}.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="rounded-2xl border border-indigo-400/25 bg-indigo-950/60 px-3.5 py-2 text-center">
-              <div className="text-base font-bold text-white">
-                {patchNotes.length}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="rounded-2xl border border-indigo-400/25 bg-indigo-950/60 px-3 py-1.5 text-center">
+              <div className="text-sm font-bold text-white sm:text-base">
+                {sortedNotes.length}
               </div>
-              <div className="text-[11px] text-indigo-300/80">Releases</div>
+              <div className="text-[10px] text-indigo-300/80">Entries</div>
             </div>
-            <div className="rounded-2xl border border-indigo-400/25 bg-indigo-950/60 px-3.5 py-2 text-center">
-              <div className="text-base font-bold text-cyan-200">
+            <div className="rounded-2xl border border-indigo-400/25 bg-indigo-950/60 px-3 py-1.5 text-center">
+              <div className="text-sm font-bold text-cyan-200 sm:text-base">
                 {totalChangesCount}
               </div>
-              <div className="text-[11px] text-indigo-300/80">Updates Logged</div>
+              <div className="text-[10px] text-indigo-300/80">Changes</div>
             </div>
 
             <button
               type="button"
               onClick={handleCopyMarkdown}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-400/35 bg-indigo-950/70 hover:bg-indigo-900/70 px-3.5 py-2.5 text-xs font-semibold text-indigo-100 transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-400/35 bg-indigo-950/70 px-3.5 py-2 text-xs font-semibold text-indigo-100 transition hover:bg-indigo-900/70"
               title="Copy full patch notes as Markdown"
             >
               {copiedAll ? (
                 <>
-                  <Check className="w-3.5 h-3.5 text-emerald-300" />
+                  <Check className="h-3.5 w-3.5 text-emerald-300" />
                   <span className="text-emerald-200">Copied!</span>
                 </>
               ) : (
                 <>
-                  <Copy className="w-3.5 h-3.5 text-cyan-300" />
+                  <Copy className="h-3.5 w-3.5 text-cyan-300" />
                   <span>Copy Notes</span>
                 </>
               )}
@@ -274,22 +305,22 @@ export const PatchNotesPage: React.FC<PatchNotesPageProps> = ({
               <button
                 type="button"
                 onClick={() => setComposerOpen((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-fuchsia-600 hover:from-amber-400 hover:to-fuchsia-500 px-4 py-2.5 text-xs font-semibold text-white shadow-lg shadow-amber-900/30 transition cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-fuchsia-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg shadow-amber-900/30 transition hover:from-amber-400 hover:to-fuchsia-500"
               >
-                <Plus className="w-4 h-4" />
-                <span>{composerOpen ? 'Close Publisher' : 'Publish Patch Note'}</span>
+                <Plus className="h-4 w-4" />
+                <span>{composerOpen ? 'Close' : 'Publish Note'}</span>
               </button>
             )}
           </div>
         </div>
 
         {/* Search & Category Filter Bar */}
-        <div className="relative mt-6 pt-5 border-t border-indigo-400/20 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="relative mt-4 flex flex-col justify-between gap-2.5 border-t border-indigo-400/20 pt-4 sm:flex-row sm:items-center">
+          <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
-                ['all', 'All Updates'],
-                ['feature', 'New Features'],
+                ['all', 'All'],
+                ['feature', 'Features'],
                 ['improvement', 'Improvements'],
                 ['cloud', 'Cloud & Audio'],
                 ['developer', 'Developer'],
@@ -299,10 +330,10 @@ export const PatchNotesPage: React.FC<PatchNotesPageProps> = ({
                 key={key}
                 type="button"
                 onClick={() => setCategoryFilter(key)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer ${
+                className={`rounded-xl px-2.5 py-1.5 text-xs font-medium transition ${
                   categoryFilter === key
                     ? 'bg-gradient-to-r from-purple-600 to-cyan-600 text-white shadow-md shadow-purple-900/40'
-                    : 'bg-indigo-950/60 border border-indigo-400/20 text-indigo-200/80 hover:text-white hover:border-indigo-400/45'
+                    : 'border border-indigo-400/20 bg-indigo-950/60 text-indigo-200/80 hover:border-indigo-400/45 hover:text-white'
                 }`}
               >
                 {label}
@@ -310,22 +341,22 @@ export const PatchNotesPage: React.FC<PatchNotesPageProps> = ({
             ))}
           </div>
 
-          <div className="relative w-full sm:w-72">
-            <Search className="w-3.5 h-3.5 text-indigo-300/70 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <div className="relative w-full sm:w-64">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-indigo-300/70" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search versions or features..."
-              className="w-full rounded-xl bg-slate-950/75 border border-indigo-400/30 pl-8 pr-8 py-1.5 text-xs text-white placeholder-indigo-300/45 focus:outline-none focus:border-cyan-400"
+              className="w-full rounded-xl border border-indigo-400/30 bg-slate-950/75 py-1.5 pl-8 pr-8 text-base text-white placeholder-indigo-300/45 focus:border-cyan-400 focus:outline-none sm:text-xs"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-indigo-300/70 hover:text-white cursor-pointer"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-indigo-300/70 hover:text-white"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="h-3.5 w-3.5" />
               </button>
             )}
           </div>
@@ -336,19 +367,19 @@ export const PatchNotesPage: React.FC<PatchNotesPageProps> = ({
       {isDeveloper && composerOpen && (
         <form
           onSubmit={handlePublish}
-          className="rounded-3xl border border-amber-400/35 bg-gradient-to-br from-amber-950/35 via-indigo-950/80 to-slate-950/90 p-6 space-y-4 shadow-xl"
+          className="space-y-4 rounded-3xl border border-amber-400/35 bg-gradient-to-br from-amber-950/35 via-indigo-950/80 to-slate-950/90 p-5 shadow-xl sm:p-6"
         >
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-amber-200 font-semibold text-sm">
-              <Shield className="w-4 h-4 text-amber-300" />
+            <div className="flex items-center gap-2 text-sm font-semibold text-amber-200">
+              <Shield className="h-4 w-4 text-amber-300" />
               <span>Publish Live Patch Note (Synced to Backend)</span>
             </div>
             <button
               type="button"
               onClick={() => setComposerOpen(false)}
-              className="text-indigo-300/70 hover:text-white cursor-pointer"
+              className="text-indigo-300/70 hover:text-white"
             >
-              <X className="w-4 h-4" />
+              <X className="h-4 w-4" />
             </button>
           </div>
 
@@ -358,21 +389,21 @@ export const PatchNotesPage: React.FC<PatchNotesPageProps> = ({
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
-              <label className="block text-xs font-medium text-indigo-200 mb-1">
+              <label className="mb-1 block text-xs font-medium text-indigo-200">
                 Version *
               </label>
               <input
                 type="text"
                 value={version}
                 onChange={(e) => setVersion(e.target.value)}
-                placeholder="e.g. v1.9"
-                className="w-full rounded-xl bg-slate-950/80 border border-indigo-400/30 px-3 py-2 text-sm text-white placeholder-indigo-300/40 focus:outline-none focus:border-amber-400"
+                placeholder="e.g. v2.4 or (Dev Note)"
+                className="w-full rounded-xl border border-indigo-400/30 bg-slate-950/80 px-3 py-2 text-base text-white placeholder-indigo-300/40 focus:border-amber-400 focus:outline-none sm:text-sm"
               />
             </div>
             <div className="sm:col-span-2">
-              <label className="block text-xs font-medium text-indigo-200 mb-1">
+              <label className="mb-1 block text-xs font-medium text-indigo-200">
                 Release Title *
               </label>
               <input
@@ -380,14 +411,14 @@ export const PatchNotesPage: React.FC<PatchNotesPageProps> = ({
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="e.g. Nebula Visualizer Presets & Custom Profiles"
-                className="w-full rounded-xl bg-slate-950/80 border border-indigo-400/30 px-3 py-2 text-sm text-white placeholder-indigo-300/40 focus:outline-none focus:border-amber-400"
+                className="w-full rounded-xl border border-indigo-400/30 bg-slate-950/80 px-3 py-2 text-base text-white placeholder-indigo-300/40 focus:border-amber-400 focus:outline-none sm:text-sm"
               />
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label className="block text-xs font-medium text-indigo-200 mb-1">
+              <label className="mb-1 block text-xs font-medium text-indigo-200">
                 Summary
               </label>
               <input
@@ -395,11 +426,11 @@ export const PatchNotesPage: React.FC<PatchNotesPageProps> = ({
                 value={summary}
                 onChange={(e) => setSummary(e.target.value)}
                 placeholder="Short overview of what changed in this release..."
-                className="w-full rounded-xl bg-slate-950/80 border border-indigo-400/30 px-3 py-2 text-sm text-white placeholder-indigo-300/40 focus:outline-none focus:border-amber-400"
+                className="w-full rounded-xl border border-indigo-400/30 bg-slate-950/80 px-3 py-2 text-base text-white placeholder-indigo-300/40 focus:border-amber-400 focus:outline-none sm:text-sm"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-indigo-200 mb-1">
+              <label className="mb-1 block text-xs font-medium text-indigo-200">
                 Highlight Badges (comma-separated)
               </label>
               <input
@@ -407,7 +438,7 @@ export const PatchNotesPage: React.FC<PatchNotesPageProps> = ({
                 value={highlightsInput}
                 onChange={(e) => setHighlightsInput(e.target.value)}
                 placeholder="e.g. Visualizer, Profiles, Performance"
-                className="w-full rounded-xl bg-slate-950/80 border border-indigo-400/30 px-3 py-2 text-sm text-white placeholder-indigo-300/40 focus:outline-none focus:border-amber-400"
+                className="w-full rounded-xl border border-indigo-400/30 bg-slate-950/80 px-3 py-2 text-base text-white placeholder-indigo-300/40 focus:border-amber-400 focus:outline-none sm:text-sm"
               />
             </div>
           </div>
@@ -420,14 +451,14 @@ export const PatchNotesPage: React.FC<PatchNotesPageProps> = ({
               <button
                 type="button"
                 onClick={handleAddChangeRow}
-                className="inline-flex items-center gap-1 text-xs text-cyan-300 hover:text-cyan-200 cursor-pointer"
+                className="inline-flex items-center gap-1 text-xs text-cyan-300 hover:text-cyan-200"
               >
-                <Plus className="w-3.5 h-3.5" />
+                <Plus className="h-3.5 w-3.5" />
                 <span>Add Bullet</span>
               </button>
             </div>
             {draftChanges.map((item, idx) => (
-              <div key={idx} className="flex items-center gap-2">
+              <div key={idx} className="flex flex-col gap-2 sm:flex-row sm:items-center">
                 <select
                   value={item.category}
                   onChange={(e) =>
@@ -442,39 +473,41 @@ export const PatchNotesPage: React.FC<PatchNotesPageProps> = ({
                       )
                     )
                   }
-                  className="rounded-xl bg-slate-950/90 border border-indigo-400/30 px-2.5 py-2 text-xs text-indigo-100 focus:outline-none focus:border-amber-400"
+                  className="rounded-xl border border-indigo-400/30 bg-slate-950/90 px-2.5 py-2 text-xs text-indigo-100 focus:border-amber-400 focus:outline-none"
                 >
                   <option value="feature">New Feature</option>
                   <option value="improvement">Improvement</option>
-                  <option value="cloud">Cloud & Audio</option>
+                  <option value="cloud">Cloud &amp; Audio</option>
                   <option value="developer">Developer</option>
                 </select>
-                <input
-                  type="text"
-                  value={item.text}
-                  onChange={(e) =>
-                    setDraftChanges((prev) =>
-                      prev.map((row, i) =>
-                        i === idx ? { ...row, text: e.target.value } : row
-                      )
-                    )
-                  }
-                  placeholder="Describe what was added or improved..."
-                  className="flex-1 rounded-xl bg-slate-950/80 border border-indigo-400/30 px-3 py-2 text-xs text-white placeholder-indigo-300/40 focus:outline-none focus:border-amber-400"
-                />
-                {draftChanges.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() =>
+                <div className="flex flex-1 items-center gap-2">
+                  <input
+                    type="text"
+                    value={item.text}
+                    onChange={(e) =>
                       setDraftChanges((prev) =>
-                        prev.filter((_, i) => i !== idx)
+                        prev.map((row, i) =>
+                          i === idx ? { ...row, text: e.target.value } : row
+                        )
                       )
                     }
-                    className="p-2 rounded-xl text-rose-300/80 hover:text-rose-200 hover:bg-rose-500/15 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
+                    placeholder="Describe what was added or improved..."
+                    className="flex-1 rounded-xl border border-indigo-400/30 bg-slate-950/80 px-3 py-2 text-base text-white placeholder-indigo-300/40 focus:border-amber-400 focus:outline-none sm:text-xs"
+                  />
+                  {draftChanges.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraftChanges((prev) =>
+                          prev.filter((_, i) => i !== idx)
+                        )
+                      }
+                      className="rounded-xl p-2 text-rose-300/80 hover:bg-rose-500/15 hover:text-rose-200"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>
@@ -483,14 +516,14 @@ export const PatchNotesPage: React.FC<PatchNotesPageProps> = ({
             <button
               type="button"
               onClick={() => setComposerOpen(false)}
-              className="px-4 py-2 rounded-xl border border-indigo-400/30 text-xs text-indigo-200 hover:text-white cursor-pointer"
+              className="rounded-xl border border-indigo-400/30 px-4 py-2 text-xs text-indigo-200 hover:text-white"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="px-5 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-fuchsia-600 text-xs font-semibold text-white shadow-lg disabled:opacity-50 cursor-pointer"
+              className="rounded-xl bg-gradient-to-r from-amber-500 to-fuchsia-600 px-5 py-2 text-xs font-semibold text-white shadow-lg disabled:opacity-50"
             >
               {submitting ? 'Publishing...' : 'Publish Release Note'}
             </button>
@@ -499,72 +532,69 @@ export const PatchNotesPage: React.FC<PatchNotesPageProps> = ({
       )}
 
       {/* Timeline of Releases */}
-      {filteredNotes.length === 0 ? (
+      {paginatedNotes.length === 0 ? (
         <div className="rounded-3xl border border-indigo-400/20 bg-indigo-950/35 p-10 text-center text-sm text-indigo-200/75">
           No patch notes match your current filter.
         </div>
       ) : (
-        <div className="relative space-y-5 before:hidden sm:before:block before:absolute before:left-[23px] before:top-6 before:bottom-6 before:w-px before:bg-gradient-to-b before:from-fuchsia-400/50 before:via-indigo-400/30 before:to-transparent">
-          {filteredNotes.map((note, idx) => {
-            const formattedDate = new Date(note.releasedAt).toLocaleDateString(
-              undefined,
-              {
-                year: 'numeric',
-                month: 'short',
-                day: 'numeric',
-              }
-            );
-            const isLatest = idx === 0 && categoryFilter === 'all' && !searchQuery;
+        <div className="relative space-y-4 before:hidden sm:before:absolute sm:before:bottom-6 sm:before:left-[23px] sm:before:top-6 sm:before:block sm:before:w-px sm:before:bg-gradient-to-b sm:before:from-fuchsia-400/50 sm:before:via-indigo-400/30 sm:before:to-transparent">
+          {paginatedNotes.map((note, idx) => {
+            const globalIndex = (safePage - 1) * NOTES_PER_PAGE + idx;
+            const formattedDate = formatPatchNoteDate(note.releasedAt);
+            const isLatest =
+              globalIndex === 0 && categoryFilter === 'all' && !searchQuery;
 
             return (
-              <article
-                key={note.id}
-                className="relative sm:pl-14 group"
-              >
+              <article key={note.id} className="group relative sm:pl-14">
                 {/* Timeline node */}
                 <div
-                  className={`hidden sm:flex absolute left-2.5 top-6 w-6 h-6 rounded-full items-center justify-center border ${
+                  className={`absolute left-2.5 top-6 hidden h-6 w-6 items-center justify-center rounded-full border sm:flex ${
                     isLatest
-                      ? 'bg-fuchsia-500/30 border-fuchsia-300 shadow-lg shadow-fuchsia-500/40'
-                      : 'bg-indigo-950 border-indigo-400/45'
+                      ? 'border-fuchsia-300 bg-fuchsia-500/30 shadow-lg shadow-fuchsia-500/40'
+                      : 'border-indigo-400/45 bg-indigo-950'
                   }`}
                 >
                   <span
-                    className={`w-2 h-2 rounded-full ${
-                      isLatest ? 'bg-fuchsia-200 animate-pulse' : 'bg-cyan-300/80'
+                    className={`h-2 w-2 rounded-full ${
+                      isLatest ? 'animate-pulse bg-fuchsia-200' : 'bg-cyan-300/80'
                     }`}
                   />
                 </div>
 
                 <div
-                  className={`rounded-3xl border p-5 sm:p-6 transition ${
+                  className={`galaxy-card rounded-3xl border p-4 transition sm:p-6 ${
                     isLatest
-                      ? 'border-fuchsia-400/40 bg-gradient-to-br from-indigo-950/85 via-purple-950/60 to-slate-950/90 shadow-xl shadow-purple-950/40'
-                      : 'border-indigo-400/20 bg-slate-950/75 hover:border-indigo-400/35'
+                      ? 'border-fuchsia-400/45 shadow-xl shadow-purple-950/40'
+                      : 'border-indigo-400/20 hover:border-indigo-400/35'
                   }`}
                 >
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="space-y-1.5">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg bg-gradient-to-r from-purple-600/80 to-cyan-600/80 text-white text-xs font-bold tracking-wide">
+                        <span className="inline-flex items-center rounded-lg bg-gradient-to-r from-purple-600/85 to-cyan-600/85 px-2.5 py-0.5 text-xs font-bold tracking-wide text-white">
                           {note.version}
                         </span>
                         {isLatest && (
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[11px] font-medium">
+                          <span className="rounded-full border border-emerald-400/40 bg-emerald-500/20 px-2 py-0.5 text-[11px] font-medium text-emerald-200">
                             Latest Release
                           </span>
                         )}
-                        <span className="text-xs text-indigo-300/75">
+                        {!note.isBuiltIn && (
+                          <span className="rounded-full border border-amber-400/35 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                            Live Dev Note
+                          </span>
+                        )}
+                        <span className="text-xs text-indigo-200/85">
                           {formattedDate} · by {note.authorUsername}
                         </span>
                       </div>
 
-                      <h2 className="text-lg sm:text-xl font-bold text-white">
+                      <h2 className="font-heading text-base font-bold text-white sm:text-xl">
                         {note.title}
                       </h2>
 
                       {note.summary && (
-                        <p className="text-xs sm:text-sm text-indigo-200/80 leading-relaxed">
+                        <p className="text-xs leading-relaxed text-indigo-200/80 sm:text-sm">
                           {note.summary}
                         </p>
                       )}
@@ -574,21 +604,21 @@ export const PatchNotesPage: React.FC<PatchNotesPageProps> = ({
                       <button
                         type="button"
                         onClick={() => onDeletePatchNote(note.id)}
-                        className="inline-flex items-center gap-1 rounded-xl border border-rose-400/35 bg-rose-950/40 hover:bg-rose-900/50 px-2.5 py-1.5 text-xs text-rose-200 transition cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded-xl border border-rose-400/35 bg-rose-950/40 px-2.5 py-1.5 text-xs text-rose-200 transition hover:bg-rose-900/50"
                         title="Delete custom patch note"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="h-3.5 w-3.5" />
                         <span>Delete</span>
                       </button>
                     )}
                   </div>
 
                   {note.highlights.length > 0 && (
-                    <div className="mt-3.5 flex flex-wrap gap-1.5">
+                    <div className="mt-3 flex flex-wrap gap-1.5">
                       {note.highlights.map((hl) => (
                         <span
                           key={hl}
-                          className="px-2.5 py-0.5 rounded-full bg-indigo-500/15 border border-indigo-400/25 text-[11px] font-medium text-cyan-200"
+                          className="rounded-full border border-indigo-400/25 bg-indigo-500/15 px-2.5 py-0.5 text-[11px] font-medium text-cyan-200"
                         >
                           ✦ {hl}
                         </span>
@@ -596,7 +626,7 @@ export const PatchNotesPage: React.FC<PatchNotesPageProps> = ({
                     </div>
                   )}
 
-                  <ul className="mt-4 space-y-2.5 border-t border-indigo-400/15 pt-4">
+                  <ul className="mt-3.5 space-y-2 border-t border-indigo-400/15 pt-3.5">
                     {note.changes.map((change, cIdx) => {
                       const meta =
                         CATEGORY_META[change.category] || CATEGORY_META.feature;
@@ -604,12 +634,12 @@ export const PatchNotesPage: React.FC<PatchNotesPageProps> = ({
                       return (
                         <li
                           key={cIdx}
-                          className="flex items-start gap-2.5 text-xs sm:text-sm text-indigo-100/90 leading-relaxed"
+                          className="flex flex-col items-start gap-1.5 text-xs leading-relaxed text-indigo-100/90 sm:flex-row sm:items-start sm:gap-2.5 sm:text-sm"
                         >
                           <span
-                            className={`mt-0.5 shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-semibold uppercase tracking-wide ${meta.badgeClass}`}
+                            className={`mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${meta.badgeClass}`}
                           >
-                            <Icon className="w-3 h-3" />
+                            <Icon className="h-3 w-3" />
                             <span>{meta.label}</span>
                           </span>
                           <span>{change.text}</span>
@@ -621,6 +651,46 @@ export const PatchNotesPage: React.FC<PatchNotesPageProps> = ({
               </article>
             );
           })}
+        </div>
+      )}
+
+      {/* Compact Patch Notes Pagination Bar */}
+      {totalPages > 1 && (
+        <div className="flex flex-wrap items-center justify-center gap-1.5 pt-2">
+          <button
+            type="button"
+            disabled={safePage <= 1}
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            className="inline-flex items-center gap-1 rounded-xl border border-purple-400/25 bg-[#120d31]/85 px-3 py-1.5 text-xs font-semibold text-purple-100 hover:border-sky-400/50 disabled:opacity-40"
+          >
+            <ChevronLeft className="h-3.5 w-3.5" />
+            <span>Newer</span>
+          </button>
+
+          {Array.from({ length: totalPages }, (_, i) => i + 1).map((num) => (
+            <button
+              key={num}
+              type="button"
+              onClick={() => setPage(num)}
+              className={`h-8 min-w-8 rounded-xl border px-2.5 text-xs font-bold transition ${
+                safePage === num
+                  ? 'border-sky-400/65 bg-gradient-to-r from-purple-600 to-cyan-600 text-white shadow'
+                  : 'border-purple-400/20 bg-[#0c0824]/85 text-purple-200 hover:border-purple-300/45 hover:text-white'
+              }`}
+            >
+              {num}
+            </button>
+          ))}
+
+          <button
+            type="button"
+            disabled={safePage >= totalPages}
+            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            className="inline-flex items-center gap-1 rounded-xl border border-purple-400/25 bg-[#120d31]/85 px-3 py-1.5 text-xs font-semibold text-purple-100 hover:border-sky-400/50 disabled:opacity-40"
+          >
+            <span>Older</span>
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
     </section>

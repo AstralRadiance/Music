@@ -947,10 +947,10 @@ test('Astral Radiance Music API — accounts, uploads, cover art, edit permissio
     '../src/data/patchNotesHistory.ts'
   );
   assert.ok(
-    Array.isArray(BUILT_IN_PATCH_NOTES) && BUILT_IN_PATCH_NOTES.length >= 13,
-    'Should include built-in release history v1.0 through v2.2'
+    Array.isArray(BUILT_IN_PATCH_NOTES) && BUILT_IN_PATCH_NOTES.length >= 14,
+    'Should include built-in release history v1.0 through v2.3'
   );
-  assert.equal(BUILT_IN_PATCH_NOTES[0].version, 'v2.2');
+  assert.equal(BUILT_IN_PATCH_NOTES[0].version, 'v2.3');
 
   const initPatchRes = await fetch(`${baseUrl}/api/patch-notes`);
   assert.equal(initPatchRes.status, 200);
@@ -1690,5 +1690,93 @@ test('Astral Radiance Music API — accounts, uploads, cover art, edit permissio
     orderedDj[0].id,
     'match-9a',
     'Harmonic DJ Flow prioritizes adjacent Camelot key (8A -> 9A) and matching BPM over clashing key/tempo'
+  );
+
+  // ================= v2.3 VERIFICATION: FIREFLY THEME, PATCH NOTE DATES & CHRONOLOGICAL SORT, OBSERVATORY DEFAULT & BIO PAGINATION =================
+  const {
+    SANCTUARY_THEMES,
+    getSanctuaryPalette,
+  } = await import('../src/utils/sanctuaryTheme.ts');
+  const fireflyTheme = SANCTUARY_THEMES.find(
+    (th) => th.id === 'firefly-starlight'
+  );
+  assert.ok(fireflyTheme, 'Firefly (HSR) Sanctuary Theme must be registered');
+  assert.ok(
+    fireflyTheme.name.toLowerCase().includes('firefly'),
+    'Firefly theme name should reference Firefly'
+  );
+  assert.deepEqual(
+    getSanctuaryPalette('firefly-starlight').swatches,
+    ['#2dd4bf', '#fbbf24', '#f8fafc'],
+    'Firefly palette swatches should include seafoam-teal, solar amber-gold, and silver-pearl'
+  );
+
+  const {
+    BUILT_IN_PATCH_NOTES: v23PatchNotes,
+    LATEST_APP_VERSION,
+    mergeAndSortPatchNotes,
+    formatPatchNoteDate,
+  } = await import('../src/data/patchNotesHistory.ts');
+  assert.equal(LATEST_APP_VERSION, 'v2.3');
+  assert.equal(v23PatchNotes[0].version, 'v2.3');
+
+  // Every built-in note must be ordered strictly newest -> oldest and have real Nov 30 - Dec 3, 2026 UTC dates
+  for (let i = 0; i < v23PatchNotes.length; i++) {
+    const ts = Date.parse(v23PatchNotes[i].releasedAt);
+    assert.ok(Number.isFinite(ts), 'Valid ISO timestamp on built-in patch note');
+    assert.ok(
+      ts >= Date.parse('2026-11-30T00:00:00.000Z'),
+      `${v23PatchNotes[i].version} must not predate Nov 30, 2026 launch`
+    );
+    if (i > 0) {
+      const prevTs = Date.parse(v23PatchNotes[i - 1].releasedAt);
+      assert.ok(
+        prevTs > ts,
+        `Expected ${v23PatchNotes[i - 1].version} to be newer than ${v23PatchNotes[i].version}`
+      );
+    }
+  }
+
+  // Custom DB dev note interleaves chronologically rather than pinning above newer releases
+  const midReleaseCustomNote = {
+    id: 'custom-dev-note-dec2',
+    version: '(Dev Note)',
+    title: 'Mid-day note',
+    summary: '',
+    highlights: [],
+    changes: [{ category: 'developer', text: 'Checking crossfade' }],
+    authorUsername: 'Developer',
+    releasedAt: '2026-12-02T23:03:00.950Z',
+  };
+  const mergedTimeline = mergeAndSortPatchNotes([midReleaseCustomNote]);
+  assert.equal(mergedTimeline[0].version, 'v2.3');
+  assert.equal(mergedTimeline[1].version, 'v2.2');
+  assert.equal(mergedTimeline[2].id, 'custom-dev-note-dec2');
+  assert.equal(mergedTimeline[3].version, 'v2.1');
+  assert.ok(
+    formatPatchNoteDate('2026-12-02T23:55:20.000Z').includes('Dec 2, 2026') &&
+      formatPatchNoteDate('2026-12-02T23:55:20.000Z').includes('23:55 UTC')
+  );
+
+  // Verify ObservatoryModal defaults showLyrics to false and StargazerProfileModal paginates uploads
+  const observatorySrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/ObservatoryModal.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    observatorySrc.includes('useState(false)') &&
+      !observatorySrc.includes('const [showLyrics, setShowLyrics] = useState(true)'),
+    'ObservatoryModal must default showLyrics to false'
+  );
+
+  const profileModalSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/StargazerProfileModal.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    profileModalSrc.includes('UPLOADS_PER_PAGE') &&
+      profileModalSrc.includes('totalUploadPages') &&
+      profileModalSrc.includes('setUploadsPage'),
+    'StargazerProfileModal must paginate Uploaded Songs'
   );
 });

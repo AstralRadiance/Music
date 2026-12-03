@@ -22,6 +22,7 @@ import {
 } from '../types';
 import { formatRelativeDate } from '../utils/galaxyArt';
 import { UserAvatar } from './UserAvatar';
+import { CompactTrackPicker } from './CompactTrackPicker';
 
 interface MusicRequestsPageProps {
   requests: MusicRequest[];
@@ -480,18 +481,15 @@ export const MusicRequestsPage: React.FC<MusicRequestsPageProps> = ({
 
                   {linkingRequestId === req.id ? (
                     <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-sky-400/30 bg-[#0c0824] p-2.5">
-                      <select
+                      <CompactTrackPicker
+                        tracks={tracks}
                         value={selectedLinkTrackId}
-                        onChange={(e) => setSelectedLinkTrackId(e.target.value)}
-                        className="min-w-[160px] flex-1 rounded-lg border border-purple-400/25 bg-[#120d31] px-2.5 py-1.5 text-xs text-white focus:outline-none"
-                      >
-                        <option value="">(Optional) Link existing track...</option>
-                        {tracks.map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.title} — {t.artist}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={setSelectedLinkTrackId}
+                        placeholder="(Optional) Link existing track..."
+                        emptyOptionLabel="Mark added without linking track"
+                        ariaLabel="Link existing catalog track"
+                        className="min-w-[190px] flex-1"
+                      />
                       <button
                         type="button"
                         onClick={async () => {

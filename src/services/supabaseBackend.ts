@@ -34,7 +34,10 @@ import {
   User,
   VoteValue,
 } from '../types';
-import { BUILT_IN_PATCH_NOTES } from '../data/patchNotesHistory';
+import {
+  BUILT_IN_PATCH_NOTES,
+  mergeAndSortPatchNotes,
+} from '../data/patchNotesHistory';
 import { generateRandomHex } from '../config/security';
 import {
   normalizeEditorUsernames,
@@ -1183,7 +1186,7 @@ export class SupabaseBackend implements MusicBackend {
     const custom = Array.isArray(data)
       ? data.map((row) => this.mapPatchNoteRow(row as Record<string, unknown>))
       : [];
-    return [...custom, ...BUILT_IN_PATCH_NOTES];
+    return mergeAndSortPatchNotes(custom);
   }
 
   async createPatchNote(
