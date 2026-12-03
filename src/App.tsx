@@ -237,11 +237,16 @@ export const App: React.FC = () => {
     asDevMode: boolean;
   } | null>(null);
 
-  // Developer Mode state (kept in sessionStorage only while tab is open)
-  const [devPasscode, setDevPasscode] = useState<string | null>(() =>
-    sessionStorage.getItem('astral_dev_passcode_session')
-  );
-  const isDevMode = Boolean(devPasscode);
+  // Account-dependent Developer Mode state (saved on currentUser.isDeveloper across devices)
+  const [devPasscode, setDevPasscode] = useState<string | null>(() => {
+    try {
+      sessionStorage.removeItem('astral_dev_passcode_session');
+    } catch {
+      // ignore
+    }
+    return null;
+  });
+  const isDevMode = Boolean(currentUser?.isDeveloper);
   const [registeredUsers, setRegisteredUsers] = useState<User[]>([]);
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [storageStats, setStorageStats] = useState<BackendStorageStats | null>(null);
@@ -1208,9 +1213,79 @@ export const App: React.FC = () => {
     if (!backend) return;
     await backend.logout();
     setCurrentUser(null);
+    setDevPasscode(null);
+    setRegisteredUsers([]);
+    setStorageStats(null);
     if (activeTab === 'my-uploads') setActiveTab('discover');
     await refreshAllData(backend);
     pushToast('Signed out.');
+  };
+
+  const handleChangePassword = async (
+    currentPassword: string,
+    newPassword: string
+  ) => {
+    if (!backend || !currentUser) {
+      throw new Error('Please sign in to change your password.');
+    }
+    await backend.changePassword(currentPassword, newPassword);
+    pushToast(`Password updated for @${currentUser.username}!`);
+  };
+
+  const handleDeleteOwnAccount = async () => {
+    if (!backend || !currentUser) {
+      throw new Error('Please sign in to delete your account.');
+    }
+    const deletedUsername = currentUser.username;
+    await backend.deleteOwnAccount();
+    setCurrentUser(null);
+    setDevPasscode(null);
+    setRegisteredUsers([]);
+    setStorageStats(null);
+    setActiveProfileUsername(null);
+    if (
+      uploaderFilter &&
+      uploaderFilter.toLowerCase() === deletedUsername.toLowerCase()
+    ) {
+      setUploaderFilter(null);
+    }
+    if (activeTab === 'my-uploads') {
+      setActiveTab('discover');
+    }
+
+    const [nextTracks, nextPlaylists, nextPosts, nextRequests, nextProfiles, nextAvatars] =
+      await Promise.all([
+        backend.listTracks(),
+        backend.listPlaylists(),
+        backend.listCommunityPosts(),
+        backend.listMusicRequests(),
+        backend.listPublicUserProfiles(),
+        backend.listUserAvatars(),
+      ]);
+
+    setTracks(nextTracks);
+    setPlaylists(nextPlaylists);
+    setPosts(nextPosts);
+    setRequests(nextRequests);
+    setPublicProfiles(nextProfiles);
+    setUserAvatars(nextAvatars);
+
+    const remainingIds = new Set(nextTracks.map((t) => t.id));
+    setSelectedTrackIds((prev) => {
+      const filtered = new Set<string>();
+      prev.forEach((id) => {
+        if (remainingIds.has(id)) filtered.add(id);
+      });
+      return filtered;
+    });
+    setQueueIds((prev) => prev.filter((id) => remainingIds.has(id)));
+    if (currentTrackId && !remainingIds.has(currentTrackId)) {
+      const fallback = nextTracks[0] || null;
+      setCurrentTrackId(fallback ? fallback.id : null);
+      if (!fallback) setIsPlaying(false);
+    }
+
+    pushToast(`Account @${deletedUsername} has been permanently deleted.`);
   };
 
   const handleSaveProfilePicture = async (input: UpdateProfilePictureInput) => {
@@ -1414,9 +1489,12 @@ export const App: React.FC = () => {
   };
 
   const handleDeleteAsDeveloper = async (trackId: string) => {
-    if (!backend || !devPasscode) return;
+    if (!backend || !isDevMode) return;
     try {
-      await backend.deleteTrack(trackId, { devPasscode });
+      await backend.deleteTrack(
+        trackId,
+        devPasscode ? { devPasscode } : undefined
+      );
       const [nextTracks, nextPlaylists] = await Promise.all([
         backend.listTracks(),
         backend.listPlaylists(),
@@ -1430,7 +1508,7 @@ export const App: React.FC = () => {
   };
 
   const handleToggleGlobalStreamExclusionAsDev = async (targetTrack: Track) => {
-    if (!backend || !devPasscode) return;
+    if (!backend || !isDevMode) return;
     const nextExclude = !targetTrack.excludeFromGlobalStream;
     try {
       const updated = await backend.updateTrack(
@@ -1442,7 +1520,7 @@ export const App: React.FC = () => {
           description: targetTrack.description,
           excludeFromGlobalStream: nextExclude,
         },
-        { devPasscode }
+        devPasscode ? { devPasscode } : undefined
       );
       setTracks((prev) =>
         prev.map((t) => (t.id === targetTrack.id ? updated : t))
@@ -1468,12 +1546,16 @@ export const App: React.FC = () => {
   };
 
   const handleDeleteUserAsDeveloper = async (targetUser: User) => {
-    if (!backend || !devPasscode) return;
+    if (!backend || !isDevMode) return;
     try {
-      await backend.deleteRegisteredUser(targetUser.id, devPasscode);
+      await backend.deleteRegisteredUser(
+        targetUser.id,
+        devPasscode || undefined
+      );
 
       if (currentUser?.id === targetUser.id) {
         setCurrentUser(null);
+        setDevPasscode(null);
         if (activeTab === 'my-uploads') {
           setActiveTab('discover');
         }
@@ -1524,11 +1606,11 @@ export const App: React.FC = () => {
     }
   };
 
-  // Developer Mode unlock / lock / registered users list
+  // Developer Mode unlock / lock / registered users list (saved on user account across devices)
   const handleRefreshRegisteredUsers = useCallback(
     async (overridePasscode?: string) => {
-      const code = overridePasscode ?? devPasscode;
-      if (!backend || !code) return;
+      const code = overridePasscode ?? devPasscode ?? undefined;
+      if (!backend || (!isDevMode && !code)) return;
       setLoadingUsers(true);
       try {
         const list = await backend.listRegisteredUsers(code);
@@ -1539,13 +1621,13 @@ export const App: React.FC = () => {
         setLoadingUsers(false);
       }
     },
-    [backend, devPasscode]
+    [backend, devPasscode, isDevMode]
   );
 
   const handleRefreshStorageStats = useCallback(
     async (overridePasscode?: string) => {
-      const code = overridePasscode ?? devPasscode;
-      if (!backend || !code) return;
+      const code = overridePasscode ?? devPasscode ?? undefined;
+      if (!backend || (!isDevMode && !code)) return;
       setLoadingStorageStats(true);
       try {
         const stats = await backend.getStorageStats(code);
@@ -1556,29 +1638,56 @@ export const App: React.FC = () => {
         setLoadingStorageStats(false);
       }
     },
-    [backend, devPasscode]
+    [backend, devPasscode, isDevMode]
   );
 
   const handleUnlockDevMode = async (passcode: string): Promise<boolean> => {
-    const ok = await verifyDeveloperPasscode(passcode);
-    if (ok) {
-      const trimmed = passcode.trim();
-      setDevPasscode(trimmed);
-      sessionStorage.setItem('astral_dev_passcode_session', trimmed);
-      handleRefreshRegisteredUsers(trimmed).catch(() => {});
-      handleRefreshStorageStats(trimmed).catch(() => {});
-      pushToast('Developer Moderation Mode unlocked!');
-      return true;
+    if (!backend || !currentUser) {
+      pushToast(
+        'Please sign in to your account first so Developer Mode saves across your devices.',
+        'error'
+      );
+      return false;
     }
-    return false;
+    const ok = await verifyDeveloperPasscode(passcode);
+    if (!ok) {
+      return false;
+    }
+    const trimmed = passcode.trim();
+    const updatedUser = await backend.setAccountDeveloperMode(true, trimmed);
+    setCurrentUser(updatedUser);
+    setDevPasscode(trimmed);
+    handleRefreshRegisteredUsers(trimmed).catch(() => {});
+    handleRefreshStorageStats(trimmed).catch(() => {});
+    pushToast(
+      `Developer Mode unlocked & saved to @${updatedUser.username} across devices!`
+    );
+    return true;
   };
 
-  const handleLockDevMode = () => {
+  const handleLockDevMode = async () => {
+    if (backend && currentUser) {
+      try {
+        const updatedUser = await backend.setAccountDeveloperMode(false);
+        setCurrentUser(updatedUser);
+      } catch (err) {
+        pushToast(
+          err instanceof Error
+            ? err.message
+            : 'Could not update account Developer Mode.',
+          'error'
+        );
+        return;
+      }
+    }
     setDevPasscode(null);
     setRegisteredUsers([]);
     setStorageStats(null);
-    sessionStorage.removeItem('astral_dev_passcode_session');
-    pushToast('Developer Mode locked.');
+    pushToast(
+      currentUser
+        ? `Removed Developer Mode from @${currentUser.username}.`
+        : 'Developer Mode locked.'
+    );
   };
 
   const handleRestoreStarterTracks = async () => {
@@ -1622,7 +1731,7 @@ export const App: React.FC = () => {
 
   // Developer Global Stream Forced Queue & Next-Songs handlers
   const handleForcePlayNowAsDev = async (trackId: string) => {
-    if (!backend || !devPasscode) return;
+    if (!backend || !isDevMode) return;
     try {
       const nowMs = Date.now() + clockOffsetMs;
       const payload = buildForcePlayNowQueue(
@@ -1634,7 +1743,7 @@ export const App: React.FC = () => {
       const saved = await backend.setGlobalStreamQueue(
         payload.queueTrackIds,
         payload.startedAtMs,
-        devPasscode,
+        devPasscode || undefined,
         currentUser?.username || 'Developer'
       );
       setGlobalStreamQueue(saved);
@@ -1651,7 +1760,7 @@ export const App: React.FC = () => {
   };
 
   const handleQueueNextTrackAsDev = async (trackId: string) => {
-    if (!backend || !devPasscode) return;
+    if (!backend || !isDevMode) return;
     try {
       const nowMs = Date.now() + clockOffsetMs;
       const payload = buildUpdatedUpcomingGlobalQueue(
@@ -1663,7 +1772,7 @@ export const App: React.FC = () => {
       const saved = await backend.setGlobalStreamQueue(
         payload.queueTrackIds,
         payload.startedAtMs,
-        devPasscode,
+        devPasscode || undefined,
         currentUser?.username || 'Developer'
       );
       setGlobalStreamQueue(saved);
@@ -1680,7 +1789,7 @@ export const App: React.FC = () => {
   };
 
   const handleQueueAppendTrackAsDev = async (trackId: string) => {
-    if (!backend || !devPasscode) return;
+    if (!backend || !isDevMode) return;
     try {
       const nowMs = Date.now() + clockOffsetMs;
       const payload = buildUpdatedUpcomingGlobalQueue(
@@ -1692,7 +1801,7 @@ export const App: React.FC = () => {
       const saved = await backend.setGlobalStreamQueue(
         payload.queueTrackIds,
         payload.startedAtMs,
-        devPasscode,
+        devPasscode || undefined,
         currentUser?.username || 'Developer'
       );
       setGlobalStreamQueue(saved);
@@ -1712,7 +1821,7 @@ export const App: React.FC = () => {
     playlist: Playlist,
     playImmediately: boolean
   ) => {
-    if (!backend || !devPasscode) return;
+    if (!backend || !isDevMode) return;
     const validIds = playlist.trackIds.filter((id) =>
       tracks.some((t) => t.id === id)
     );
@@ -1731,7 +1840,7 @@ export const App: React.FC = () => {
       const saved = await backend.setGlobalStreamQueue(
         payload.queueTrackIds,
         payload.startedAtMs,
-        devPasscode,
+        devPasscode || undefined,
         currentUser?.username || 'Developer'
       );
       setGlobalStreamQueue(saved);
@@ -1752,7 +1861,7 @@ export const App: React.FC = () => {
     fromIndex: number,
     toIndex: number
   ) => {
-    if (!backend || !devPasscode) return;
+    if (!backend || !isDevMode) return;
     try {
       const nowMs = Date.now() + clockOffsetMs;
       const payload = buildUpdatedUpcomingGlobalQueue(
@@ -1777,7 +1886,7 @@ export const App: React.FC = () => {
       const saved = await backend.setGlobalStreamQueue(
         payload.queueTrackIds,
         payload.startedAtMs,
-        devPasscode,
+        devPasscode || undefined,
         currentUser?.username || 'Developer'
       );
       setGlobalStreamQueue(saved);
@@ -1790,7 +1899,7 @@ export const App: React.FC = () => {
   };
 
   const handleRemoveFromForcedQueueAsDev = async (upcomingIndex: number) => {
-    if (!backend || !devPasscode) return;
+    if (!backend || !isDevMode) return;
     try {
       const nowMs = Date.now() + clockOffsetMs;
       const payload = buildUpdatedUpcomingGlobalQueue(
@@ -1802,7 +1911,7 @@ export const App: React.FC = () => {
       const saved = await backend.setGlobalStreamQueue(
         payload.queueTrackIds,
         payload.startedAtMs,
-        devPasscode,
+        devPasscode || undefined,
         currentUser?.username || 'Developer'
       );
       setGlobalStreamQueue(saved);
@@ -1816,7 +1925,7 @@ export const App: React.FC = () => {
   };
 
   const handleSkipGlobalTrackAsDev = async () => {
-    if (!backend || !devPasscode) return;
+    if (!backend || !isDevMode) return;
     try {
       const nowMs = Date.now() + clockOffsetMs;
       const snap = computeGlobalSyncedStreamState(
@@ -1838,7 +1947,7 @@ export const App: React.FC = () => {
       const saved = await backend.setGlobalStreamQueue(
         nextIds,
         Math.round(nowMs),
-        devPasscode,
+        devPasscode || undefined,
         currentUser?.username || 'Developer'
       );
       setGlobalStreamQueue(saved);
@@ -1852,12 +1961,12 @@ export const App: React.FC = () => {
   };
 
   const handleClearForcedQueueAsDev = async () => {
-    if (!backend || !devPasscode) return;
+    if (!backend || !isDevMode) return;
     try {
       const saved = await backend.setGlobalStreamQueue(
         [],
         0,
-        devPasscode,
+        devPasscode || undefined,
         currentUser?.username || 'Developer'
       );
       setGlobalStreamQueue(saved);
@@ -2203,16 +2312,16 @@ export const App: React.FC = () => {
   };
 
   const handleCreatePatchNote = async (input: CreatePatchNoteInput) => {
-    if (!backend || !devPasscode) return;
-    await backend.createPatchNote(input, devPasscode);
+    if (!backend || !isDevMode) return;
+    await backend.createPatchNote(input, devPasscode || undefined);
     setPatchNotes(await backend.listPatchNotes());
     pushToast(`Published patch note ${input.version}!`);
   };
 
   const handleDeletePatchNote = async (noteId: string) => {
-    if (!backend || !devPasscode) return;
+    if (!backend || !isDevMode) return;
     try {
-      await backend.deletePatchNote(noteId, devPasscode);
+      await backend.deletePatchNote(noteId, devPasscode || undefined);
       setPatchNotes(await backend.listPatchNotes());
       pushToast('Custom patch note deleted.');
     } catch (err) {
@@ -4198,6 +4307,8 @@ export const App: React.FC = () => {
           setActiveTab('playlists');
         }}
         onUpdateOwnProfile={handleUpdateOwnProfile}
+        onChangePassword={handleChangePassword}
+        onDeleteOwnAccount={handleDeleteOwnAccount}
         onOpenAvatarSettings={() => {
           setActiveProfileUsername(null);
           setProfilePictureModalOpen(true);
@@ -4277,6 +4388,7 @@ export const App: React.FC = () => {
         playlists={playlists}
         posts={posts}
         requests={requests}
+        publicProfiles={publicProfiles}
         registeredUsers={registeredUsers}
         loadingUsers={loadingUsers}
         storageStats={storageStats}
@@ -4287,6 +4399,8 @@ export const App: React.FC = () => {
           setActiveTab('discover');
           setUploaderFilter(u);
         }}
+        onOpenUserProfile={(u) => setActiveProfileUsername(u)}
+        onOpenAuth={() => setAuthModalOpen(true)}
         onClose={() => setDevModalOpen(false)}
         onUnlockDevMode={handleUnlockDevMode}
         onLockDevMode={handleLockDevMode}

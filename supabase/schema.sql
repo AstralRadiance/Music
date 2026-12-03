@@ -2585,8 +2585,268 @@ $$;
 
 grant execute on function public.dissolve_constellation_room(text, text, text, text) to anon, authenticated;
 
+-- ============================================================================
+-- Account-Dependent Developer Mode, Password Change & Self-Service Deletion
+-- ============================================================================
+alter table public.app_users
+  add column if not exists is_developer boolean not null default false;
 
+create or replace function public.serialize_app_user_json(u public.app_users)
+returns jsonb
+language sql
+immutable
+as $$
+  select jsonb_strip_nulls(jsonb_build_object(
+    'id', u.id::text,
+    'username', u.username,
+    'avatarUrl', u.avatar_url,
+    'bio', coalesce(u.bio, ''),
+    'pinnedTrackId', u.pinned_track_id,
+    'favouriteTrackIds', coalesce(u.favourite_track_ids, '{}'::text[]),
+    'isDeveloper', coalesce(u.is_developer, false),
+    'createdAt', u.created_at
+  ));
+$$;
 
+create or replace function public.is_dev_session_or_passcode(
+  p_token text default null,
+  p_dev_passcode text default null
+)
+returns boolean
+language plpgsql
+security definer
+set search_path to 'public', 'extensions'
+as $$
+declare
+  v_dev_salt constant text := '04803f7afd880d2c9b708b9bd831e00a';
+  v_dev_hash constant text := 'dac49a7ec9daec469e5a5a9c23a4d78e49edc42eb375356ef3a3e78b6346d9d0';
+  v_account_is_dev boolean := false;
+begin
+  if p_dev_passcode is not null and btrim(p_dev_passcode) <> '' then
+    if encode(digest(v_dev_salt || ':' || btrim(p_dev_passcode), 'sha256'), 'hex') = v_dev_hash then
+      return true;
+    else
+      raise exception 'Invalid Developer Mode passcode';
+    end if;
+  end if;
 
+  if p_token is not null and btrim(p_token) <> '' then
+    select coalesce(u.is_developer, false)
+    into v_account_is_dev
+    from public.app_sessions s
+    join public.app_users u on u.id = s.user_id
+    where s.token = p_token;
 
+    if coalesce(v_account_is_dev, false) then
+      return true;
+    end if;
+  end if;
 
+  return false;
+end;
+$$;
+
+create or replace function public.set_account_developer_mode(
+  p_token text,
+  p_dev_passcode text default null,
+  p_enable boolean default true
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path to 'public', 'extensions'
+as $$
+declare
+  v_dev_salt constant text := '04803f7afd880d2c9b708b9bd831e00a';
+  v_dev_hash constant text := 'dac49a7ec9daec469e5a5a9c23a4d78e49edc42eb375356ef3a3e78b6346d9d0';
+  v_user public.app_users;
+begin
+  select u.* into v_user
+  from public.app_sessions s
+  join public.app_users u on u.id = s.user_id
+  where s.token = p_token;
+
+  if not found then
+    raise exception 'Please sign in to an account before unlocking Developer Mode';
+  end if;
+
+  if coalesce(p_enable, true) then
+    if p_dev_passcode is null or btrim(p_dev_passcode) = '' or
+       encode(digest(v_dev_salt || ':' || btrim(p_dev_passcode), 'sha256'), 'hex') <> v_dev_hash then
+      raise exception 'Invalid Developer Mode passcode';
+    end if;
+
+    update public.app_users
+    set is_developer = true
+    where id = v_user.id
+    returning * into v_user;
+  else
+    update public.app_users
+    set is_developer = false
+    where id = v_user.id
+    returning * into v_user;
+  end if;
+
+  return public.serialize_app_user_json(v_user);
+end;
+$$;
+
+create or replace function public.change_app_user_password(
+  p_token text,
+  p_current_password text,
+  p_new_password text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path to 'public', 'extensions'
+as $$
+declare
+  v_user public.app_users;
+  v_current_hash text;
+  v_new_salt text;
+  v_new_hash text;
+begin
+  select u.* into v_user
+  from public.app_sessions s
+  join public.app_users u on u.id = s.user_id
+  where s.token = p_token;
+
+  if not found then
+    raise exception 'Please sign in to change your password';
+  end if;
+
+  v_current_hash := encode(
+    digest('astral-user-v1:' || v_user.password_salt || ':' || coalesce(p_current_password, ''), 'sha256'),
+    'hex'
+  );
+
+  if v_current_hash <> v_user.password_hash then
+    raise exception 'Current password is incorrect';
+  end if;
+
+  if p_new_password is null or length(p_new_password) = 0 then
+    raise exception 'New password cannot be empty';
+  end if;
+
+  v_new_salt := encode(gen_random_bytes(16), 'hex');
+  v_new_hash := encode(
+    digest('astral-user-v1:' || v_new_salt || ':' || p_new_password, 'sha256'),
+    'hex'
+  );
+
+  update public.app_users
+  set password_salt = v_new_salt,
+      password_hash = v_new_hash
+  where id = v_user.id;
+
+  delete from public.app_sessions
+  where user_id = v_user.id
+    and token <> p_token;
+
+  return jsonb_build_object('ok', true);
+end;
+$$;
+
+create or replace function public.purge_app_user_cascade(p_user_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path to 'public'
+as $$
+declare
+  v_user public.app_users;
+  v_track_id uuid;
+  v_storage_paths jsonb := '[]'::jsonb;
+begin
+  select * into v_user from public.app_users where id = p_user_id;
+  if not found then
+    raise exception 'User account not found';
+  end if;
+
+  select coalesce(jsonb_agg(p), '[]'::jsonb)
+  into v_storage_paths
+  from (
+    select avatar_storage_path as p from public.app_users where id = p_user_id and avatar_storage_path is not null
+    union
+    select audio_storage_path as p from public.tracks where uploader_id = p_user_id and audio_storage_path is not null
+    union
+    select cover_storage_path as p from public.tracks where uploader_id = p_user_id and cover_storage_path is not null
+    union
+    select cover_storage_path as p from public.playlists where owner_id = p_user_id and cover_storage_path is not null
+  ) paths
+  where p is not null and btrim(p) <> '';
+
+  for v_track_id in
+    select id from public.tracks where uploader_id = p_user_id
+  loop
+    update public.playlists
+    set track_ids = array_remove(track_ids, v_track_id),
+        updated_at = now()
+    where owner_id <> p_user_id
+      and v_track_id = any(track_ids);
+  end loop;
+
+  update public.community_posts
+  set liked_by = array_remove(liked_by, p_user_id),
+      comments = coalesce(
+        (
+          select jsonb_agg(c)
+          from jsonb_array_elements(comments) as c
+          where coalesce(c->>'authorId', '') <> p_user_id::text
+        ),
+        '[]'::jsonb
+      )
+  where author_id <> p_user_id;
+
+  update public.music_requests
+  set upvoted_by = array_remove(upvoted_by, p_user_id)
+  where requester_id <> p_user_id
+    and p_user_id = any(upvoted_by);
+
+  update public.tracks
+  set allowed_editors = array_remove(allowed_editors, v_user.username_lower)
+  where uploader_id <> p_user_id
+    and v_user.username_lower = any(allowed_editors);
+
+  update public.playlists
+  set allowed_editors = array_remove(allowed_editors, v_user.username_lower)
+  where owner_id <> p_user_id
+    and v_user.username_lower = any(allowed_editors);
+
+  delete from public.app_users where id = p_user_id;
+
+  return jsonb_build_object(
+    'deletedUserId', v_user.id::text,
+    'deletedUsername', v_user.username,
+    'storagePaths', v_storage_paths
+  );
+end;
+$$;
+
+create or replace function public.delete_own_account(p_token text)
+returns jsonb
+language plpgsql
+security definer
+set search_path to 'public'
+as $$
+declare
+  v_user public.app_users;
+begin
+  select u.* into v_user
+  from public.app_sessions s
+  join public.app_users u on u.id = s.user_id
+  where s.token = p_token;
+
+  if not found then
+    raise exception 'Please sign in to delete your account';
+  end if;
+
+  return public.purge_app_user_cascade(v_user.id);
+end;
+$$;
+
+grant execute on function public.is_dev_session_or_passcode(text, text) to anon, authenticated;
+grant execute on function public.set_account_developer_mode(text, text, boolean) to anon, authenticated;
+grant execute on function public.change_app_user_password(text, text, text) to anon, authenticated;
+grant execute on function public.delete_own_account(text) to anon, authenticated;

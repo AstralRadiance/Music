@@ -103,6 +103,49 @@ export class ApiBackend implements MusicBackend {
     localStorage.removeItem(API_SESSION_KEY);
   }
 
+  async setAccountDeveloperMode(
+    enable: boolean,
+    devPasscode?: string
+  ): Promise<User> {
+    const res = await this.request<{ user: User }>('/auth/dev-mode', {
+      method: 'PUT',
+      body: JSON.stringify({
+        enable: Boolean(enable),
+        devPasscode: devPasscode || '',
+      }),
+    });
+    try {
+      const raw = localStorage.getItem(API_SESSION_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as AuthSession;
+        localStorage.setItem(
+          API_SESSION_KEY,
+          JSON.stringify({ ...parsed, user: res.user })
+        );
+      }
+    } catch {
+      // ignore
+    }
+    return res.user;
+  }
+
+  async changePassword(
+    currentPassword: string,
+    newPassword: string
+  ): Promise<void> {
+    await this.request('/auth/password', {
+      method: 'PUT',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+  }
+
+  async deleteOwnAccount(): Promise<void> {
+    await this.request('/auth/account', {
+      method: 'DELETE',
+    });
+    localStorage.removeItem(API_SESSION_KEY);
+  }
+
   async updateProfilePicture(input: UpdateProfilePictureInput): Promise<User> {
     let res: { user: User };
     if (input.avatarFile) {
@@ -591,29 +634,29 @@ export class ApiBackend implements MusicBackend {
     });
   }
 
-  async listRegisteredUsers(devPasscode: string): Promise<User[]> {
+  async listRegisteredUsers(devPasscode?: string): Promise<User[]> {
+    const headers: Record<string, string> = {};
+    if (devPasscode) headers['X-Dev-Passcode'] = devPasscode;
     const res = await this.request<{ users: User[] }>('/dev/users', {
-      headers: {
-        'X-Dev-Passcode': devPasscode,
-      },
+      headers,
     });
     return res.users;
   }
 
-  async deleteRegisteredUser(userId: string, devPasscode: string): Promise<void> {
+  async deleteRegisteredUser(userId: string, devPasscode?: string): Promise<void> {
+    const headers: Record<string, string> = {};
+    if (devPasscode) headers['X-Dev-Passcode'] = devPasscode;
     await this.request(`/dev/users/${encodeURIComponent(userId)}`, {
       method: 'DELETE',
-      headers: {
-        'X-Dev-Passcode': devPasscode,
-      },
+      headers,
     });
   }
 
-  async getStorageStats(devPasscode: string): Promise<BackendStorageStats> {
+  async getStorageStats(devPasscode?: string): Promise<BackendStorageStats> {
+    const headers: Record<string, string> = {};
+    if (devPasscode) headers['X-Dev-Passcode'] = devPasscode;
     const res = await this.request<{ stats: BackendStorageStats }>('/dev/storage', {
-      headers: {
-        'X-Dev-Passcode': devPasscode,
-      },
+      headers,
     });
     return res.stats;
   }
@@ -626,25 +669,26 @@ export class ApiBackend implements MusicBackend {
 
   async createPatchNote(
     input: CreatePatchNoteInput,
-    devPasscode: string
+    devPasscode?: string
   ): Promise<PatchNoteEntry> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (devPasscode) headers['X-Dev-Passcode'] = devPasscode;
     const res = await this.request<{ patchNote: PatchNoteEntry }>('/patch-notes', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Dev-Passcode': devPasscode,
-      },
+      headers,
       body: JSON.stringify(input),
     });
     return res.patchNote;
   }
 
-  async deletePatchNote(noteId: string, devPasscode: string): Promise<void> {
+  async deletePatchNote(noteId: string, devPasscode?: string): Promise<void> {
+    const headers: Record<string, string> = {};
+    if (devPasscode) headers['X-Dev-Passcode'] = devPasscode;
     await this.request(`/patch-notes/${encodeURIComponent(noteId)}`, {
       method: 'DELETE',
-      headers: {
-        'X-Dev-Passcode': devPasscode,
-      },
+      headers,
     });
   }
 
@@ -656,15 +700,16 @@ export class ApiBackend implements MusicBackend {
   async setGlobalStreamQueue(
     queueTrackIds: string[],
     startedAtMs: number,
-    devPasscode: string,
+    devPasscode?: string,
     updatedBy?: string
   ): Promise<GlobalStreamQueueState> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (devPasscode) headers['X-Dev-Passcode'] = devPasscode;
     const res = await this.request<{ queue: GlobalStreamQueueState }>('/stream/queue', {
       method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Dev-Passcode': devPasscode,
-      },
+      headers,
       body: JSON.stringify({
         queueTrackIds,
         startedAtMs,

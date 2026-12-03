@@ -175,8 +175,23 @@ export class IndexedDbBackend implements MusicBackend {
       favouriteTrackIds: Array.isArray(u.favouriteTrackIds)
         ? u.favouriteTrackIds
         : [],
+      isDeveloper: Boolean(u.isDeveloper),
       createdAt: u.createdAt,
     };
+  }
+
+  private async isDevSessionOrPasscode(
+    devPasscode?: string | null
+  ): Promise<boolean> {
+    if (devPasscode && devPasscode.trim() !== '') {
+      const valid = await verifyDeveloperPasscode(devPasscode);
+      if (!valid) {
+        throw new Error('Invalid Developer Mode passcode.');
+      }
+      return true;
+    }
+    const session = await this.getCurrentSession();
+    return Boolean(session?.user.isDeveloper);
   }
 
   private openDb(): Promise<IDBDatabase> {
@@ -481,6 +496,100 @@ export class IndexedDbBackend implements MusicBackend {
   }
 
   async logout(): Promise<void> {
+    localStorage.removeItem(SESSION_KEY);
+  }
+
+  async setAccountDeveloperMode(
+    enable: boolean,
+    devPasscode?: string
+  ): Promise<User> {
+    const session = await this.getCurrentSession();
+    if (!session) {
+      throw new Error('Please sign in to an account before unlocking Developer Mode.');
+    }
+    if (enable) {
+      const valid = await verifyDeveloperPasscode(devPasscode || '');
+      if (!valid) {
+        throw new Error('Invalid Developer Mode passcode.');
+      }
+    }
+
+    const db = await this.openDb();
+    const updatedUser = await new Promise<StoredUser>((resolve, reject) => {
+      const tx = db.transaction('users', 'readwrite');
+      const store = tx.objectStore('users');
+      const req = store.get(session.user.id);
+      req.onsuccess = () => {
+        const rec = req.result as StoredUser | undefined;
+        if (!rec) {
+          reject(new Error('User account not found.'));
+          return;
+        }
+        rec.isDeveloper = Boolean(enable);
+        store.put(rec);
+        tx.oncomplete = () => resolve(rec);
+      };
+      req.onerror = () => reject(req.error);
+      tx.onerror = () => reject(tx.error);
+    });
+
+    const serialized = this.serializeStoredUser(updatedUser);
+    localStorage.setItem(
+      SESSION_KEY,
+      JSON.stringify({ token: session.token, user: serialized })
+    );
+    return serialized;
+  }
+
+  async changePassword(
+    currentPassword: string,
+    newPassword: string
+  ): Promise<void> {
+    const session = await this.getCurrentSession();
+    if (!session) {
+      throw new Error('Please sign in to change your password.');
+    }
+    if (!newPassword || newPassword.length === 0) {
+      throw new Error('New password cannot be empty.');
+    }
+
+    const db = await this.openDb();
+    const existing = await new Promise<StoredUser | undefined>((resolve, reject) => {
+      const tx = db.transaction('users', 'readonly');
+      const req = tx.objectStore('users').get(session.user.id);
+      req.onsuccess = () => resolve(req.result as StoredUser | undefined);
+      req.onerror = () => reject(req.error);
+    });
+    if (!existing) {
+      throw new Error('User account not found.');
+    }
+
+    const currentHash = await hashUserPassword(currentPassword, existing.passwordSalt);
+    if (currentHash !== existing.passwordHash) {
+      throw new Error('Current password is incorrect.');
+    }
+
+    const nextSalt = generateRandomHex(16);
+    const nextHash = await hashUserPassword(newPassword, nextSalt);
+
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('users', 'readwrite');
+      tx.objectStore('users').put({
+        ...existing,
+        passwordSalt: nextSalt,
+        passwordHash: nextHash,
+      });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  async deleteOwnAccount(): Promise<void> {
+    const session = await this.getCurrentSession();
+    if (!session) {
+      throw new Error('Please sign in to delete your account.');
+    }
+    await this.purgeStoredUserById(session.user.id);
     localStorage.removeItem(SESSION_KEY);
   }
 
@@ -813,12 +922,7 @@ export class IndexedDbBackend implements MusicBackend {
     options?: { devPasscode?: string }
   ): Promise<Track> {
     const session = await this.getCurrentSession();
-    let isDevAuthorized = false;
-
-    if (options?.devPasscode) {
-      isDevAuthorized = await verifyDeveloperPasscode(options.devPasscode);
-      if (!isDevAuthorized) throw new Error('Invalid Developer Mode passcode.');
-    }
+    const isDevAuthorized = await this.isDevSessionOrPasscode(options?.devPasscode);
 
     const cleanTitle = input.title.trim();
     if (!cleanTitle) throw new Error('Track title cannot be empty.');
@@ -986,12 +1090,7 @@ export class IndexedDbBackend implements MusicBackend {
 
   async deleteTrack(trackId: string, options?: { devPasscode?: string }): Promise<void> {
     const session = await this.getCurrentSession();
-    let isDevAuthorized = false;
-
-    if (options?.devPasscode) {
-      isDevAuthorized = await verifyDeveloperPasscode(options.devPasscode);
-      if (!isDevAuthorized) throw new Error('Invalid Developer Mode passcode.');
-    }
+    const isDevAuthorized = await this.isDevSessionOrPasscode(options?.devPasscode);
 
     const db = await this.openDb();
     await new Promise<void>((resolve, reject) => {
@@ -1133,11 +1232,7 @@ export class IndexedDbBackend implements MusicBackend {
     options?: { devPasscode?: string }
   ): Promise<Playlist> {
     const session = await this.getCurrentSession();
-    let isDev = false;
-    if (options?.devPasscode) {
-      isDev = await verifyDeveloperPasscode(options.devPasscode);
-      if (!isDev) throw new Error('Invalid Developer Mode passcode.');
-    }
+    const isDev = await this.isDevSessionOrPasscode(options?.devPasscode);
 
     const incomingCoverBlob = input.coverFile
       ? new Blob([await input.coverFile.arrayBuffer()], {
@@ -1373,11 +1468,7 @@ export class IndexedDbBackend implements MusicBackend {
 
   async deletePlaylist(playlistId: string, options?: { devPasscode?: string }): Promise<void> {
     const session = await this.getCurrentSession();
-    let isDev = false;
-    if (options?.devPasscode) {
-      isDev = await verifyDeveloperPasscode(options.devPasscode);
-      if (!isDev) throw new Error('Invalid Developer Mode passcode.');
-    }
+    const isDev = await this.isDevSessionOrPasscode(options?.devPasscode);
 
     const db = await this.openDb();
     await new Promise<void>((resolve, reject) => {
@@ -1539,11 +1630,7 @@ export class IndexedDbBackend implements MusicBackend {
     options?: { devPasscode?: string }
   ): Promise<void> {
     const session = await this.getCurrentSession();
-    let isDev = false;
-    if (options?.devPasscode) {
-      isDev = await verifyDeveloperPasscode(options.devPasscode);
-      if (!isDev) throw new Error('Invalid Developer Mode passcode.');
-    }
+    const isDev = await this.isDevSessionOrPasscode(options?.devPasscode);
 
     const db = await this.openDb();
     await new Promise<void>((resolve, reject) => {
@@ -1573,11 +1660,7 @@ export class IndexedDbBackend implements MusicBackend {
     options?: { devPasscode?: string }
   ): Promise<CommunityPost> {
     const session = await this.getCurrentSession();
-    let isDev = false;
-    if (options?.devPasscode) {
-      isDev = await verifyDeveloperPasscode(options.devPasscode);
-      if (!isDev) throw new Error('Invalid Developer Mode passcode.');
-    }
+    const isDev = await this.isDevSessionOrPasscode(options?.devPasscode);
 
     const db = await this.openDb();
     const updated = await new Promise<StoredPost>((resolve, reject) => {
@@ -1714,11 +1797,7 @@ export class IndexedDbBackend implements MusicBackend {
     options?: { devPasscode?: string }
   ): Promise<MusicRequest> {
     const session = await this.getCurrentSession();
-    let isDev = false;
-    if (options?.devPasscode) {
-      isDev = await verifyDeveloperPasscode(options.devPasscode);
-      if (!isDev) throw new Error('Invalid Developer Mode passcode.');
-    }
+    const isDev = await this.isDevSessionOrPasscode(options?.devPasscode);
     if (!session && !isDev) {
       throw new Error('Please sign in to mark a music request as added.');
     }
@@ -1751,11 +1830,7 @@ export class IndexedDbBackend implements MusicBackend {
     options?: { devPasscode?: string }
   ): Promise<MusicRequest> {
     const session = await this.getCurrentSession();
-    let isDev = false;
-    if (options?.devPasscode) {
-      isDev = await verifyDeveloperPasscode(options.devPasscode);
-      if (!isDev) throw new Error('Invalid Developer Mode passcode.');
-    }
+    const isDev = await this.isDevSessionOrPasscode(options?.devPasscode);
 
     const db = await this.openDb();
     const updated = await new Promise<StoredRequest>((resolve, reject) => {
@@ -1789,11 +1864,7 @@ export class IndexedDbBackend implements MusicBackend {
     options?: { devPasscode?: string }
   ): Promise<void> {
     const session = await this.getCurrentSession();
-    let isDev = false;
-    if (options?.devPasscode) {
-      isDev = await verifyDeveloperPasscode(options.devPasscode);
-      if (!isDev) throw new Error('Invalid Developer Mode passcode.');
-    }
+    const isDev = await this.isDevSessionOrPasscode(options?.devPasscode);
 
     const db = await this.openDb();
     await new Promise<void>((resolve, reject) => {
@@ -1817,10 +1888,10 @@ export class IndexedDbBackend implements MusicBackend {
     });
   }
 
-  async listRegisteredUsers(devPasscode: string): Promise<User[]> {
-    const valid = await verifyDeveloperPasscode(devPasscode);
+  async listRegisteredUsers(devPasscode?: string): Promise<User[]> {
+    const valid = await this.isDevSessionOrPasscode(devPasscode);
     if (!valid) {
-      throw new Error('Invalid Developer Mode passcode.');
+      throw new Error('Developer Mode authorization required.');
     }
 
     const db = await this.openDb();
@@ -1839,12 +1910,15 @@ export class IndexedDbBackend implements MusicBackend {
       );
   }
 
-  async deleteRegisteredUser(userId: string, devPasscode: string): Promise<void> {
-    const valid = await verifyDeveloperPasscode(devPasscode);
+  async deleteRegisteredUser(userId: string, devPasscode?: string): Promise<void> {
+    const valid = await this.isDevSessionOrPasscode(devPasscode);
     if (!valid) {
-      throw new Error('Invalid Developer Mode passcode.');
+      throw new Error('Developer Mode authorization required.');
     }
+    await this.purgeStoredUserById(userId);
+  }
 
+  private async purgeStoredUserById(userId: string): Promise<void> {
     const db = await this.openDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(
@@ -1987,8 +2061,8 @@ export class IndexedDbBackend implements MusicBackend {
     const activeRaw = localStorage.getItem(SESSION_KEY);
     if (activeRaw) {
       try {
-        const parsed = JSON.parse(activeRaw) as { userId?: string };
-        if (parsed.userId === userId) {
+        const parsed = JSON.parse(activeRaw) as { userId?: string; user?: { id?: string } };
+        if (parsed.userId === userId || parsed.user?.id === userId) {
           localStorage.removeItem(SESSION_KEY);
         }
       } catch {
@@ -1997,10 +2071,10 @@ export class IndexedDbBackend implements MusicBackend {
     }
   }
 
-  async getStorageStats(devPasscode: string): Promise<BackendStorageStats> {
-    const valid = await verifyDeveloperPasscode(devPasscode);
+  async getStorageStats(devPasscode?: string): Promise<BackendStorageStats> {
+    const valid = await this.isDevSessionOrPasscode(devPasscode);
     if (!valid) {
-      throw new Error('Invalid Developer Mode passcode.');
+      throw new Error('Developer Mode authorization required.');
     }
 
     const db = await this.openDb();
@@ -2089,11 +2163,11 @@ export class IndexedDbBackend implements MusicBackend {
 
   async createPatchNote(
     input: CreatePatchNoteInput,
-    devPasscode: string
+    devPasscode?: string
   ): Promise<PatchNoteEntry> {
-    const isDev = await verifyDeveloperPasscode(devPasscode);
+    const isDev = await this.isDevSessionOrPasscode(devPasscode);
     if (!isDev) {
-      throw new Error('Developer Mode passcode required to publish patch notes.');
+      throw new Error('Developer Mode authorization required to publish patch notes.');
     }
     const version = input.version.trim();
     const title = input.title.trim();
@@ -2120,10 +2194,10 @@ export class IndexedDbBackend implements MusicBackend {
     return note;
   }
 
-  async deletePatchNote(noteId: string, devPasscode: string): Promise<void> {
-    const isDev = await verifyDeveloperPasscode(devPasscode);
+  async deletePatchNote(noteId: string, devPasscode?: string): Promise<void> {
+    const isDev = await this.isDevSessionOrPasscode(devPasscode);
     if (!isDev) {
-      throw new Error('Developer Mode passcode required to delete patch notes.');
+      throw new Error('Developer Mode authorization required to delete patch notes.');
     }
     const custom = this.getStoredCustomPatchNotes().filter(
       (n) => n.id !== noteId
@@ -2164,13 +2238,13 @@ export class IndexedDbBackend implements MusicBackend {
   async setGlobalStreamQueue(
     queueTrackIds: string[],
     startedAtMs: number,
-    devPasscode: string,
+    devPasscode?: string,
     updatedBy?: string
   ): Promise<GlobalStreamQueueState> {
-    const isDev = await verifyDeveloperPasscode(devPasscode);
+    const isDev = await this.isDevSessionOrPasscode(devPasscode);
     if (!isDev) {
       throw new Error(
-        'Developer Mode passcode required to control the Global Stream queue.'
+        'Developer Mode authorization required to control the Global Stream queue.'
       );
     }
     const session = await this.getCurrentSession();
@@ -2320,9 +2394,7 @@ export class IndexedDbBackend implements MusicBackend {
     options?: { devPasscode?: string; clearAll?: boolean }
   ): Promise<GlobalStreamHubState> {
     const session = await this.getCurrentSession();
-    const isDev = options?.devPasscode
-      ? await verifyDeveloperPasscode(options.devPasscode)
-      : false;
+    const isDev = await this.isDevSessionOrPasscode(options?.devPasscode);
     const hub = this.readLocalGlobalHub();
 
     if (options?.clearAll) {
@@ -2610,9 +2682,7 @@ export class IndexedDbBackend implements MusicBackend {
     const map = this.readLocalRoomsMap();
     const room = map[input.slug.trim().toLowerCase()];
     if (!room) throw new Error('Constellation Room not found');
-    const isDev = input.devPasscode
-      ? await verifyDeveloperPasscode(input.devPasscode)
-      : false;
+    const isDev = await this.isDevSessionOrPasscode(input.devPasscode);
     const isHost = room.hostClientId === input.clientId;
     if (!isHost && !isDev && !room.allowGuestDj) {
       throw new Error('Only the Room Host can control playback right now');
@@ -2704,9 +2774,7 @@ export class IndexedDbBackend implements MusicBackend {
     const slug = input.slug.trim().toLowerCase();
     const room = map[slug];
     if (!room) return;
-    const isDev = input.devPasscode
-      ? await verifyDeveloperPasscode(input.devPasscode)
-      : false;
+    const isDev = await this.isDevSessionOrPasscode(input.devPasscode);
     if (room.hostClientId !== input.clientId && !isDev) {
       throw new Error('Only the Room Host can dissolve this room');
     }

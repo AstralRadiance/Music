@@ -475,13 +475,19 @@ export function createMusicApiApp() {
 
   function checkDevHeader(req, res) {
     const devHeader = req.headers['x-dev-passcode'];
-    if (!devHeader) return { hasHeader: false, valid: false };
-    const valid = verifyDevPasscodeServer(String(devHeader));
-    if (!valid) {
-      res.status(403).json({ error: 'Invalid Developer Mode passcode.' });
-      return { hasHeader: true, valid: false, handled: true };
+    if (devHeader && String(devHeader).trim() !== '') {
+      const valid = verifyDevPasscodeServer(String(devHeader));
+      if (!valid) {
+        res.status(403).json({ error: 'Invalid Developer Mode passcode.' });
+        return { hasHeader: true, valid: false, handled: true };
+      }
+      return { hasHeader: true, valid: true };
     }
-    return { hasHeader: true, valid: true };
+    const sessionUser = getSessionUser(req);
+    if (sessionUser && sessionUser.isDeveloper === true) {
+      return { hasHeader: false, valid: true };
+    }
+    return { hasHeader: false, valid: false };
   }
 
   function isUserPlaylistEditor(pl, user) {
@@ -594,6 +600,7 @@ export function createMusicApiApp() {
       favouriteTrackIds: Array.isArray(u.favouriteTrackIds)
         ? u.favouriteTrackIds
         : [],
+      isDeveloper: Boolean(u.isDeveloper),
       createdAt: u.createdAt,
     };
   }
@@ -798,6 +805,99 @@ export function createMusicApiApp() {
     });
   });
 
+  function purgeUserAccountById(targetId) {
+    const userIdx = (db.users || []).findIndex((u) => u.id === targetId);
+    if (userIdx === -1) return null;
+
+    const removedUser = db.users[userIdx];
+    const usernameLower = (removedUser.usernameLower || removedUser.username || '').toLowerCase();
+    db.users.splice(userIdx, 1);
+
+    // Revoke all sessions belonging to the deleted user
+    for (const [tok, uid] of Object.entries(db.sessions || {})) {
+      if (uid === targetId) {
+        delete db.sessions[tok];
+      }
+    }
+
+    // Delete tracks uploaded by the user & remove physical uploaded files
+    const removedTrackIds = new Set();
+    const filesToUnlink = [];
+    if (removedUser.storedAvatarFile) {
+      filesToUnlink.push(removedUser.storedAvatarFile);
+    }
+    db.tracks = (db.tracks || []).filter((t) => {
+      if (t.uploaderId === targetId) {
+        removedTrackIds.add(t.id);
+        if (t.storedAudioFile) filesToUnlink.push(t.storedAudioFile);
+        if (t.storedCoverFile) filesToUnlink.push(t.storedCoverFile);
+        return false;
+      }
+      if (t.votes && targetId in t.votes) {
+        delete t.votes[targetId];
+      }
+      if (Array.isArray(t.allowedEditors)) {
+        t.allowedEditors = t.allowedEditors.filter((e) => e !== usernameLower);
+      }
+      return true;
+    });
+
+    // Delete playlists owned by the user & scrub deleted tracks from remaining playlists
+    db.playlists = (db.playlists || []).filter((pl) => {
+      if (pl.ownerId === targetId) {
+        if (pl.storedCoverFile) filesToUnlink.push(pl.storedCoverFile);
+        return false;
+      }
+      const nextSemis = (pl.semiPlaylists || []).map((sp) => ({
+        ...sp,
+        trackIds: (sp.trackIds || []).filter((id) => !removedTrackIds.has(id)),
+      }));
+      const nextTrackIds = (pl.trackIds || []).filter((id) => !removedTrackIds.has(id));
+      const normalized = normalizePlaylistStructureServer(nextSemis, nextTrackIds);
+      pl.semiPlaylists = normalized.semiPlaylists;
+      pl.trackIds = normalized.trackIds;
+      if (Array.isArray(pl.allowedEditors)) {
+        pl.allowedEditors = pl.allowedEditors.filter((e) => e !== usernameLower);
+      }
+      return true;
+    });
+
+    // Delete community posts by the user & scrub their comments/likes from remaining posts
+    db.posts = (db.posts || []).filter((p) => {
+      if (p.authorId === targetId) return false;
+      if (Array.isArray(p.likedBy)) {
+        p.likedBy = p.likedBy.filter((uid) => uid !== targetId);
+      }
+      if (Array.isArray(p.comments)) {
+        p.comments = p.comments.filter((c) => c.authorId !== targetId);
+      }
+      if (p.attachedTrackId && removedTrackIds.has(p.attachedTrackId)) {
+        p.attachedTrackId = null;
+      }
+      return true;
+    });
+
+    // Delete music requests by the user & scrub upvotes/fulfilled references
+    db.requests = (db.requests || []).filter((r) => {
+      if (r.requesterId === targetId) return false;
+      if (Array.isArray(r.upvotedBy)) {
+        r.upvotedBy = r.upvotedBy.filter((uid) => uid !== targetId);
+      }
+      if (r.fulfilledTrackId && removedTrackIds.has(r.fulfilledTrackId)) {
+        r.fulfilledTrackId = null;
+      }
+      return true;
+    });
+
+    saveDb();
+
+    for (const fname of filesToUnlink) {
+      fs.unlink(path.join(UPLOADS_DIR, fname), () => {});
+    }
+
+    return removedUser;
+  }
+
   app.post('/api/auth/logout', (req, res) => {
     const auth = req.headers.authorization || '';
     if (auth.startsWith('Bearer ')) {
@@ -805,6 +905,76 @@ export function createMusicApiApp() {
       saveDb();
     }
     res.json({ ok: true });
+  });
+
+  app.put('/api/auth/dev-mode', (req, res) => {
+    const user = getSessionUser(req);
+    if (!user) {
+      return res
+        .status(401)
+        .json({ error: 'Please sign in to an account before unlocking Developer Mode.' });
+    }
+    const enable = req.body?.enable !== false;
+    if (enable) {
+      const devPasscode = String(req.body?.devPasscode || '').trim();
+      if (!verifyDevPasscodeServer(devPasscode)) {
+        return res.status(403).json({ error: 'Invalid Developer Mode passcode.' });
+      }
+      user.isDeveloper = true;
+    } else {
+      user.isDeveloper = false;
+    }
+    saveDb();
+    res.json({ user: serializeUser(user) });
+  });
+
+  app.put('/api/auth/password', (req, res) => {
+    const user = getSessionUser(req);
+    if (!user) {
+      return res
+        .status(401)
+        .json({ error: 'Please sign in to change your password.' });
+    }
+    const currentPassword = String(req.body?.currentPassword ?? '');
+    const newPassword = String(req.body?.newPassword ?? '');
+    const computed = sha256Hex(`astral-user-v1:${user.passwordSalt}:${currentPassword}`);
+    if (computed !== user.passwordHash) {
+      return res.status(403).json({ error: 'Current password is incorrect.' });
+    }
+    if (!newPassword) {
+      return res.status(400).json({ error: 'New password cannot be empty.' });
+    }
+    const newSalt = crypto.randomBytes(16).toString('hex');
+    user.passwordSalt = newSalt;
+    user.passwordHash = sha256Hex(`astral-user-v1:${newSalt}:${newPassword}`);
+
+    const auth = req.headers.authorization || '';
+    const activeToken = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+    for (const [tok, uid] of Object.entries(db.sessions || {})) {
+      if (uid === user.id && tok !== activeToken) {
+        delete db.sessions[tok];
+      }
+    }
+    saveDb();
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/auth/account', (req, res) => {
+    const user = getSessionUser(req);
+    if (!user) {
+      return res
+        .status(401)
+        .json({ error: 'Please sign in to delete your account.' });
+    }
+    const removed = purgeUserAccountById(user.id);
+    if (!removed) {
+      return res.status(404).json({ error: 'User account not found.' });
+    }
+    res.json({
+      ok: true,
+      deletedUserId: removed.id,
+      deletedUsername: removed.username,
+    });
   });
 
   app.get('/api/tracks', (req, res) => {
@@ -1561,99 +1731,12 @@ export function createMusicApiApp() {
     const devCheck = checkDevHeader(req, res);
     if (devCheck.handled) return;
     if (!devCheck.valid) {
-      return res.status(403).json({ error: 'Developer Mode passcode required.' });
+      return res.status(403).json({ error: 'Developer Mode authorization required.' });
     }
 
-    const targetId = req.params.id;
-    const userIdx = (db.users || []).findIndex((u) => u.id === targetId);
-    if (userIdx === -1) {
+    const removedUser = purgeUserAccountById(req.params.id);
+    if (!removedUser) {
       return res.status(404).json({ error: 'User account not found.' });
-    }
-
-    const removedUser = db.users[userIdx];
-    const usernameLower = (removedUser.usernameLower || removedUser.username || '').toLowerCase();
-    db.users.splice(userIdx, 1);
-
-    // Revoke all sessions belonging to the deleted user
-    for (const [tok, uid] of Object.entries(db.sessions || {})) {
-      if (uid === targetId) {
-        delete db.sessions[tok];
-      }
-    }
-
-    // Delete tracks uploaded by the user & remove physical uploaded files
-    const removedTrackIds = new Set();
-    const filesToUnlink = [];
-    if (removedUser.storedAvatarFile) {
-      filesToUnlink.push(removedUser.storedAvatarFile);
-    }
-    db.tracks = (db.tracks || []).filter((t) => {
-      if (t.uploaderId === targetId) {
-        removedTrackIds.add(t.id);
-        if (t.storedAudioFile) filesToUnlink.push(t.storedAudioFile);
-        if (t.storedCoverFile) filesToUnlink.push(t.storedCoverFile);
-        return false;
-      }
-      if (t.votes && targetId in t.votes) {
-        delete t.votes[targetId];
-      }
-      if (Array.isArray(t.allowedEditors)) {
-        t.allowedEditors = t.allowedEditors.filter((e) => e !== usernameLower);
-      }
-      return true;
-    });
-
-    // Delete playlists owned by the user & scrub deleted tracks from remaining playlists
-    db.playlists = (db.playlists || []).filter((pl) => {
-      if (pl.ownerId === targetId) {
-        if (pl.storedCoverFile) filesToUnlink.push(pl.storedCoverFile);
-        return false;
-      }
-      const nextSemis = (pl.semiPlaylists || []).map((sp) => ({
-        ...sp,
-        trackIds: (sp.trackIds || []).filter((id) => !removedTrackIds.has(id)),
-      }));
-      const nextTrackIds = (pl.trackIds || []).filter((id) => !removedTrackIds.has(id));
-      const normalized = normalizePlaylistStructureServer(nextSemis, nextTrackIds);
-      pl.semiPlaylists = normalized.semiPlaylists;
-      pl.trackIds = normalized.trackIds;
-      if (Array.isArray(pl.allowedEditors)) {
-        pl.allowedEditors = pl.allowedEditors.filter((e) => e !== usernameLower);
-      }
-      return true;
-    });
-
-    // Delete community posts by the user & scrub their comments/likes from remaining posts
-    db.posts = (db.posts || []).filter((p) => {
-      if (p.authorId === targetId) return false;
-      if (Array.isArray(p.likedBy)) {
-        p.likedBy = p.likedBy.filter((uid) => uid !== targetId);
-      }
-      if (Array.isArray(p.comments)) {
-        p.comments = p.comments.filter((c) => c.authorId !== targetId);
-      }
-      if (p.attachedTrackId && removedTrackIds.has(p.attachedTrackId)) {
-        p.attachedTrackId = null;
-      }
-      return true;
-    });
-
-    // Delete music requests by the user & scrub upvotes/fulfilled references
-    db.requests = (db.requests || []).filter((r) => {
-      if (r.requesterId === targetId) return false;
-      if (Array.isArray(r.upvotedBy)) {
-        r.upvotedBy = r.upvotedBy.filter((uid) => uid !== targetId);
-      }
-      if (r.fulfilledTrackId && removedTrackIds.has(r.fulfilledTrackId)) {
-        r.fulfilledTrackId = null;
-      }
-      return true;
-    });
-
-    saveDb();
-
-    for (const fname of filesToUnlink) {
-      fs.unlink(path.join(UPLOADS_DIR, fname), () => {});
     }
 
     res.json({

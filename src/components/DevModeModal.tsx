@@ -14,12 +14,15 @@ import {
   Lock,
   MessageSquare,
   Pencil,
+  Pin,
   Radio,
   RefreshCw,
   Search,
   Shield,
   ShieldCheck,
+  Sparkles,
   Trash2,
+  User as UserIcon,
   Users,
   X,
 } from 'lucide-react';
@@ -30,6 +33,7 @@ import {
   CommunityPost,
   MusicRequest,
   Playlist,
+  PublicUserProfile,
   StorageMode,
   Track,
   User,
@@ -50,6 +54,7 @@ interface DevModeModalProps {
   playlists: Playlist[];
   posts: CommunityPost[];
   requests: MusicRequest[];
+  publicProfiles?: PublicUserProfile[];
   registeredUsers: User[];
   loadingUsers: boolean;
   storageStats: BackendStorageStats | null;
@@ -57,9 +62,11 @@ interface DevModeModalProps {
   onRefreshUsers: () => Promise<void>;
   onRefreshStorageStats: () => Promise<void>;
   onFilterByUploader: (username: string) => void;
+  onOpenUserProfile?: (username: string) => void;
+  onOpenAuth?: () => void;
   onClose: () => void;
   onUnlockDevMode: (passcode: string) => Promise<boolean>;
-  onLockDevMode: () => void;
+  onLockDevMode: () => void | Promise<void>;
   onEditTrackAsDev: (track: Track) => void;
   onDeleteTrackAsDev: (trackId: string) => Promise<void>;
   onToggleTrackGlobalStreamAsDev: (track: Track) => Promise<void>;
@@ -77,6 +84,7 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
   playlists,
   posts,
   requests,
+  publicProfiles = [],
   registeredUsers,
   loadingUsers,
   storageStats,
@@ -84,6 +92,8 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
   onRefreshUsers,
   onRefreshStorageStats,
   onFilterByUploader,
+  onOpenUserProfile,
+  onOpenAuth,
   onClose,
   onUnlockDevMode,
   onLockDevMode,
@@ -141,19 +151,62 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
     return map;
   }, [tracks, playlists, posts, requests]);
 
+  const publicProfileByUserId = useMemo(() => {
+    const map = new Map<string, PublicUserProfile>();
+    for (const p of publicProfiles) {
+      map.set(p.id, p);
+      map.set(`uname:${p.username.toLowerCase()}`, p);
+    }
+    return map;
+  }, [publicProfiles]);
+
+  const trackById = useMemo(() => {
+    const map = new Map<string, Track>();
+    for (const t of tracks) map.set(t.id, t);
+    return map;
+  }, [tracks]);
+
+  const resolveUserBio = (u: User): string => {
+    if (typeof u.bio === 'string' && u.bio.trim().length > 0) {
+      return u.bio.trim();
+    }
+    const fallback =
+      publicProfileByUserId.get(u.id) ||
+      publicProfileByUserId.get(`uname:${u.username.toLowerCase()}`);
+    return (fallback?.bio || '').trim();
+  };
+
+  const resolveUserPinnedTrackId = (u: User): string | undefined => {
+    if (u.pinnedTrackId) return u.pinnedTrackId;
+    const fallback =
+      publicProfileByUserId.get(u.id) ||
+      publicProfileByUserId.get(`uname:${u.username.toLowerCase()}`);
+    return fallback?.pinnedTrackId;
+  };
+
   const filteredUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase().replace(/^@/, '');
     if (!q) return registeredUsers;
-    return registeredUsers.filter(
-      (u) =>
-        u.username.toLowerCase().includes(q) || u.id.toLowerCase().includes(q)
-    );
-  }, [registeredUsers, userSearch]);
+    return registeredUsers.filter((u) => {
+      const bio = resolveUserBio(u).toLowerCase();
+      return (
+        u.username.toLowerCase().includes(q) ||
+        u.id.toLowerCase().includes(q) ||
+        bio.includes(q)
+      );
+    });
+  }, [registeredUsers, userSearch, publicProfileByUserId]);
 
   if (!isOpen) return null;
 
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!currentUser) {
+      setUnlockError(
+        'Please sign in to your account first so Developer Mode can be saved across your devices.'
+      );
+      return;
+    }
     setVerifying(true);
     setUnlockError(null);
     try {
@@ -163,6 +216,10 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
       } else {
         setPasscodeInput('');
       }
+    } catch (err) {
+      setUnlockError(
+        err instanceof Error ? err.message : 'Invalid Developer Passcode. Access denied.'
+      );
     } finally {
       setVerifying(false);
     }
@@ -213,53 +270,82 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
               </div>
               <div>
                 <h2 className="font-heading text-lg font-bold text-white sm:text-xl">
-                  Developer Mode Access
+                  Account-Linked Developer Mode
                 </h2>
                 <p className="text-xs text-purple-200/75">
-                  Enter your owner Developer Passcode to inspect registered users and freely edit or moderate any content on the site.
+                  Developer Mode is bound to your user account and automatically stays unlocked across every device whenever you sign into that account.
                 </p>
               </div>
             </div>
 
-            <form onSubmit={handleUnlock} className="space-y-4">
-              <div>
-                <label className="mb-1.5 block text-xs font-semibold text-purple-100">
-                  Secret Developer Passcode
-                </label>
-                <div className="relative">
-                  <input
-                    type={showPasscode ? 'text' : 'password'}
-                    required
-                    autoFocus
-                    value={passcodeInput}
-                    onChange={(e) => setPasscodeInput(e.target.value)}
-                    placeholder="Enter secret developer passcode..."
-                    className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824] py-2.5 pl-3.5 pr-10 text-base text-white placeholder-purple-300/40 focus:border-sky-400 focus:outline-none sm:text-sm"
-                  />
+            {!currentUser ? (
+              <div className="space-y-4 rounded-2xl border border-sky-400/30 bg-[#0c0824]/90 p-4">
+                <p className="text-xs leading-relaxed text-purple-100/90">
+                  Sign in to the account you want to grant Developer Mode to. Once unlocked with your Developer Passcode, your developer access saves directly to that account across all devices!
+                </p>
+                {onOpenAuth && (
                   <button
                     type="button"
-                    onClick={() => setShowPasscode((p) => !p)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-purple-300/60 hover:text-white"
+                    onClick={() => {
+                      onClose();
+                      onOpenAuth();
+                    }}
+                    className="galaxy-btn-primary inline-flex w-full items-center justify-center gap-2 rounded-xl py-3 text-sm font-bold text-white"
                   >
-                    {showPasscode ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    <UserIcon className="h-4 w-4" />
+                    <span>Sign In or Create Account</span>
                   </button>
-                </div>
+                )}
               </div>
-
-              {unlockError && (
-                <div className="rounded-xl border border-rose-400/40 bg-rose-950/60 px-3.5 py-2.5 text-xs text-rose-200">
-                  {unlockError}
+            ) : (
+              <form onSubmit={handleUnlock} className="space-y-4">
+                <div className="rounded-xl border border-sky-400/25 bg-sky-500/10 px-3.5 py-2.5 text-xs text-sky-100">
+                  Linking Developer Mode to{' '}
+                  <strong className="text-white">@{currentUser.username}</strong> — once unlocked, signing into{' '}
+                  <strong className="text-white">@{currentUser.username}</strong> on any phone, tablet, or computer restores Developer Mode automatically.
                 </div>
-              )}
 
-              <button
-                type="submit"
-                disabled={verifying}
-                className="galaxy-btn-primary w-full rounded-xl py-3 text-sm font-bold text-white"
-              >
-                {verifying ? 'Verifying Cryptographic Hash...' : 'Unlock Developer Mode'}
-              </button>
-            </form>
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold text-purple-100">
+                    Secret Developer Passcode
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showPasscode ? 'text' : 'password'}
+                      required
+                      autoFocus
+                      value={passcodeInput}
+                      onChange={(e) => setPasscodeInput(e.target.value)}
+                      placeholder="Enter secret developer passcode..."
+                      className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824] py-2.5 pl-3.5 pr-10 text-base text-white placeholder-purple-300/40 focus:border-sky-400 focus:outline-none sm:text-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPasscode((p) => !p)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-purple-300/60 hover:text-white"
+                    >
+                      {showPasscode ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {unlockError && (
+                  <div className="rounded-xl border border-rose-400/40 bg-rose-950/60 px-3.5 py-2.5 text-xs text-rose-200">
+                    {unlockError}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={verifying}
+                  className="galaxy-btn-primary w-full rounded-xl py-3 text-sm font-bold text-white"
+                >
+                  {verifying
+                    ? 'Verifying & Saving to Account...'
+                    : `Unlock & Save Dev Mode to @${currentUser.username}`}
+                </button>
+              </form>
+            )}
           </div>
         ) : (
           <div className="space-y-5">
@@ -273,7 +359,11 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
                     Developer Moderation Console
                   </h2>
                   <p className="text-xs text-sky-200/80">
-                    Owner privileges unlocked · Active backend:{' '}
+                    Saved to{' '}
+                    <span className="font-bold text-white">
+                      @{currentUser?.username || 'Developer'}
+                    </span>{' '}
+                    across devices · Backend:{' '}
                     <span className="font-semibold uppercase">{storageMode}</span>
                   </p>
                 </div>
@@ -281,11 +371,12 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
 
               <button
                 type="button"
-                onClick={onLockDevMode}
+                onClick={() => onLockDevMode()}
+                title="Remove Developer Mode from this account across devices"
                 className="inline-flex items-center gap-1.5 rounded-xl border border-rose-400/35 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/25"
               >
                 <Lock className="h-3.5 w-3.5" />
-                <span>Lock Dev Mode</span>
+                <span>Remove Dev from Account</span>
               </button>
             </div>
 
@@ -578,7 +669,7 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
                     type="text"
                     value={userSearch}
                     onChange={(e) => setUserSearch(e.target.value)}
-                    placeholder="Search registered users by @username or ID..."
+                    placeholder="Search registered users by @username, bio text, or ID..."
                     aria-label="Search registered users"
                     className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824] py-2 pl-8 pr-8 text-base text-white placeholder-purple-300/45 focus:border-sky-400 focus:outline-none sm:text-xs"
                   />
@@ -594,8 +685,8 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
                   )}
                 </div>
 
-                {/* Registered Users List */}
-                <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                {/* Registered Users List (with Existing User Bios) */}
+                <div className="max-h-96 space-y-2.5 overflow-y-auto pr-1">
                   {loadingUsers && registeredUsers.length === 0 ? (
                     <p className="rounded-2xl border border-purple-400/15 bg-[#0c0824]/60 py-8 text-center text-xs text-purple-300/70">
                       Loading registered accounts...
@@ -615,98 +706,123 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
                         requests: 0,
                       };
                       const isCurrent = currentUser?.id === user.id;
+                      const bioText = resolveUserBio(user);
+                      const pinnedId = resolveUserPinnedTrackId(user);
+                      const pinnedSong = pinnedId ? trackById.get(pinnedId) : undefined;
 
                       return (
                         <div
                           key={user.id}
-                          className="flex flex-col justify-between gap-2.5 rounded-2xl border border-purple-400/20 bg-[#0e0928]/85 px-3.5 py-3 sm:flex-row sm:items-center"
+                          className="space-y-2.5 rounded-2xl border border-purple-400/20 bg-[#0e0928]/85 px-3.5 py-3"
                         >
-                          <div className="flex min-w-0 items-center gap-3">
-                            <UserAvatar
-                              username={user.username}
-                              avatarUrl={user.avatarUrl}
-                              sizeClass="h-9 w-9 text-xs"
-                            />
+                          <div className="flex flex-col justify-between gap-2.5 sm:flex-row sm:items-center">
+                            <div className="flex min-w-0 items-center gap-3">
+                              <UserAvatar
+                                username={user.username}
+                                avatarUrl={user.avatarUrl}
+                                sizeClass="h-9 w-9 text-xs"
+                              />
 
-                            <div className="min-w-0">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="truncate text-sm font-bold text-white">
-                                  @{user.username}
-                                </span>
-                                {isCurrent && (
-                                  <span className="rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
-                                    Signed In
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="truncate text-sm font-bold text-white">
+                                    @{user.username}
                                   </span>
-                                )}
+                                  {isCurrent && (
+                                    <span className="rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
+                                      Signed In
+                                    </span>
+                                  )}
+                                  {user.isDeveloper && (
+                                    <span className="inline-flex items-center gap-1 rounded-full border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold text-sky-200">
+                                      <ShieldCheck className="h-2.5 w-2.5 text-sky-300" />
+                                      Dev Account
+                                    </span>
+                                  )}
+                                </div>
+                                <p
+                                  className="truncate text-[11px] text-purple-300/75"
+                                  title={`ID: ${user.id} · Registered ${new Date(
+                                    user.createdAt
+                                  ).toLocaleString()}`}
+                                >
+                                  Joined {formatRelativeDate(user.createdAt)} ·{' '}
+                                  <span className="font-mono text-[10px] text-purple-300/60">
+                                    {user.id}
+                                  </span>
+                                </p>
                               </div>
-                              <p
-                                className="truncate text-[11px] text-purple-300/75"
-                                title={`ID: ${user.id} · Registered ${new Date(
-                                  user.createdAt
-                                ).toLocaleString()}`}
-                              >
-                                Joined {formatRelativeDate(user.createdAt)} ·{' '}
-                                <span className="font-mono text-[10px] text-purple-300/60">
-                                  {user.id}
-                                </span>
-                              </p>
                             </div>
-                          </div>
 
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span
-                              className="inline-flex items-center gap-1 rounded-lg border border-purple-400/20 bg-purple-500/10 px-2 py-1 text-[11px] text-purple-100"
-                              title="Uploaded music files"
-                            >
-                              <Disc3 className="h-3 w-3 text-pink-300" />
-                              {stats.tracks}
-                            </span>
-
-                            <span
-                              className="inline-flex items-center gap-1 rounded-lg border border-purple-400/20 bg-purple-500/10 px-2 py-1 text-[11px] text-purple-100"
-                              title="Owned playlists"
-                            >
-                              <ListMusic className="h-3 w-3 text-purple-300" />
-                              {stats.playlists}
-                            </span>
-
-                            <span
-                              className="inline-flex items-center gap-1 rounded-lg border border-purple-400/20 bg-purple-500/10 px-2 py-1 text-[11px] text-purple-100"
-                              title="Community posts"
-                            >
-                              <MessageSquare className="h-3 w-3 text-indigo-300" />
-                              {stats.posts}
-                            </span>
-
-                            <span
-                              className="inline-flex items-center gap-1 rounded-lg border border-purple-400/20 bg-purple-500/10 px-2 py-1 text-[11px] text-purple-100"
-                              title="Music requests"
-                            >
-                              <ListPlus className="h-3 w-3 text-amber-300" />
-                              {stats.requests}
-                            </span>
-
-                            {stats.tracks > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  onFilterByUploader(user.username);
-                                  onClose();
-                                }}
-                                className="rounded-lg border border-sky-400/35 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25"
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className="inline-flex items-center gap-1 rounded-lg border border-purple-400/20 bg-purple-500/10 px-2 py-1 text-[11px] text-purple-100"
+                                title="Uploaded music files"
                               >
-                                View Uploads
-                              </button>
-                            )}
+                                <Disc3 className="h-3 w-3 text-pink-300" />
+                                {stats.tracks}
+                              </span>
 
-                            {confirmDeleteUserId === user.id ? (
-                              <div className="flex items-center gap-1.5 rounded-xl border border-rose-400/50 bg-rose-950/70 px-2 py-1">
-                                <span className="text-[11px] font-semibold text-rose-200">
-                                  Delete @{user.username}?
-                                </span>
+                              <span
+                                className="inline-flex items-center gap-1 rounded-lg border border-purple-400/20 bg-purple-500/10 px-2 py-1 text-[11px] text-purple-100"
+                                title="Owned playlists"
+                              >
+                                <ListMusic className="h-3 w-3 text-purple-300" />
+                                {stats.playlists}
+                              </span>
+
+                              <span
+                                className="inline-flex items-center gap-1 rounded-lg border border-purple-400/20 bg-purple-500/10 px-2 py-1 text-[11px] text-purple-100"
+                                title="Community posts"
+                              >
+                                <MessageSquare className="h-3 w-3 text-indigo-300" />
+                                {stats.posts}
+                              </span>
+
+                              <span
+                                className="inline-flex items-center gap-1 rounded-lg border border-purple-400/20 bg-purple-500/10 px-2 py-1 text-[11px] text-purple-100"
+                                title="Music requests"
+                              >
+                                <ListPlus className="h-3 w-3 text-amber-300" />
+                                {stats.requests}
+                              </span>
+
+                              {onOpenUserProfile && (
                                 <button
                                   type="button"
-                                  disabled={deletingUserId === user.id}
+                                  onClick={() => {
+                                    onClose();
+                                    onOpenUserProfile(user.username);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-purple-400/35 bg-purple-500/15 px-2.5 py-1 text-[11px] font-semibold text-purple-100 hover:bg-purple-500/25 hover:text-white"
+                                  title={`Open @${user.username}'s full Stargazer Bio`}
+                                >
+                                  <Sparkles className="h-3 w-3 text-amber-300" />
+                                  <span>Open Bio</span>
+                                </button>
+                              )}
+
+                              {stats.tracks > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onFilterByUploader(user.username);
+                                    onClose();
+                                  }}
+                                  className="rounded-lg border border-sky-400/35 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25"
+                                >
+                                  View Uploads
+                                </button>
+                              )}
+
+                              {confirmDeleteUserId === user.id ? (
+                                <div className="flex items-center gap-1.5 rounded-xl border border-rose-400/50 bg-rose-950/70 px-2 py-1">
+                                  <span className="text-[11px] font-semibold text-rose-200">
+                                    Delete @{user.username}?
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={deletingUserId === user.id}
                                   onClick={async () => {
                                     setDeletingUserId(user.id);
                                     try {
@@ -729,16 +845,43 @@ export const DevModeModal: React.FC<DevModeModalProps> = ({
                                   Cancel
                                 </button>
                               </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteUserId(user.id)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-rose-400/40 bg-rose-500/15 px-2.5 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/30"
+                                  title={`Delete account @${user.username} and reclaim storage`}
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                  <span>Delete Account</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Existing User Bio Inspection Block */}
+                          <div className="rounded-xl border border-purple-400/15 bg-[#09061b]/80 px-3 py-2">
+                            <div className="mb-0.5 flex flex-wrap items-center justify-between gap-1.5">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-purple-300/80">
+                                User Bio
+                              </span>
+                              {pinnedSong && (
+                                <span className="inline-flex max-w-full items-center gap-1 truncate text-[10px] font-semibold text-amber-200/90">
+                                  <Pin className="h-2.5 w-2.5 shrink-0 text-amber-300" />
+                                  <span className="truncate">
+                                    Pinned: {pinnedSong.title}
+                                  </span>
+                                </span>
+                              )}
+                            </div>
+                            {bioText ? (
+                              <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-purple-100/95">
+                                {bioText}
+                              </p>
                             ) : (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteUserId(user.id)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-rose-400/40 bg-rose-500/15 px-2.5 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/30"
-                                title={`Delete account @${user.username} and reclaim storage`}
-                              >
-                                <Trash2 className="h-3 w-3" />
-                                <span>Delete Account</span>
-                              </button>
+                              <p className="text-[11px] italic text-purple-300/55">
+                                No bio written yet.
+                              </p>
                             )}
                           </div>
                         </div>
