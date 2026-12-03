@@ -485,12 +485,12 @@ export const Navbar: React.FC<NavbarProps> = ({
         </button>
       </div>
 
-      {/* Group 4: Slim Lab Footer Strip */}
+      {/* Group 4: Slim Audio Analysis Footer Strip */}
       {onToggleHarmonicTrial && (
         <div className="flex items-center justify-between gap-2 rounded-xl border border-purple-400/15 bg-[#100b2b]/85 px-2.5 py-1.5">
           <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] font-semibold text-purple-200">
             <Activity className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
-            <span className="truncate">Trial 5 · Auto-BPM &amp; Key</span>
+            <span className="truncate">Auto-BPM &amp; Key</span>
           </span>
           <button
             type="button"

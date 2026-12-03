@@ -1,15 +1,16 @@
 export type SanctuaryThemeId =
   | 'violet-sapphire'
   | 'firefly-starlight'
-  | 'crimson-supernova'
-  | 'emerald-aurora'
-  | 'golden-eclipse'
+  | 'phainon-mydei'
+  | 'wicked-spellbound'
+  | 'scarlet-violet'
   | 'midnight-oled';
 
 export interface SanctuaryThemePalette {
   id: SanctuaryThemeId;
   name: string;
   tagline: string;
+  badge?: string;
   swatches: [string, string, string];
   bgHex: string;
   glassFrom: string;
@@ -58,6 +59,7 @@ export const SANCTUARY_THEMES: SanctuaryThemePalette[] = [
     id: 'firefly-starlight',
     name: "Firefly · Dream's Edge",
     tagline: 'Honkai: Star Rail · Iridescent seafoam wings, combustion teal & warm amber-gold',
+    badge: 'HSR',
     swatches: ['#2dd4bf', '#fbbf24', '#f8fafc'],
     bgHex: '#061017',
     glassFrom: 'rgba(13, 38, 46, 0.80)',
@@ -78,73 +80,75 @@ export const SANCTUARY_THEMES: SanctuaryThemePalette[] = [
     pulseColorRgb: '45, 212, 191',
   },
   {
-    id: 'crimson-supernova',
-    name: 'Crimson Supernova',
-    tagline: 'Ruby nebula embers, rose quartz & solar flare gold',
-    swatches: ['#e11d48', '#db2777', '#f59e0b'],
-    bgHex: '#12040b',
-    glassFrom: 'rgba(54, 14, 32, 0.78)',
-    glassTo: 'rgba(28, 8, 19, 0.86)',
-    glassBorder: 'rgba(251, 113, 133, 0.24)',
-    cardFrom: 'rgba(64, 16, 38, 0.62)',
-    cardTo: 'rgba(31, 9, 22, 0.80)',
-    cardBorder: 'rgba(244, 63, 94, 0.24)',
-    cardHoverBorder: 'rgba(251, 191, 36, 0.48)',
-    btnGradient: 'linear-gradient(135deg, #e11d48 0%, #be185d 52%, #d97706 100%)',
-    btnShadow: 'rgba(225, 29, 72, 0.52)',
-    nebula1Core: 'rgba(225, 29, 72, 0.24)',
-    nebula1Mid: 'rgba(190, 24, 93, 0.11)',
-    nebula2Core: 'rgba(245, 158, 11, 0.16)',
-    nebula2Mid: 'rgba(159, 18, 57, 0.10)',
-    nebula3Core: 'rgba(251, 113, 133, 0.14)',
-    starColors: ['#fff1f2', '#fecdd3', '#fde68a', '#fbcfe8', '#fda4af', '#fed7aa'],
-    pulseColorRgb: '244, 63, 94',
+    id: 'phainon-mydei',
+    name: 'Phainon & Mydei · Dawn & Strife',
+    tagline: 'Honkai: Star Rail · Phainon dawn-gold & sky azure meets Mydei blazing crimson & molten gold',
+    badge: 'HSR',
+    swatches: ['#fbbf24', '#dc2626', '#38bdf8'],
+    bgHex: '#0b070d',
+    glassFrom: 'rgba(44, 21, 25, 0.80)',
+    glassTo: 'rgba(14, 20, 38, 0.88)',
+    glassBorder: 'rgba(251, 191, 36, 0.30)',
+    cardFrom: 'rgba(48, 22, 24, 0.64)',
+    cardTo: 'rgba(15, 21, 40, 0.84)',
+    cardBorder: 'rgba(245, 158, 11, 0.28)',
+    cardHoverBorder: 'rgba(56, 189, 248, 0.56)',
+    btnGradient: 'linear-gradient(135deg, #dc2626 0%, #d97706 50%, #0284c7 100%)',
+    btnShadow: 'rgba(217, 119, 6, 0.52)',
+    nebula1Core: 'rgba(220, 38, 38, 0.25)',
+    nebula1Mid: 'rgba(217, 119, 6, 0.12)',
+    nebula2Core: 'rgba(56, 189, 248, 0.23)',
+    nebula2Mid: 'rgba(251, 191, 36, 0.11)',
+    nebula3Core: 'rgba(251, 191, 36, 0.20)',
+    starColors: ['#fffbeb', '#fde68a', '#fecaca', '#bae6fd', '#fbbf24', '#f8fafc'],
+    pulseColorRgb: '251, 191, 36',
   },
   {
-    id: 'emerald-aurora',
-    name: 'Emerald Aurora',
-    tagline: 'Polar borealis jade, bioluminescent teal & ice cyan',
-    swatches: ['#10b981', '#0d9488', '#06b6d4'],
-    bgHex: '#031110',
-    glassFrom: 'rgba(10, 44, 42, 0.78)',
-    glassTo: 'rgba(6, 24, 27, 0.86)',
-    glassBorder: 'rgba(52, 211, 153, 0.24)',
-    cardFrom: 'rgba(12, 52, 48, 0.60)',
-    cardTo: 'rgba(7, 28, 32, 0.80)',
-    cardBorder: 'rgba(16, 185, 129, 0.24)',
-    cardHoverBorder: 'rgba(34, 211, 238, 0.46)',
-    btnGradient: 'linear-gradient(135deg, #059669 0%, #0d9488 52%, #0284c7 100%)',
-    btnShadow: 'rgba(16, 185, 129, 0.48)',
-    nebula1Core: 'rgba(16, 185, 129, 0.22)',
-    nebula1Mid: 'rgba(13, 148, 136, 0.11)',
-    nebula2Core: 'rgba(6, 182, 212, 0.18)',
-    nebula2Mid: 'rgba(5, 150, 105, 0.09)',
-    nebula3Core: 'rgba(110, 231, 183, 0.13)',
-    starColors: ['#ecfdf5', '#a7f3d0', '#cffafe', '#99f6e4', '#67e8f9', '#d1fae5'],
-    pulseColorRgb: '16, 185, 129',
+    id: 'wicked-spellbound',
+    name: 'Wicked · Emerald & Pink',
+    tagline: 'Inspired by Wicked · Defying-gravity emerald green & Glinda bubble-pink over velvet black',
+    badge: 'WICKED',
+    swatches: ['#ec4899', '#10b981', '#050507'],
+    bgHex: '#040606',
+    glassFrom: 'rgba(11, 24, 18, 0.86)',
+    glassTo: 'rgba(19, 8, 17, 0.92)',
+    glassBorder: 'rgba(16, 185, 129, 0.30)',
+    cardFrom: 'rgba(10, 26, 19, 0.78)',
+    cardTo: 'rgba(17, 7, 15, 0.90)',
+    cardBorder: 'rgba(236, 72, 153, 0.28)',
+    cardHoverBorder: 'rgba(52, 211, 153, 0.58)',
+    btnGradient: 'linear-gradient(135deg, #ec4899 0%, #be185d 38%, #047857 70%, #10b981 100%)',
+    btnShadow: 'rgba(236, 72, 153, 0.48)',
+    nebula1Core: 'rgba(16, 185, 129, 0.25)',
+    nebula1Mid: 'rgba(5, 150, 105, 0.11)',
+    nebula2Core: 'rgba(244, 114, 182, 0.25)',
+    nebula2Mid: 'rgba(219, 39, 119, 0.11)',
+    nebula3Core: 'rgba(52, 211, 153, 0.14)',
+    starColors: ['#fdf2f8', '#fbcfe8', '#a7f3d0', '#f472b6', '#6ee7b7', '#ffffff'],
+    pulseColorRgb: '236, 72, 153',
   },
   {
-    id: 'golden-eclipse',
-    name: 'Golden Eclipse',
-    tagline: 'Solar corona gold, warm obsidian & champagne starlight',
-    swatches: ['#f59e0b', '#d97706', '#a855f7'],
-    bgHex: '#0d0904',
-    glassFrom: 'rgba(45, 31, 14, 0.78)',
-    glassTo: 'rgba(24, 16, 9, 0.88)',
-    glassBorder: 'rgba(251, 191, 36, 0.24)',
-    cardFrom: 'rgba(54, 36, 16, 0.60)',
-    cardTo: 'rgba(26, 18, 10, 0.82)',
-    cardBorder: 'rgba(245, 158, 11, 0.22)',
-    cardHoverBorder: 'rgba(253, 224, 71, 0.48)',
-    btnGradient: 'linear-gradient(135deg, #d97706 0%, #b45309 50%, #7c3aed 100%)',
-    btnShadow: 'rgba(217, 119, 6, 0.50)',
-    nebula1Core: 'rgba(245, 158, 11, 0.21)',
-    nebula1Mid: 'rgba(180, 83, 9, 0.10)',
-    nebula2Core: 'rgba(168, 85, 247, 0.15)',
-    nebula2Mid: 'rgba(217, 119, 6, 0.08)',
-    nebula3Core: 'rgba(253, 224, 71, 0.12)',
-    starColors: ['#fffbeb', '#fef3c7', '#fde68a', '#e9d5ff', '#fcd34d', '#ffedd5'],
-    pulseColorRgb: '245, 158, 11',
+    id: 'scarlet-violet',
+    name: 'Scarlet & Violet',
+    tagline: 'Blazing scarlet-crimson & royal electric violet dual-horizon nebula',
+    swatches: ['#ef4444', '#a855f7', '#7c3aed'],
+    bgHex: '#0c0414',
+    glassFrom: 'rgba(48, 14, 46, 0.78)',
+    glassTo: 'rgba(20, 10, 38, 0.88)',
+    glassBorder: 'rgba(239, 68, 68, 0.28)',
+    cardFrom: 'rgba(56, 16, 48, 0.62)',
+    cardTo: 'rgba(24, 11, 44, 0.82)',
+    cardBorder: 'rgba(168, 85, 247, 0.28)',
+    cardHoverBorder: 'rgba(248, 113, 113, 0.56)',
+    btnGradient: 'linear-gradient(135deg, #dc2626 0%, #e11d48 44%, #7c3aed 100%)',
+    btnShadow: 'rgba(225, 29, 72, 0.54)',
+    nebula1Core: 'rgba(239, 68, 68, 0.26)',
+    nebula1Mid: 'rgba(225, 29, 72, 0.12)',
+    nebula2Core: 'rgba(139, 92, 246, 0.26)',
+    nebula2Mid: 'rgba(109, 40, 217, 0.12)',
+    nebula3Core: 'rgba(192, 132, 252, 0.15)',
+    starColors: ['#fff1f2', '#fecaca', '#e9d5ff', '#fda4af', '#c4b5fd', '#f5d0fe'],
+    pulseColorRgb: '239, 68, 68',
   },
   {
     id: 'midnight-oled',
@@ -174,6 +178,12 @@ export const SANCTUARY_THEMES: SanctuaryThemePalette[] = [
 const THEME_STORAGE_KEY = 'astral_sanctuary_theme_v1';
 const STARFIELD_REACTIVE_KEY = 'astral_starfield_reactive_v1';
 
+const LEGACY_THEME_MAP: Record<string, SanctuaryThemeId> = {
+  'crimson-supernova': 'scarlet-violet',
+  'emerald-aurora': 'wicked-spellbound',
+  'golden-eclipse': 'phainon-mydei',
+};
+
 export interface LiveAudioEnergyBus {
   bass: number;
   mid: number;
@@ -192,20 +202,29 @@ export const liveAudioEnergyBus: LiveAudioEnergyBus = {
   activePalette: SANCTUARY_THEMES[0],
 };
 
-export function getSanctuaryPalette(id: SanctuaryThemeId): SanctuaryThemePalette {
-  return SANCTUARY_THEMES.find((t) => t.id === id) || SANCTUARY_THEMES[0];
+export function normalizeSanctuaryThemeId(raw: string | null | undefined): SanctuaryThemeId {
+  if (!raw) return 'violet-sapphire';
+  if (raw in LEGACY_THEME_MAP) {
+    return LEGACY_THEME_MAP[raw];
+  }
+  if (SANCTUARY_THEMES.some((t) => t.id === raw)) {
+    return raw as SanctuaryThemeId;
+  }
+  return 'violet-sapphire';
+}
+
+export function getSanctuaryPalette(id: SanctuaryThemeId | string): SanctuaryThemePalette {
+  const normalized = normalizeSanctuaryThemeId(id);
+  return SANCTUARY_THEMES.find((t) => t.id === normalized) || SANCTUARY_THEMES[0];
 }
 
 export function loadSavedSanctuaryTheme(): SanctuaryThemeId {
   try {
-    const raw = localStorage.getItem(THEME_STORAGE_KEY) as SanctuaryThemeId | null;
-    if (raw && SANCTUARY_THEMES.some((t) => t.id === raw)) {
-      return raw;
-    }
+    const raw = localStorage.getItem(THEME_STORAGE_KEY);
+    return normalizeSanctuaryThemeId(raw);
   } catch {
-    // ignore
+    return 'violet-sapphire';
   }
-  return 'violet-sapphire';
 }
 
 export function loadSavedStarfieldReactivity(): boolean {

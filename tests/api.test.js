@@ -1792,4 +1792,56 @@ test('Astral Radiance Music API — accounts, uploads, cover art, edit permissio
     roomsIdx > -1 && devDirectorIdx > roomsIdx,
     'Developer Global Stream box must render below Custom Constellation Listening Rooms'
   );
+
+  // Verify Scarlet & Violet, Phainon & Mydei (HSR), and Wicked (Pink+Green+Black) themes + legacy migration
+  const scarletVioletTheme = SANCTUARY_THEMES.find(
+    (th) => th.id === 'scarlet-violet'
+  );
+  assert.ok(scarletVioletTheme, 'Scarlet & Violet theme must be registered');
+  assert.equal(getSanctuaryPalette('crimson-supernova').id, 'scarlet-violet');
+
+  const phainonMydeiTheme = SANCTUARY_THEMES.find(
+    (th) => th.id === 'phainon-mydei'
+  );
+  assert.ok(
+    phainonMydeiTheme &&
+      phainonMydeiTheme.name.includes('Phainon') &&
+      phainonMydeiTheme.name.includes('Mydei') &&
+      phainonMydeiTheme.badge === 'HSR',
+    'Phainon & Mydei HSR theme must replace Golden Eclipse'
+  );
+  assert.equal(getSanctuaryPalette('golden-eclipse').id, 'phainon-mydei');
+
+  const wickedTheme = SANCTUARY_THEMES.find(
+    (th) => th.id === 'wicked-spellbound'
+  );
+  assert.ok(
+    wickedTheme &&
+      wickedTheme.name.includes('Wicked') &&
+      wickedTheme.badge === 'WICKED',
+    'Wicked pink+green+black theme must replace Emerald Aurora'
+  );
+  assert.deepEqual(wickedTheme.swatches, ['#ec4899', '#10b981', '#050507']);
+  assert.equal(getSanctuaryPalette('emerald-aurora').id, 'wicked-spellbound');
+
+  // Verify "Trial" label removed from Auto-BPM & Key UI buttons
+  const navbarSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/Navbar.tsx'),
+    'utf8'
+  );
+  const queueDrawerSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/QueueDrawer.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    navbarSrc.includes('Auto-BPM &amp; Key') &&
+      !navbarSrc.includes('Trial 5 · Auto-BPM'),
+    'Navbar Auto-BPM & Key button must not include Trial label'
+  );
+  assert.ok(
+    queueDrawerSrc.includes('Auto-BPM, Key &amp; Harmonic DJ') &&
+      !queueDrawerSrc.includes('Trial: Auto-BPM') &&
+      !queueDrawerSrc.includes('Trial ON'),
+    'QueueDrawer Auto-BPM & Key toggle must not include Trial label'
+  );
 });

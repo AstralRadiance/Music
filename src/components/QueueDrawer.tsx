@@ -2,7 +2,6 @@ import React from 'react';
 import {
   ArrowDown,
   ArrowUp,
-  FlaskConical,
   ListMusic,
   Play,
   Sparkles,
@@ -146,14 +145,14 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = ({
           )}
         </div>
 
-        {/* Trial 5: Harmonic DJ Flow & Auto-BPM/Key Lab Toggle */}
+        {/* Harmonic DJ Flow & Auto-BPM/Key Toggle */}
         {onToggleHarmonicTrial && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-400/25 bg-[#0c0824]/80 px-2.5 py-1.5">
             <div className="flex items-center gap-1.5">
-              <FlaskConical className="h-3.5 w-3.5 text-amber-300" />
+              <Sparkles className="h-3.5 w-3.5 text-amber-300" />
               <div>
                 <p className="text-[10px] font-bold text-purple-100">
-                  Trial: Auto-BPM, Key &amp; Harmonic DJ
+                  Auto-BPM, Key &amp; Harmonic DJ
                 </p>
                 <p className="text-[9px] text-purple-300/70">
                   100% browser DSP · 0 cloud storage used
@@ -183,7 +182,7 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = ({
                     : 'border-purple-400/25 bg-purple-500/10 text-purple-200 hover:text-white'
                 }`}
               >
-                {harmonicTrialEnabled ? 'Trial ON' : 'Try It'}
+                {harmonicTrialEnabled ? 'Active' : 'Enable'}
               </button>
             </div>
           </div>

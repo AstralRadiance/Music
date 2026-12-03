@@ -417,7 +417,7 @@ export const TrackCard: React.FC<TrackCardProps> = ({
             <div className="flex flex-wrap items-center gap-1 pt-0.5">
               <span
                 className="inline-flex items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-[9.5px] font-bold text-emerald-200"
-                title="Trial 5: Client-side Harmonic DJ Signature (BPM · Camelot Key · Energy)"
+                title="Harmonic DJ Signature (BPM · Camelot Key · Energy)"
               >
                 <Activity className="h-2.5 w-2.5 text-emerald-300" />
                 <span>{harmonicSignature.bpm} BPM</span>
