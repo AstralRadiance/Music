@@ -30,7 +30,7 @@ import {
   User,
   VoteValue,
 } from '../types';
-import { BUILT_IN_PATCH_NOTES } from '../data/patchNotesHistory';
+import { mergeAndSortPatchNotes } from '../data/patchNotesHistory';
 import {
   generateRandomHex,
   hashUserPassword,
@@ -2083,10 +2083,8 @@ export class IndexedDbBackend implements MusicBackend {
   }
 
   async listPatchNotes(): Promise<PatchNoteEntry[]> {
-    const custom = this.getStoredCustomPatchNotes().sort((a, b) =>
-      b.releasedAt.localeCompare(a.releasedAt)
-    );
-    return [...custom, ...BUILT_IN_PATCH_NOTES];
+    const custom = this.getStoredCustomPatchNotes();
+    return mergeAndSortPatchNotes(custom);
   }
 
   async createPatchNote(

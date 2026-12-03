@@ -25,6 +25,7 @@ import {
   generateGalaxyCoverSvg,
 } from '../utils/galaxyArt';
 import { UserAvatar } from './UserAvatar';
+import { CompactTrackPicker } from './CompactTrackPicker';
 
 interface CommunityPageProps {
   posts: CommunityPost[];
@@ -239,21 +240,15 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex min-w-[220px] flex-1 items-center gap-2 sm:max-w-md">
-              <Music2 className="h-4 w-4 shrink-0 text-sky-300" />
-              <select
+            <div className="min-w-[220px] flex-1 sm:max-w-md">
+              <CompactTrackPicker
+                tracks={tracks}
                 value={attachedTrackId}
-                onChange={(e) => setAttachedTrackId(e.target.value)}
-                aria-label="Attach optional track spotlight"
-                className="w-full rounded-xl border border-purple-400/25 bg-[#0c0824] px-3 py-2 text-xs text-purple-100 focus:border-sky-400 focus:outline-none"
-              >
-                <option value="">Optional: Spotlight a music track...</option>
-                {tracks.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.title} — {t.artist} (@{t.uploaderUsername})
-                  </option>
-                ))}
-              </select>
+                onChange={setAttachedTrackId}
+                placeholder="Optional: Spotlight a music track..."
+                emptyOptionLabel="No spotlight track attached"
+                ariaLabel="Attach optional track spotlight"
+              />
             </div>
 
             <button

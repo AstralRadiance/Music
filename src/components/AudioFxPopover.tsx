@@ -200,7 +200,7 @@ export const AudioFxPopover: React.FC<AudioFxPopoverProps> = ({
   };
 
   return (
-    <div className="fixed inset-x-3 bottom-24 z-50 mx-auto max-w-md rounded-2xl border border-purple-400/35 bg-[#0d0826]/98 p-4 shadow-[0_0_50px_rgba(88,28,135,0.55)] backdrop-blur-2xl sm:inset-x-auto sm:right-6 sm:bottom-24 sm:w-[410px]">
+    <div className="fixed inset-x-3 bottom-24 z-50 mx-auto max-h-[min(74dvh,540px)] max-w-md overflow-y-auto rounded-2xl border border-purple-400/35 bg-[#0d0826]/98 p-3.5 shadow-[0_0_50px_rgba(88,28,135,0.55)] backdrop-blur-2xl sm:inset-x-auto sm:right-6 sm:bottom-24 sm:w-[400px] sm:p-4">
       <div className="mb-3 flex items-center justify-between gap-2 border-b border-purple-400/20 pb-2.5">
         <div className="flex items-center gap-2">
           <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-sky-400/35 bg-sky-500/15 text-sky-300">
@@ -237,7 +237,7 @@ export const AudioFxPopover: React.FC<AudioFxPopoverProps> = ({
       </div>
 
       {/* Presets Grid */}
-      <div className="mb-3.5 grid grid-cols-2 gap-1.5">
+      <div className="mb-3 grid grid-cols-2 gap-1.5">
         {AUDIO_FX_PRESETS.map((preset) => {
           const active = fx.presetId === preset.id;
           return (
@@ -245,20 +245,22 @@ export const AudioFxPopover: React.FC<AudioFxPopoverProps> = ({
               key={preset.id}
               type="button"
               onClick={() => applyPreset(preset.id)}
-              className={`flex flex-col items-start rounded-xl border px-2.5 py-2 text-left transition ${
+              className={`flex flex-col items-start rounded-xl border px-2.5 py-1.5 text-left transition ${
                 active
                   ? 'border-sky-400/65 bg-gradient-to-br from-sky-500/25 to-purple-600/25 text-white shadow-sm'
                   : 'border-purple-400/20 bg-[#150f38]/80 text-purple-200/85 hover:border-purple-300/40 hover:text-white'
               } ${preset.id === 'studio-pure' ? 'col-span-2 flex-row items-center justify-between' : ''}`}
             >
-              <div>
+              <div className="min-w-0">
                 <div className="flex items-center gap-1 text-xs font-bold">
-                  {active && <Sparkles className="h-3 w-3 text-sky-300" />}
-                  <span>{preset.label}</span>
+                  {active && <Sparkles className="h-3 w-3 shrink-0 text-sky-300" />}
+                  <span className="truncate">{preset.label}</span>
                 </div>
-                <p className="text-[10px] text-purple-300/75">{preset.tagline}</p>
+                <p className="line-clamp-1 text-[10px] text-purple-300/75">
+                  {preset.tagline}
+                </p>
               </div>
-              <span className="mt-1 rounded-full border border-purple-300/25 bg-purple-950/60 px-2 py-0.5 text-[9px] font-bold text-sky-200">
+              <span className="mt-1 shrink-0 rounded-full border border-purple-300/25 bg-purple-950/60 px-2 py-0.5 text-[9px] font-bold text-sky-200">
                 {preset.badge}
               </span>
             </button>

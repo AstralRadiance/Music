@@ -1,5 +1,6 @@
 export type SanctuaryThemeId =
   | 'violet-sapphire'
+  | 'firefly-starlight'
   | 'crimson-supernova'
   | 'emerald-aurora'
   | 'golden-eclipse'
@@ -52,6 +53,29 @@ export const SANCTUARY_THEMES: SanctuaryThemePalette[] = [
     nebula3Core: 'rgba(192, 132, 252, 0.14)',
     starColors: ['#f5f3ff', '#e9d5ff', '#bae6fd', '#c4b5fd', '#7dd3fc', '#f0abfc'],
     pulseColorRgb: '139, 92, 246',
+  },
+  {
+    id: 'firefly-starlight',
+    name: "Firefly · Dream's Edge",
+    tagline: 'Honkai: Star Rail · Iridescent seafoam wings, combustion teal & warm amber-gold',
+    swatches: ['#2dd4bf', '#fbbf24', '#f8fafc'],
+    bgHex: '#061017',
+    glassFrom: 'rgba(13, 38, 46, 0.80)',
+    glassTo: 'rgba(8, 20, 30, 0.88)',
+    glassBorder: 'rgba(94, 234, 212, 0.28)',
+    cardFrom: 'rgba(15, 45, 54, 0.64)',
+    cardTo: 'rgba(9, 24, 35, 0.84)',
+    cardBorder: 'rgba(45, 212, 191, 0.25)',
+    cardHoverBorder: 'rgba(251, 191, 36, 0.56)',
+    btnGradient: 'linear-gradient(135deg, #0d9488 0%, #2dd4bf 50%, #f59e0b 100%)',
+    btnShadow: 'rgba(45, 212, 191, 0.48)',
+    nebula1Core: 'rgba(45, 212, 191, 0.25)',
+    nebula1Mid: 'rgba(20, 184, 166, 0.12)',
+    nebula2Core: 'rgba(251, 191, 36, 0.19)',
+    nebula2Mid: 'rgba(249, 115, 22, 0.09)',
+    nebula3Core: 'rgba(226, 232, 240, 0.14)',
+    starColors: ['#f0fdfa', '#99f6e4', '#fde68a', '#5eead4', '#fed7aa', '#ffffff'],
+    pulseColorRgb: '45, 212, 191',
   },
   {
     id: 'crimson-supernova',

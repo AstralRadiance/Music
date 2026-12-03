@@ -68,8 +68,15 @@ export const ObservatoryModal: React.FC<ObservatoryModalProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const lyricsContainerRef = useRef<HTMLDivElement | null>(null);
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
-  const [showLyrics, setShowLyrics] = useState(true);
+  const [showLyrics, setShowLyrics] = useState(false);
   const [copiedTimestamp, setCopiedTimestamp] = useState(false);
+
+  // Always default lyrics to closed each time Observatory Mode is entered
+  useEffect(() => {
+    if (open) {
+      setShowLyrics(false);
+    }
+  }, [open]);
 
   const parsedLyrics = useMemo(
     () => parseLyrics(track?.lyrics),
@@ -249,17 +256,18 @@ export const ObservatoryModal: React.FC<ObservatoryModalProps> = ({
       />
 
       {/* Top Observatory Bar */}
-      <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-b border-purple-300/15 bg-[#08051b]/65 px-4 py-3 backdrop-blur-xl sm:px-8">
-        <div className="flex items-center gap-2.5">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/40 bg-sky-500/15 px-3 py-1 text-xs font-bold text-sky-200">
-            <Sparkles className="h-3.5 w-3.5 text-sky-300" />
-            Observatory Mode
+      <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-b border-purple-300/15 bg-[#08051b]/75 px-3 py-2.5 backdrop-blur-xl sm:px-8 sm:py-3">
+        <div className="flex items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-bold text-sky-200 sm:px-3 sm:text-xs">
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+            <span className="sm:hidden">Observatory</span>
+            <span className="hidden sm:inline">Observatory Mode</span>
           </span>
           {sleepTimerMode !== 'off' && (
-            <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-200">
-              <Moon className="h-3 w-3" />
+            <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-200 sm:px-2.5 sm:py-1 sm:text-[11px]">
+              <Moon className="h-3 w-3 shrink-0" />
               {sleepTimerMode === 'end-of-song'
-                ? 'Stops after song'
+                ? 'End'
                 : sleepRemainingSec !== null
                   ? formatDuration(sleepRemainingSec)
                   : sleepTimerMode}
@@ -267,35 +275,35 @@ export const ObservatoryModal: React.FC<ObservatoryModalProps> = ({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           {/* Sleep Timer Selector */}
-          <div className="flex items-center gap-1 rounded-xl border border-purple-400/25 bg-[#120c31]/80 px-2.5 py-1 text-xs">
-            <Clock className="h-3.5 w-3.5 text-purple-300" />
+          <div className="flex items-center gap-1 rounded-xl border border-purple-400/25 bg-[#120c31]/80 px-2 py-1 text-[11px] sm:px-2.5 sm:text-xs">
+            <Clock className="h-3.5 w-3.5 shrink-0 text-purple-300" />
             <select
               aria-label="Sleep Timer"
               value={sleepTimerMode}
               onChange={(e) =>
                 onChangeSleepTimer(e.target.value as SleepTimerMode)
               }
-              className="bg-transparent text-xs font-semibold text-purple-100 focus:outline-none"
+              className="bg-transparent text-[11px] font-semibold text-purple-100 focus:outline-none sm:text-xs"
             >
               <option value="off" className="bg-[#0d0826]">
-                Sleep: Off
+                Off
               </option>
               <option value="15m" className="bg-[#0d0826]">
-                Sleep: 15 min
+                15m
               </option>
               <option value="30m" className="bg-[#0d0826]">
-                Sleep: 30 min
+                30m
               </option>
               <option value="45m" className="bg-[#0d0826]">
-                Sleep: 45 min
+                45m
               </option>
               <option value="60m" className="bg-[#0d0826]">
-                Sleep: 60 min
+                60m
               </option>
               <option value="end-of-song" className="bg-[#0d0826]">
-                Sleep: End of Song
+                Song End
               </option>
             </select>
           </div>
@@ -303,31 +311,39 @@ export const ObservatoryModal: React.FC<ObservatoryModalProps> = ({
           <button
             type="button"
             onClick={() => setShowLyrics((v) => !v)}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+            aria-pressed={showLyrics}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-bold transition sm:px-3 sm:py-1.5 sm:text-xs ${
               showLyrics
-                ? 'border-sky-400/50 bg-sky-500/20 text-sky-100'
-                : 'border-purple-400/25 bg-[#120c31]/80 text-purple-200'
+                ? 'border-sky-400/60 bg-sky-500/25 text-sky-100'
+                : 'border-purple-400/25 bg-[#120c31]/80 text-purple-200 hover:border-sky-400/40 hover:text-white'
             }`}
+            title={showLyrics ? 'Hide lyrics panel' : 'Show lyrics & liner notes'}
           >
-            <FileText className="h-3.5 w-3.5" />
+            <FileText className="h-3.5 w-3.5 shrink-0" />
             <span>Lyrics</span>
+            {parsedLyrics.lines.length > 0 && !showLyrics && (
+              <span className="h-1.5 w-1.5 rounded-full bg-sky-300" />
+            )}
           </button>
 
           <button
             type="button"
             onClick={handleCopyTimestampLink}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-purple-400/30 bg-[#120c31]/80 px-3 py-1.5 text-xs font-bold text-purple-100 hover:border-sky-400/50 hover:text-white"
+            className="inline-flex items-center gap-1 rounded-xl border border-purple-400/30 bg-[#120c31]/80 px-2.5 py-1 text-[11px] font-bold text-purple-100 hover:border-sky-400/50 hover:text-white sm:gap-1.5 sm:px-3 sm:py-1.5 sm:text-xs"
             title="Copy shareable link at current timestamp"
           >
             {copiedTimestamp ? (
               <>
-                <Check className="h-3.5 w-3.5 text-emerald-300" />
-                <span className="text-emerald-200">Copied @ {formatDuration(currentTime)}</span>
+                <Check className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+                <span className="text-emerald-200">Copied</span>
               </>
             ) : (
               <>
-                <Link2 className="h-3.5 w-3.5 text-sky-300" />
-                <span>Share @ {formatDuration(currentTime)}</span>
+                <Link2 className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                <span className="sm:hidden">Share</span>
+                <span className="hidden sm:inline">
+                  Share @ {formatDuration(currentTime)}
+                </span>
               </>
             )}
           </button>
@@ -335,27 +351,27 @@ export const ObservatoryModal: React.FC<ObservatoryModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-purple-300/35 bg-purple-600/25 px-3 py-1.5 text-xs font-bold text-white hover:bg-purple-600/40"
+            className="inline-flex items-center gap-1 rounded-xl border border-purple-300/35 bg-purple-600/25 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-purple-600/40 sm:gap-1.5 sm:px-3 sm:py-1.5 sm:text-xs"
           >
-            <Minimize2 className="h-3.5 w-3.5" />
+            <Minimize2 className="h-3.5 w-3.5 shrink-0" />
             <span>Exit</span>
           </button>
         </div>
       </div>
 
       {/* Center Stage: Artwork + Optional Lyrics Scroll */}
-      <div className="relative z-10 mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 items-center gap-6 overflow-y-auto px-4 py-6 lg:grid-cols-12 lg:px-8">
+      <div className="relative z-10 mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 items-center gap-5 overflow-y-auto px-4 py-4 sm:gap-6 sm:py-6 lg:grid-cols-12 lg:px-8">
         <div
           className={`flex flex-col items-center text-center ${
             showLyrics ? 'lg:col-span-5' : 'lg:col-span-12'
           }`}
         >
-          <div className="relative mb-5">
+          <div className="relative mb-4 sm:mb-5">
             <div className="absolute -inset-3 rounded-3xl bg-gradient-to-tr from-purple-600/35 via-indigo-500/25 to-sky-400/35 blur-2xl" />
             <img
               src={cover}
               alt={track.title}
-              className="relative h-48 w-48 rounded-3xl border border-purple-200/30 object-cover shadow-2xl sm:h-64 sm:w-64"
+              className="relative h-44 w-44 rounded-3xl border border-purple-200/30 object-cover shadow-2xl sm:h-64 sm:w-64"
             />
           </div>
 

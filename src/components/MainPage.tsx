@@ -32,6 +32,7 @@ import {
   computeWeeklyNebulaCharts,
 } from '../utils/cosmicWrapped';
 import { formatDuration, generateGalaxyCoverSvg } from '../utils/galaxyArt';
+import { LATEST_APP_VERSION } from '../data/patchNotesHistory';
 import { StreamMode } from './GalaxyStreamsView';
 import { HeroBanner } from './HeroBanner';
 import { ActiveTab } from './Navbar';
@@ -382,7 +383,7 @@ export const MainPage: React.FC<MainPageProps> = ({
                     Patch Notes & Release Log
                   </span>
                   <span className="rounded-full border border-fuchsia-400/35 bg-fuchsia-500/15 px-2 py-0.5 text-[10px] font-bold text-fuchsia-200">
-                    v2.0 Live
+                    {LATEST_APP_VERSION} Live
                   </span>
                 </div>
                 <p className="mt-0.5 text-[11px] text-purple-200/75">
