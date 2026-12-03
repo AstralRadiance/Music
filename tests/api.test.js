@@ -1779,4 +1779,17 @@ test('Astral Radiance Music API — accounts, uploads, cover art, edit permissio
       profileModalSrc.includes('setUploadsPage'),
     'StargazerProfileModal must paginate Uploaded Songs'
   );
+
+  const galaxyStreamsSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/GalaxyStreamsView.tsx'),
+    'utf8'
+  );
+  const roomsIdx = galaxyStreamsSrc.indexOf('<ConstellationRoomsSection');
+  const devDirectorIdx = galaxyStreamsSrc.indexOf(
+    'Developer Global Stream Queue & Rotation Director'
+  );
+  assert.ok(
+    roomsIdx > -1 && devDirectorIdx > roomsIdx,
+    'Developer Global Stream box must render below Custom Constellation Listening Rooms'
+  );
 });
